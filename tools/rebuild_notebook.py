@@ -4,7 +4,8 @@
 # ///
 """Rebuild a module's NotebookLM notebook compactly (NotebookLM allows 100 sources per notebook).
 
-Each lecture's slides (_s) + notes (_n) become one PDF, and each lab's question (_q) + solution (_s) become one.
+Each lecture is uploaded as its notes (_n) only, since they contain the slides too; each lab's question (_q) +
+solution (_s) become one PDF. Files listed in tools/duplicates.json and "Dyslexic" layout copies are skipped.
 Everything goes into a NEW notebook; the old one is left untouched (its id is kept as `notebooklm_old:`).
 Only the lecturers' files are uploaded (no web pages).
 
@@ -21,6 +22,8 @@ from pypdf import PdfWriter
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 VAULT = Path(__file__).resolve().parents[1]
 NLM = str(Path.home() / ".local" / "bin" / "notebooklm")
+_dups = VAULT / "tools" / "duplicates.json"   # files another, more detailed file already contains (dedupe_sources.py)
+DUPLICATES = set(json.loads(_dups.read_text(encoding="utf-8"))["duplicates"]) if _dups.exists() else set()
 
 
 def merge(parts: list[Path], out: Path):
@@ -41,16 +44,10 @@ def bundles(src: Path) -> list[Path]:
     for p in files:
         m = re.match(r"(lec-\d\d-\d)_[sn]\.pdf$", p.name)
         if m and p.name not in used:
-            pair = [by_name.get(f"{m.group(1)}_s.pdf"), by_name.get(f"{m.group(1)}_n.pdf")]
-            pair = [x for x in pair if x]
-            out = out_dir / f"{m.group(1)} slides+notes.pdf"
-            if len(pair) == 2:
-                if not out.exists():
-                    merge(pair, out)
-                upload.append(out)
-            else:
-                upload.append(pair[0])
-            used.update(x.name for x in pair)
+            # the lecture notes (_n) already contain every slide (_s) plus the explanation: upload the notes alone
+            notes, slides = by_name.get(f"{m.group(1)}_n.pdf"), by_name.get(f"{m.group(1)}_s.pdf")
+            upload.append(notes or slides)
+            used.update(x.name for x in (notes, slides) if x)
             continue
         m = re.match(r"(lab-\d\d)_[qs]\.pdf$", p.name)
         if m and p.name not in used:
@@ -65,7 +62,8 @@ def bundles(src: Path) -> list[Path]:
                 upload.append(pair[0])
             used.update(x.name for x in pair)
             continue
-        if p.name not in used and not re.search(r"-v2\.pdf$", p.name):
+        if p.name not in used and not re.search(r"-v2\.pdf$", p.name) and "Dyslexic" not in p.name \
+                and p.relative_to(VAULT).as_posix() not in DUPLICATES:
             upload.append(p)
             used.add(p.name)
     return upload

@@ -69,7 +69,15 @@ def source_count(module: str) -> int:
     return _counts[module]
 
 
+_dups = VAULT / "tools" / "duplicates.json"   # files a more detailed file already contains (tools/dedupe_sources.py)
+DUPLICATES = set(json.loads(_dups.read_text(encoding="utf-8"))["duplicates"]) if _dups.exists() else set()
+
+
 def nlm_add(module: str, src: str) -> bool:
+    p = Path(src)
+    rel = p.resolve().relative_to(VAULT).as_posix() if p.resolve().is_relative_to(VAULT) else ""
+    if rel in DUPLICATES or "Dyslexic" in p.name or re.fullmatch(r"lec-\d\d-\d_s\.pdf", p.name):
+        return True   # covered by the detailed version (lecture notes contain the slides), so it isn't uploaded
     if source_count(module) >= NLM_LIMIT - 2:
         note = (f"{module}'s NotebookLM notebook is full ({NLM_LIMIT} sources max). That's fine: fact checks and notes use the "
                 f"local index, which has every file. Only NotebookLM extras (audio overviews) won't see the newest files.")
@@ -148,13 +156,21 @@ def sync_ca():
                 continue
             group, upload = [dest], dest
             m = re.match(r"(lec-\d\d-\d)_[sn]\.pdf$|(lab-\d\d)_[qs]\.pdf$", dest.name)
-            if m:
-                stem = m.group(1) or m.group(2)
-                a, b = ((dest.parent / f"{stem}_s.pdf", dest.parent / f"{stem}_n.pdf") if m.group(1)
-                        else (dest.parent / f"{stem}_q.pdf", dest.parent / f"{stem}_s.pdf"))
+            if m and m.group(1):
+                # lecture notes (_n) contain every slide (_s) plus the explanation: only the notes go to NotebookLM
+                notes = dest.parent / f"{m.group(1)}_n.pdf"
+                group = [x for x in (dest.parent / f"{m.group(1)}_s.pdf", notes) if x in new_paths]
+                if not notes.exists():
+                    for f in group:
+                        record(module, f"{f.parent.name}/{f.name}", False)   # slides only so far: notes will follow
+                        handled.add(f)
+                    continue
+                upload = notes
+            elif m:
+                stem = m.group(2)
+                a, b = dest.parent / f"{stem}_q.pdf", dest.parent / f"{stem}_s.pdf"
                 if a.exists() and b.exists():
-                    label = "slides+notes" if m.group(1) else "question+solution"
-                    upload = bundle_pair(a, b, src / ".bundles" / f"{stem} {label}.pdf")
+                    upload = bundle_pair(a, b, src / ".bundles" / f"{stem} question+solution.pdf")
                     group = [x for x in (a, b) if x in new_paths]   # the partner may have arrived in an earlier sync
             ok = nlm_add(module, str(upload))
             for f in group:

@@ -1,0 +1,242 @@
+{
+ "duplicates": [
+  "Modules/Computer Architecture/Sources/Lectures/lec-01-1_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-01-2_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-01-3_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-02-1_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-02-2_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-02-3_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-03-1_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-03-2_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-03-3_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-04-1_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-04-2_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-04-3_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-05-1_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-05-2_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-05-3_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-07-1_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-07-2_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-08-1_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-08-2_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-09-1_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-09-2_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-10-1_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-10-2_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-11-1_s.pdf",
+  "Modules/Computer Architecture/Sources/Lectures/lec-11-2_s.pdf",
+  "Modules/Imperative and Functional Programming/Sources/Imperative/COMS10016_06.pdf"
+ ],
+ "pairs": [
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-01-1_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-01-1_n.pdf",
+   "overlap": 0.982,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-01-2_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-01-2_n.pdf",
+   "overlap": 0.976,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-01-3_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-01-3_n.pdf",
+   "overlap": 0.976,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-02-1_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-02-1_n.pdf",
+   "overlap": 0.971,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-02-2_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-02-2_n.pdf",
+   "overlap": 0.961,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-02-3_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-02-3_n.pdf",
+   "overlap": 0.975,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-03-1_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-03-1_n.pdf",
+   "overlap": 0.975,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-03-2_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-03-2_n.pdf",
+   "overlap": 0.987,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-03-3_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-03-3_n.pdf",
+   "overlap": 0.987,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-04-1_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-04-1_n.pdf",
+   "overlap": 0.974,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-04-2_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-04-2_n.pdf",
+   "overlap": 0.974,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-04-3_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-04-3_n.pdf",
+   "overlap": 0.987,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-05-1_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-05-1_n.pdf",
+   "overlap": 0.97,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-05-2_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-05-2_n.pdf",
+   "overlap": 0.97,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-05-3_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-05-3_n.pdf",
+   "overlap": 0.97,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-07-1_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-07-1_n.pdf",
+   "overlap": 0.969,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-07-2_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-07-2_n.pdf",
+   "overlap": 0.975,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-08-1_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-08-1_n.pdf",
+   "overlap": 0.984,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-08-2_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-08-2_n.pdf",
+   "overlap": 0.984,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-09-1_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-09-1_n.pdf",
+   "overlap": 0.984,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-09-2_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-09-2_n.pdf",
+   "overlap": 0.985,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-10-1_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-10-1_n.pdf",
+   "overlap": 0.961,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-10-2_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-10-2_n.pdf",
+   "overlap": 0.961,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-11-1_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-11-1_n.pdf",
+   "overlap": 0.96,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Computer Architecture/Sources/Lectures/lec-11-2_s.pdf",
+   "detailed": "Modules/Computer Architecture/Sources/Lectures/lec-11-2_n.pdf",
+   "overlap": 0.975,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Mathematics A/Sources/Notes/05-predicate_slides.pdf",
+   "detailed": "Modules/Mathematics A/Sources/Notes/05-predicates.pdf",
+   "overlap": 0.498,
+   "duplicate": false
+  },
+  {
+   "copy": "Modules/Mathematics A/Sources/Notes/06-proofs_slides.pdf",
+   "detailed": "Modules/Mathematics A/Sources/Notes/06-proofs.pdf",
+   "overlap": 0.751,
+   "duplicate": false
+  },
+  {
+   "copy": "Modules/Mathematics A/Sources/Notes/07-sets-I_slides.pdf",
+   "detailed": "Modules/Mathematics A/Sources/Notes/07-sets-I.pdf",
+   "overlap": 0.579,
+   "duplicate": false
+  },
+  {
+   "copy": "Modules/Mathematics A/Sources/Notes/08-sets-II_slides.pdf",
+   "detailed": "Modules/Mathematics A/Sources/Notes/08-sets-II.pdf",
+   "overlap": 0.593,
+   "duplicate": false
+  },
+  {
+   "copy": "Modules/Mathematics A/Sources/Notes/09-functions_slides.pdf",
+   "detailed": "Modules/Mathematics A/Sources/Notes/09-functions.pdf",
+   "overlap": 0.62,
+   "duplicate": false
+  },
+  {
+   "copy": "Modules/Mathematics A/Sources/Notes/10-relations_slides.pdf",
+   "detailed": "Modules/Mathematics A/Sources/Notes/10-relations.pdf",
+   "overlap": 0.687,
+   "duplicate": false
+  },
+  {
+   "copy": "Modules/Imperative and Functional Programming/Sources/Imperative/COMS10016_06.pdf",
+   "detailed": "Modules/Imperative and Functional Programming/Sources/Imperative/COMS10016_06_Arrays_OB.pdf",
+   "overlap": 0.968,
+   "duplicate": true
+  },
+  {
+   "copy": "Modules/Imperative and Functional Programming/Sources/Imperative/COMS10016_07.pdf",
+   "detailed": "Modules/Imperative and Functional Programming/Sources/Imperative/COMS10016_07_Strings_OB.pdf",
+   "overlap": 0.738,
+   "duplicate": false
+  },
+  {
+   "copy": "Modules/Imperative and Functional Programming/Sources/Imperative/COMS10016_08.pdf",
+   "detailed": "Modules/Imperative and Functional Programming/Sources/Imperative/COMS10016_08-09_Searching_and_Complexity_OB.pdf",
+   "overlap": 0.859,
+   "duplicate": false
+  },
+  {
+   "copy": "Modules/Imperative and Functional Programming/Sources/Imperative/COMS10016_09.pdf",
+   "detailed": "Modules/Imperative and Functional Programming/Sources/Imperative/COMS10016_08-09_Searching_and_Complexity_OB.pdf",
+   "overlap": 0.792,
+   "duplicate": false
+  }
+ ]
+}

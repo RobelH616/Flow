@@ -10,6 +10,7 @@ Each PDF page, and each ~60-line chunk of a text/code file, becomes one row in a
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import re
 import sqlite3
@@ -40,12 +41,20 @@ def modules() -> list[str]:
     return sorted(p.parent.name for p in (VAULT / "Modules").glob("*/_Overview.md"))
 
 
+def duplicates() -> set[str]:
+    """Files whose content a more detailed file already has (tools/dedupe_sources.py), so search skips them."""
+    f = VAULT / "tools" / "duplicates.json"
+    return set(json.loads(f.read_text(encoding="utf-8"))["duplicates"]) if f.exists() else set()
+
+
 def source_files(module: str):
+    dups = duplicates()
     roots = (VAULT / "Modules" / module / "Sources", VAULT / "Past Papers" / module)
     for p in sorted(x for r in roots if r.exists() for x in r.rglob("*")):
         # .bundles are merged copies made only for NotebookLM's 100-source limit; the originals are indexed
         # "Dyslexic" files repeat another file's content in a different layout, so they'd only duplicate search hits
-        if p.is_file() and ".bundles" not in p.parts and "Dyslexic" not in p.name and (p.suffix.lower() == ".pdf" or p.suffix.lower() in TEXT_EXT):
+        if p.is_file() and ".bundles" not in p.parts and "Dyslexic" not in p.name and (p.suffix.lower() == ".pdf" or p.suffix.lower() in TEXT_EXT) \
+                and p.relative_to(VAULT).as_posix() not in dups:
             yield p
 
 
