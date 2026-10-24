@@ -16,6 +16,7 @@
 | Flashcard scheduling (FSRS) | `tools/hub/srs.py` | `Progress/flashcards/state.json`, `reviews.jsonl` (append-only) |
 | AI card proposals + quality gates | `tools/proposals.py`, `tools/cardgate.py` | `Progress/flashcards/proposals.json` |
 | Whiteboards | `pageBoard` in `app.js`, `/api/board*` | `Whiteboards/*.excalidraw` (+ `.versions/`) |
+| Undo for any job | `tools/hub/history.py` (local git checkpoints before/after each job) | `.git` in the vault (notes only, no PDFs; never pushed) |
 | Code test sandbox | `tools/sandbox_run.sh` (WSL) | `Practice/**/.runs.log` |
 
 ## Flashcards: what was preserved, and how to roll back
