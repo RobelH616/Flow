@@ -1,0 +1,1159 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["flask>=3.0", "python-frontmatter>=1.1", "waitress>=3.0", "fsrs==6.3.2"]
+# ///
+"""Study Hub: a local web front end for the Uni Vault.
+
+Reads the Obsidian vault directly, runs Claude Code skills headless (`claude -p --model opus`, billed to the
+logged-in claude.ai subscription, not an API key) and calls NotebookLM via the `notebooklm` CLI.
+
+    uv run tools/hub/hub.py          # http://127.0.0.1:8765
+    uv run tools/hub/hub.py --lan    # also reachable from your phone (needs the printed token)
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import frontmatter
+from flask import Flask, abort, jsonify, request, send_from_directory
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import srs  # noqa: E402  (spaced-repetition scheduling for the existing flashcards)
+from history import History  # noqa: E402  (local version history so jobs can be undone)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import proposals  # noqa: E402  (AI-proposed cards waiting for approval)
+
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except AttributeError:
+        pass
+
+VAULT = Path(__file__).resolve().parents[2]
+STATIC = Path(__file__).resolve().parent / "static"
+STATE = VAULT / ".hub"
+STATE.mkdir(exist_ok=True)
+
+LOCAL_BIN = Path.home() / ".local" / "bin"
+os.environ["PATH"] = f"{LOCAL_BIN}{os.pathsep}{os.environ.get('PATH', '')}"
+CLAUDE = shutil.which("claude") or "claude"
+NOTEBOOKLM = shutil.which("notebooklm") or "notebooklm"
+MODEL = "opus"
+
+# Tools a headless Claude job may use without asking. Scoped to study work in this vault.
+ALLOWED_TOOLS = [
+    "Read", "Edit", "Write", "Glob", "Grep", "Skill",
+    "Bash(notebooklm:*)", "Bash(yt-dlp:*)", "Bash(uvx pytest:*)", "Bash(python:*)",
+    "Bash(gcc:*)", "Bash(ghc:*)", "Bash(runghc:*)", "Bash(javac:*)", "Bash(java:*)", "Bash(bash:*)",
+    "Bash(wsl:*)", "Bash(ls:*)", "Bash(mkdir:*)", "Bash(mv:*)", "Bash(cp:*)", "Bash(cat:*)", "Bash(date:*)",
+]
+
+TUTOR_PROMPT = """You are the student's study tutor, working inside their Obsidian vault (read CLAUDE.md for the layout and mastery rules).
+Workflow for every message, keeping it fast:
+1. MEMORY FIRST: search the vault with Grep/Glob (Modules/*/Concepts, Saved/, Chats/, Progress/, and the concept's `## Gaps`) for what the student already knows, their mastery and past mistakes. The vault is your long-term memory, so never rely on chat history alone.
+2. COURSE FACTS, NON-NEGOTIABLE: every piece of course content you state or mark against (definitions, notation, methods, layouts, worked answers, and the expected answer to any check question you set) must come from the lecturers' material via
+   `python tools/ask_course.py "<one focused question>" --module "<Module>"`
+   Run it EVERY time, even if the vault already has an answer: it re-asks NotebookLM, cross-references the stored answer and saves the verified one to Saved/NotebookLM/. Use the lecture's notation exactly and cite the source file(s) it quotes. If its output starts with UNVERIFIED, start your reply with "⚠️ Not yet verified against your lecture notes (NotebookLM unavailable)". Then use the cached/extract material it points to and say the question has been queued for checking. Never present an unverified answer as the course's answer.
+3. TEACH: answer concisely and pitch it at their mastery. When explaining, finish by asking them to explain it back or by giving one quick check question. When quizzing, ask ONE question at a time.
+4. RECORD: when they answer a check/quiz question, update that concept's mastery per the Mastery rules. When they reveal a misconception, append it to the concept's `## Gaps` (dated). Do not create other files: the hub saves the chat transcript itself.
+Keep replies short and skimmable (markdown, LaTeX in $...$)."""
+
+app = Flask(__name__, static_folder=None)
+TOKEN: str | None = None
+
+WIKILINK = re.compile(r"\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]")
+ANSWER = re.compile(r"<!-- answer:(?P<id>[\w.-]+) -->\n(?P<body>.*?)<!-- /answer -->", re.S)
+
+
+# ---------------------------------------------------------------- helpers
+def rel(p: Path) -> str:
+    return p.resolve().relative_to(VAULT).as_posix()
+
+
+def safe_path(relpath: str) -> Path:
+    p = (VAULT / relpath).resolve()
+    if VAULT not in p.parents and p != VAULT:
+        abort(400, "path outside vault")
+    return p
+
+
+def load(p: Path) -> frontmatter.Post:
+    try:
+        return frontmatter.load(p)
+    except Exception:
+        return frontmatter.Post(p.read_text(encoding="utf-8", errors="replace"))
+
+
+def links_in(value) -> list[str]:
+    if not value:
+        return []
+    if isinstance(value, str):
+        value = [value]
+    out = []
+    for v in value:
+        out += WIKILINK.findall(str(v)) or [str(v)]
+    return [x.strip() for x in out if x and x.strip()]
+
+
+def num(v):
+    try:
+        return None if v in (None, "") else float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def days_since(d) -> int | None:
+    if not d:
+        return None
+    try:
+        d = d if isinstance(d, dt.date) else dt.date.fromisoformat(str(d)[:10])
+        return (dt.date.today() - d).days
+    except ValueError:
+        return None
+
+
+def mastery_band(m, c) -> str:
+    vals = [x for x in (m, c) if x is not None]
+    if not vals:
+        return "untested"
+    low = min(vals)
+    return "weak" if low < 50 else "shaky" if low < 80 else "strong"
+
+
+def modules() -> list[dict]:
+    out = []
+    for d in sorted((VAULT / "Modules").glob("*/")):
+        ov = d / "_Overview.md"
+        meta = load(ov).metadata if ov.exists() else {}
+        out.append({"name": d.name, "code": meta.get("code", ""), "notebooklm": meta.get("notebooklm", ""),
+                    "language": meta.get("language", "") or "", "exam": meta.get("exam", ""),
+                    "deadlines": meta.get("deadlines", []) or [], "overview": rel(ov) if ov.exists() else None})
+    return out
+
+
+def lecture_order(module: str) -> dict[str, int]:
+    files = sorted((VAULT / "Modules" / module / "Lectures").glob("*.md"))
+    return {p.stem: i for i, p in enumerate(files)}
+
+
+def concepts() -> list[dict]:
+    out = []
+    for p in sorted(VAULT.glob("Modules/*/Concepts/*.md")):
+        post = load(p)
+        m, c = num(post.get("mastery")), num(post.get("code"))
+        since = days_since(post.get("last_tested"))
+        band = mastery_band(m, c)
+        gaps = re.search(r"## Gaps\n(.*?)(\n## |\Z)", post.content, re.S)
+        gap_lines = [g.strip()[2:] for g in (gaps.group(1).splitlines() if gaps else []) if g.strip() not in ("", "-")]
+        out.append({
+            "name": p.stem, "path": rel(p), "module": p.parent.parent.name,
+            "mastery": m, "code": c, "tested": post.get("tested", 0) or 0,
+            "last_tested": str(post.get("last_tested") or ""), "days_since": since, "band": band,
+            "due": since is not None and since > (14 if band == "strong" else 5),
+            "prereqs": links_in(post.get("prereqs")), "links": sorted(set(WIKILINK.findall(post.content))),
+            "lecture": (links_in(post.get("lecture")) or [""])[0], "gaps": gap_lines,
+        })
+    return out
+
+
+def priority(c: dict) -> float:
+    m = c["mastery"] if c["mastery"] is not None else 60
+    return (100 - m) + (20 if c["due"] else 0) + 10 * len(c["gaps"])
+
+
+def autolink(text: str) -> str:
+    """Wrap the first mention of each known concept name in [[...]] so saved notes join the graph."""
+    names = sorted({p.stem for p in VAULT.glob("Modules/*/Concepts/*.md")}, key=len, reverse=True)
+    for n in names:
+        if len(n) < 4 or f"[[{n}" in text:
+            continue
+        text = re.sub(rf"(?<![\[\w]){re.escape(n)}(?![\w\]])", f"[[{n}]]", text, count=1)
+    return text
+
+
+def slug(s: str, n: int = 60) -> str:
+    return re.sub(r"\s+", " ", re.sub(r'[\\/:*?"<>|#^\[\]\n]', "", s)).strip()[:n] or "note"
+
+
+# ---------------------------------------------------------------- jobs
+JOBS: dict[str, dict] = {}
+JOBS_FILE = STATE / "jobs.json"
+JOB_LOGS = STATE / "jobs"
+JOB_LOGS.mkdir(exist_ok=True)
+LOCK = threading.Lock()
+SYSTEM_PROMPTS = {"tutor": TUTOR_PROMPT}
+HISTORY = History(VAULT)
+INTERRUPTED = ("This stopped before finishing because the Study Hub was closed or restarted. "
+               "Nothing was half-saved. Press **Retry** to run it again.")
+
+
+def save_jobs():
+    with LOCK:
+        recent = dict(sorted(JOBS.items(), key=lambda kv: kv[1]["started"])[-80:])
+        JOBS_FILE.write_text(json.dumps(recent, indent=1), encoding="utf-8")
+
+
+def describe_tool(name: str, inp: dict) -> str:
+    if name == "Bash":
+        cmd = inp.get("command", "")
+        if "ask_course.py" in cmd or cmd.startswith("notebooklm ask"):
+            return "📚 Checking your lecture notes (NotebookLM)…"
+        if "pytest" in cmd or "gcc" in cmd or "runghc" in cmd:
+            return "🧪 Running tests"
+        if cmd.startswith("yt-dlp"):
+            return "🎬 Searching YouTube"
+        return "⚙️ " + cmd[:100]
+    if name in ("Grep", "Glob"):
+        return "🔎 Searching your vault"
+    if name == "Read":
+        return "📖 Reading " + Path(inp.get("file_path", "")).stem
+    if name in ("Write", "Edit"):
+        return "✏️ Writing " + Path(inp.get("file_path", "")).stem
+    if name == "Skill":
+        return "🧩 Skill: " + inp.get("skill", "")
+    return name
+
+
+def pid_alive(pid) -> bool:
+    if not pid:
+        return False
+    if os.name == "nt":
+        import ctypes
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+        ctypes.windll.kernel32.CloseHandle(h)
+        return code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except OSError:
+        return False
+
+
+def handle_event(job: dict, ev: dict):
+    t = ev.get("type")
+    if t == "stream_event":
+        e = ev.get("event", {})
+        if e.get("type") == "content_block_delta" and e.get("delta", {}).get("type") == "text_delta":
+            job["stream"] += e["delta"]["text"]
+        elif e.get("type") == "message_start":
+            job["stream"] = ""          # new assistant turn: show only the latest text live
+    elif t == "system" and ev.get("session_id"):
+        job["session_id"] = ev["session_id"]
+    elif t == "assistant":
+        for part in ev.get("message", {}).get("content", []):
+            if part.get("type") == "tool_use":
+                step = describe_tool(part.get("name", ""), part.get("input", {}))
+                if not job["log"] or job["log"][-1] != step:
+                    job["log"].append(step)
+    elif t == "user":
+        # tool results: record whether course facts were checked against NotebookLM (shown as a badge)
+        for part in ev.get("message", {}).get("content", []):
+            if part.get("type") != "tool_result":
+                continue
+            c = part.get("content")
+            text = c if isinstance(c, str) else " ".join(x.get("text", "") for x in (c or []) if isinstance(x, dict))
+            if text.startswith("VERIFIED (NotebookLM"):
+                job["checks"].append({"ok": True, "sources": text.count("\n[")})
+            elif text.startswith("UNVERIFIED"):
+                job["checks"].append({"ok": False})
+    elif t == "result":
+        job["result"] = ev.get("result", "") or job["stream"]
+        job["session_id"] = ev.get("session_id", job.get("session_id"))
+        job["ended_ok"] = not ev.get("is_error")
+        if ev.get("is_error"):
+            err = (ev.get("result") or "").lower()
+            job["error"] = ("You've hit your Claude Pro usage limit. It resets after a few hours." if "limit" in err
+                            else "Claude reported an error: " + (ev.get("result") or "unknown")[:200])
+
+
+def finish(job: dict):
+    if job.get("ended_ok"):
+        job["status"] = "done"
+    elif job.get("error"):
+        job["status"] = "error"
+        job["result"] = job["result"] or job["error"]
+    else:
+        job["status"] = "interrupted"
+        job["result"] = INTERRUPTED
+    job["after"] = HISTORY.checkpoint(f"After: {job['title']}")
+    job["changed"] = [p for p in HISTORY.changed(job.get("before"), job.get("after")) if p.endswith(".md")][:30]
+    job["finished"] = time.time()
+    if job.get("on_done") and job["status"] == "done":
+        try:
+            globals()[job["on_done"]](job)
+        except Exception as e:
+            job["log"].append(f"(saving the transcript failed: {e})")
+    save_jobs()
+
+
+def follow(job_id: str):
+    """Tail the job's log file until its Claude process exits. Claude runs detached, so restarting the hub
+    doesn't kill it; a restarted hub calls this again and picks up where it left off."""
+    job = JOBS[job_id]
+    logf = JOB_LOGS / f"{job_id}.jsonl"
+    for k in ("log", "checks"):
+        job[k] = []
+    job["stream"] = ""
+    pos, buf = 0, ""
+    while True:
+        alive = pid_alive(job.get("pid"))
+        if logf.exists():
+            with logf.open("r", encoding="utf-8", errors="replace") as f:
+                f.seek(pos)
+                chunk = f.read()
+                pos = f.tell()
+            buf += chunk
+            *lines, buf = buf.split("\n")
+            for line in lines:
+                try:
+                    handle_event(job, json.loads(line))
+                except json.JSONDecodeError:
+                    pass
+        if not alive:
+            if buf.strip():
+                try:
+                    handle_event(job, json.loads(buf))
+                except json.JSONDecodeError:
+                    pass
+            break
+        time.sleep(0.4)
+    finish(job)
+
+
+def launch(job_id: str):
+    job = JOBS[job_id]
+    job["before"] = HISTORY.checkpoint(f"Before: {job['title']}")
+    cmd = [CLAUDE, "-p", job["prompt"], "--model", MODEL, "--output-format", "stream-json", "--verbose",
+           "--include-partial-messages", "--allowedTools", *ALLOWED_TOOLS]
+    if job.get("system"):
+        cmd += ["--append-system-prompt", SYSTEM_PROMPTS[job["system"]]]
+    if job.get("resume"):
+        cmd += ["--resume", job["resume"]]
+    flags = (0x00000008 | 0x00000200) if os.name == "nt" else 0  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    try:
+        with (JOB_LOGS / f"{job_id}.jsonl").open("w", encoding="utf-8") as out:
+            proc = subprocess.Popen(cmd, cwd=VAULT, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                    creationflags=flags, start_new_session=os.name != "nt")
+        job["pid"] = proc.pid
+        save_jobs()
+        follow(job_id)
+    except FileNotFoundError:
+        job["error"] = "Couldn't find the `claude` command."
+        finish(job)
+
+
+def start_job(title: str, prompt: str, kind: str, context: str = "", resume: str | None = None,
+              system: str | None = None, chat_id: str | None = None, on_done: str | None = None,
+              extra: dict | None = None) -> str:
+    jid = uuid.uuid4().hex[:10]
+    JOBS[jid] = {"id": jid, "title": title, "prompt": prompt, "kind": kind, "context": context,
+                 "status": "running", "started": time.time(), "finished": None, "log": [], "stream": "",
+                 "result": "", "changed": [], "checks": [], "session_id": resume, "resume": resume,
+                 "system": system, "chat_id": chat_id, "on_done": on_done} | (extra or {})
+    save_jobs()
+    threading.Thread(target=launch, args=(jid,), daemon=True).start()
+    return jid
+
+
+def restore_jobs():
+    if not JOBS_FILE.exists():
+        return
+    try:
+        JOBS.update(json.loads(JOBS_FILE.read_text(encoding="utf-8")))
+    except Exception:
+        return
+    for j in JOBS.values():
+        j.setdefault("checks", [])
+        if j["status"] == "running":
+            # still running in the background → follow it again; otherwise read how it ended from its log
+            threading.Thread(target=follow, args=(j["id"],), daemon=True).start()
+        elif j["status"] == "interrupted" and not j.get("result"):
+            j["result"] = INTERRUPTED
+
+
+def append_chat_transcript(job: dict):
+    """Every tutor turn is written to Chats/ so Claude can recall it later (the vault is the memory)."""
+    f = VAULT / "Chats" / f"{job['chat_file']}.md"
+    f.parent.mkdir(exist_ok=True)
+    if not f.exists():
+        f.write_text(f"---\ntags: [chat]\nstarted: {dt.datetime.now():%Y-%m-%d %H:%M}\n---\n# {job['chat_file']}\n", encoding="utf-8")
+    with f.open("a", encoding="utf-8") as fh:
+        fh.write(f"\n**You:** {job['user_message']}\n\n**Tutor:** {autolink(job['result'].strip())}\n")
+
+
+# ---------------------------------------------------------------- auth + static
+@app.before_request
+def check_token():
+    if TOKEN is None or request.remote_addr in ("127.0.0.1", "::1"):
+        return
+    if request.cookies.get("hub_token") == TOKEN or request.args.get("token") == TOKEN:
+        return
+    abort(401, "Open the link with ?token=… printed when the hub started.")
+
+
+@app.after_request
+def set_token_cookie(resp):
+    if TOKEN and request.args.get("token") == TOKEN:
+        resp.set_cookie("hub_token", TOKEN, max_age=60 * 60 * 24 * 90, samesite="Strict")
+    if request.path.startswith("/static/"):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@app.get("/")
+def index():
+    return send_from_directory(STATIC, "index.html")
+
+
+@app.get("/static/<path:name>")
+def static_files(name):
+    return send_from_directory(STATIC, name)
+
+
+@app.get("/file/<path:relpath>")
+def raw_file(relpath):
+    """Serve original course files (slides, PDFs, labs) so they open in the browser."""
+    p = safe_path(relpath)
+    if not p.is_file() or not ({"Sources", "working"} & set(p.parts)):
+        abort(404)
+    return send_from_directory(p.parent, p.name)
+
+
+# ---------------------------------------------------------------- whiteboards (private working-out boards)
+BOARDS = VAULT / "Whiteboards"
+BOARD_MAX = 8 * 1024 * 1024  # bytes per board scene
+
+
+def board_file(key: str) -> Path:
+    """One board per context (paper question, problem, topic…), stored in the vault as an Excalidraw scene."""
+    name = slug(re.sub(r"[/\\:]+", " - ", key.replace("Modules/", "").replace("Papers/", "")
+                       .replace("/Concepts/", "/").replace(".md", "")), 110)
+    return BOARDS / f"{name}.excalidraw"
+
+
+@app.get("/api/board")
+def api_board_get():
+    f = board_file(request.args["key"])
+    if not f.exists():
+        return jsonify({"scene": None, "path": rel(f) if f.parent.exists() else None})
+    try:
+        return jsonify({"scene": json.loads(f.read_text(encoding="utf-8")), "path": rel(f)})
+    except json.JSONDecodeError:
+        return jsonify({"scene": None, "error": "Board file is damaged; a fresh board was started (the old file is kept)."})
+
+
+@app.post("/api/board")
+def api_board_save():
+    if (request.content_length or 0) > BOARD_MAX:
+        abort(413, "Board too large (8 MB limit). Remove big pasted images.")
+    d = request.get_json()
+    scene = d.get("scene") or {}
+    if not isinstance(scene.get("elements"), list):
+        abort(400, "not an Excalidraw scene")
+    clean = {"type": "excalidraw", "version": 2, "source": "study-hub", "elements": scene["elements"],
+             "appState": {"viewBackgroundColor": scene.get("appState", {}).get("viewBackgroundColor", "#ffffff")},
+             "files": scene.get("files") or {}, "notes": str(scene.get("notes", ""))[:20000],
+             "context": {"key": d["key"], "title": d.get("title", "")[:200]}}
+    f = board_file(d["key"])
+    f.parent.mkdir(exist_ok=True)
+    if f.exists():  # keep the previous version so a bad save or an accidental clear can be undone
+        (BOARDS / ".versions").mkdir(exist_ok=True)
+        shutil.copy2(f, BOARDS / ".versions" / f.name)
+    f.write_text(json.dumps(clean), encoding="utf-8")
+    return jsonify({"ok": True, "path": rel(f)})
+
+
+@app.post("/api/board/restore")
+def api_board_restore():
+    f = board_file(request.get_json()["key"])
+    prev = BOARDS / ".versions" / f.name
+    if not prev.exists():
+        abort(404, "no earlier version")
+    shutil.copy2(prev, f)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/board/attach")
+def api_board_attach():
+    """Explicit, student-initiated: put a picture of the working into a paper answer so marking can see it."""
+    import base64
+    d = request.get_json()
+    paper = safe_path(d["paper"])
+    png = base64.b64decode(d["png"].split(",", 1)[-1])
+    if len(png) > 6 * 1024 * 1024 or not png.startswith(b"\x89PNG"):
+        abort(400, "expected a PNG under 6 MB")
+    out = paper.parent / "working" / f"{paper.stem} {slug(d['qid'], 20)}.png"
+    out.parent.mkdir(exist_ok=True)
+    out.write_bytes(png)
+    embed = f"![[{out.name}]]"
+    t = paper.read_text(encoding="utf-8")
+    t = re.sub(rf"(<!-- answer:{re.escape(d['qid'])} -->\n)(.*?)(<!-- /answer -->)",
+               lambda m: m.group(0) if embed in m.group(2) else f"{m.group(1)}{m.group(2).rstrip()}\n{embed}\n{m.group(3)}", t, count=1, flags=re.S)
+    paper.write_text(t, encoding="utf-8")
+    return jsonify({"ok": True, "image": rel(out)})
+
+
+def lecture_key(module: str, lecture: str) -> str | None:
+    """Map a lecture note name to the prefix its source files share (L03 → lec-03-, W03 → 03-)."""
+    m = re.match(r"L(\d\d)(?:-(\d))?\b", lecture)
+    if m:
+        return f"lec-{m.group(1)}-{m.group(2)}_" if m.group(2) else f"lec-{m.group(1)}-"
+    m = re.match(r"W(\d\d)\b", lecture)
+    if m:
+        return f"{m.group(1)}-"
+    m = re.match(r"C(\d+)\b", lecture)                     # C programming lecture N → COMS10016_NN
+    if m:
+        return f"COMS10016_{int(m.group(1)):02d}" if m.group(1) != "0" else "COMS10016_0."
+    m = re.match(r"(\d\d)-", lecture)                      # Maths A "05-predicates …" → 05-…
+    if m:
+        return f"{m.group(1)}-"
+    if lecture.startswith("Ch0"):
+        return "chap-prelims"
+    return "\0no-match"                                      # unknown lecture: show nothing rather than everything
+
+
+@app.get("/api/sources")
+def api_sources():
+    module, lecture = request.args["module"], request.args.get("lecture", "")
+    root = VAULT / "Modules" / module / "Sources"
+    key = lecture_key(module, lecture) if lecture else None
+    added = {a["file"].split("/")[-1]: a for a in material_feed(10_000)}
+    out = []
+    for p in sorted(root.rglob("*")) if root.exists() else []:
+        if not p.is_file() or p.suffix.lower() not in (".pdf", ".md", ".c", ".hs", ".txt", ".png", ".jpg"):
+            continue
+        if ".bundles" in p.parts:   # merged copies made only for NotebookLM's 100-source limit
+            continue
+        if key and not (p.name.startswith(key) or p.name.startswith("w" + key)          # Maths A worksheets: w05-…
+                        or (key.startswith("lec-") and p.name.startswith(f"lab-{key[4:6]}_"))):
+            continue
+        out.append({"name": p.name, "folder": p.parent.relative_to(root).as_posix() if p.parent != root else "",
+                    "path": rel(p), "size": p.stat().st_size, "new": p.name in added,
+                    "added": added.get(p.name, {}).get("date", "")})
+    return jsonify(out)
+
+
+# ---------------------------------------------------------------- API: read
+def material_feed(limit=12) -> list[dict]:
+    f = STATE / "sync.json"
+    if not f.exists():
+        return []
+    try:
+        return json.loads(f.read_text(encoding="utf-8")).get("added", [])[-limit:][::-1]
+    except Exception:
+        return []
+
+
+@app.get("/api/overview")
+def api_overview():
+    cs = concepts()
+    mods = modules()
+    for m in mods:
+        mc = [c for c in cs if c["module"] == m["name"]]
+        tested = [c["mastery"] for c in mc if c["mastery"] is not None]
+        m["concepts"] = len(mc)
+        m["tested"] = len(tested)
+        m["avg"] = round(sum(tested) / len(tested)) if tested else None
+        m["bands"] = {b: sum(c["band"] == b for c in mc) for b in ("weak", "shaky", "strong", "untested")}
+    deadlines = []
+    for m in mods:
+        for d in m["deadlines"]:
+            try:
+                when = dt.date.fromisoformat(str(d.get("date"))[:10])
+            except (ValueError, AttributeError):
+                continue
+            left = (when - dt.date.today()).days
+            if left >= -1:
+                deadlines.append({"module": m["name"], "name": d.get("name"), "date": str(when),
+                                  "days": left, "weight": d.get("weight", "")})
+    deadlines.sort(key=lambda d: d["date"])
+    focus = sorted([c for c in cs if c["tested"] or c["due"] or c["gaps"]], key=priority, reverse=True)[:6]
+    sync = {}
+    if (STATE / "sync.json").exists():
+        try:
+            sync = json.loads((STATE / "sync.json").read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return jsonify({
+        "modules": mods, "deadlines": deadlines, "focus": focus,
+        "papers": [p for p in papers() if p["status"] != "marked"][:5],
+        "problems": [p for p in problems() if p["status"] != "solved"][:5],
+        "inbox": sorted(x.name for x in (VAULT / "00 Inbox").iterdir() if not x.name.startswith(".")),
+        "material": material_feed(), "last_sync": sync.get("last_run"), "sync_notes": sync.get("notes", []),
+        "today": str(dt.date.today()),
+    })
+
+
+@app.get("/api/concepts")
+def api_concepts():
+    return jsonify(concepts())
+
+
+@app.get("/api/search")
+def api_search():
+    """Search topic names and the text of topic + lecture notes across every module."""
+    terms = [w for w in re.findall(r"\w+", request.args.get("q", "").lower()) if len(w) > 1]
+    if not terms:
+        return jsonify([])
+    by_path = {c["path"]: c for c in concepts()}
+    out = []
+    for p in VAULT.glob("Modules/*/*/*.md"):
+        if p.parent.name not in ("Concepts", "Lectures"):
+            continue
+        name = p.stem
+        text = load(p).content
+        low_name, low = name.lower(), text.lower()
+        if not all(t in low_name or t in low for t in terms):
+            continue
+        score = sum(10 for t in terms if t in low_name) + sum(low.count(t) for t in terms) + (5 if p.parent.name == "Concepts" else 0)
+        i = min((low.find(t) for t in terms if t in low), default=-1)
+        snippet = ""
+        if i >= 0 and not all(t in low_name for t in terms):
+            s = max(0, i - 60)
+            snippet = ("…" if s else "") + re.sub(r"\s+", " ", re.sub(r"[#*`>$\\\[\]{}]", "", text[s:i + 120])).strip() + "…"
+        c = by_path.get(rel(p), {})
+        out.append({"name": name, "path": rel(p), "module": p.parent.parent.name, "snippet": snippet, "score": score,
+                    "kind": "topic" if p.parent.name == "Concepts" else "lecture", "band": c.get("band", "untested")})
+    return jsonify(sorted(out, key=lambda r: -r["score"])[:40])
+
+
+@app.get("/api/lectures")
+def api_lectures():
+    module = request.args["module"]
+    order = lecture_order(module)
+    return jsonify(sorted(order, key=order.get))
+
+
+@app.get("/api/mistakes")
+def api_mistakes():
+    rows = []
+    for c in concepts():
+        for g in c["gaps"]:
+            m = re.match(r"(\d{4}-\d{2}-\d{2}):?\s*(.*)", g)
+            rows.append({"date": m.group(1) if m else "", "text": m.group(2) if m else g,
+                         "concept": c["name"], "path": c["path"], "module": c["module"]})
+    rows.sort(key=lambda r: r["date"], reverse=True)
+    return jsonify(rows)
+
+
+@app.get("/api/note")
+def api_note():
+    p = safe_path(request.args["path"])
+    if not p.exists():
+        abort(404)
+    post = load(p)
+    return jsonify({"path": rel(p), "name": p.stem, "meta": json.loads(json.dumps(post.metadata, default=str)),
+                    "content": post.content})
+
+
+def papers() -> list[dict]:
+    out = []
+    for p in VAULT.glob("Papers/*/*.md"):
+        if p.stem.endswith(" - Marked"):
+            continue
+        post = load(p)
+        marked = p.with_name(p.stem + " - Marked.md")
+        out.append({"name": p.stem, "path": rel(p), "module": p.parent.name,
+                    "type": post.get("type", ""), "status": post.get("status", ""),
+                    "score": post.get("score"), "marks": post.get("total_marks"),
+                    "time": post.get("time_limit"), "generated": str(post.get("generated", "")),
+                    "marked": rel(marked) if marked.exists() else None})
+    return sorted(out, key=lambda x: (x["generated"], x["name"]), reverse=True)
+
+
+@app.get("/api/papers")
+def api_papers():
+    return jsonify(papers())
+
+
+@app.get("/api/paper")
+def api_paper():
+    p = safe_path(request.args["path"])
+    post = load(p)
+    parts, pos = [], 0
+    for m in ANSWER.finditer(post.content):
+        before = post.content[pos:m.start()]
+        opts = re.findall(r"^([A-E])\) ", before.split("### ")[-1], re.M)
+        parts.append({"md": before})
+        body = m.group("body")
+        images = re.findall(r"!\[\[([^\]]+\.png)\]\]", body)
+        text = re.sub(r"!\[\[[^\]]+\.png\]\]\n?", "", body).strip()
+        parts.append({"answer": m.group("id"), "text": text, "options": opts,
+                      "images": [rel(p.parent / "working" / i) for i in images]})
+        pos = m.end()
+    parts.append({"md": post.content[pos:]})
+    return jsonify({"path": rel(p), "name": p.stem, "meta": json.loads(json.dumps(post.metadata, default=str)),
+                    "parts": parts})
+
+
+@app.post("/api/paper/answers")
+def api_paper_answers():
+    data = request.get_json()
+    p = safe_path(data["path"])
+    answers: dict = data["answers"]
+
+    def repl(m):
+        a = answers.get(m.group("id"))
+        if a is None:
+            return m.group(0)
+        keep = "".join(f"{e}\n" for e in re.findall(r"!\[\[[^\]]+\.png\]\]", m.group("body")))  # attached working
+        return f"<!-- answer:{m.group('id')} -->\n{a.strip()}\n{keep}<!-- /answer -->"
+
+    p.write_text(ANSWER.sub(repl, p.read_text(encoding="utf-8")), encoding="utf-8")
+    return jsonify({"ok": True})
+
+
+def problems() -> list[dict]:
+    out = []
+    for r in VAULT.glob("Practice/*/*/README.md"):
+        post = load(r)
+        d = r.parent
+        sol = next((f for f in sorted(d.iterdir()) if f.stem.lower() == "solution"), None)
+        out.append({"name": d.name, "dir": rel(d), "abs": str(d), "module": d.parent.name, "readme": rel(r),
+                    "solution": rel(sol) if sol else None, "level": post.get("level"),
+                    "language": post.get("language", ""), "status": post.get("status", "open"),
+                    "attempts": post.get("attempts", 0), "concepts": links_in(post.get("concepts")),
+                    "test_cmd": post.get("test_cmd", ""), "mtime": r.stat().st_mtime})
+    return sorted(out, key=lambda x: x["mtime"], reverse=True)
+
+
+@app.get("/api/problems")
+def api_problems():
+    return jsonify(problems())
+
+
+@app.get("/api/file")
+def api_file():
+    p = safe_path(request.args["path"])
+    return jsonify({"path": rel(p), "abs": str(p), "content": p.read_text(encoding="utf-8", errors="replace")})
+
+
+@app.post("/api/file")
+def api_file_save():
+    data = request.get_json()
+    p = safe_path(data["path"])
+    if not (p.suffix in (".py", ".c", ".h", ".hs", ".java", ".sh", ".sql", ".js", ".txt")
+            and "Practice" in p.parts and ".tests" not in p.parts):
+        abort(403, "only solution files in Practice/ can be edited here")
+    p.write_text(data["content"], encoding="utf-8")
+    return jsonify({"ok": True})
+
+
+def wsl_path(p: Path) -> str:
+    s = str(p.resolve())
+    return f"/mnt/{s[0].lower()}{s[2:]}".replace("\\", "/")
+
+
+def sandbox_command(test_cmd: str) -> str:
+    """Turn a problem's test_cmd into the Linux command run inside the WSL sandbox."""
+    c = test_cmd.strip()
+    m = re.match(r'^wsl\s+-e\s+sh\s+-c\s+"(.*)"$', c)
+    if m:
+        return m.group(1)
+    c = re.sub(r"^wsl\s+-e\s+", "", c)
+    c = re.sub(r"^uvx\s+pytest", "python3 -m pytest -p no:cacheprovider", c)
+    return c
+
+
+@app.post("/api/problem/test")
+def api_problem_test():
+    """Run the public tests. Student code is treated as untrusted: it runs in WSL in a throwaway copy, with no
+    network, no view of the Windows drives or the Linux home folder, and time/memory/file-size limits
+    (tools/sandbox_run.sh)."""
+    d = safe_path(request.get_json()["dir"])
+    post = load(d / "README.md")
+    cmd = post.get("test_cmd") or "uvx pytest -q test_public.py"
+    inner = sandbox_command(cmd)
+    t0 = time.time()
+    try:
+        r = subprocess.run(["wsl", "-e", "sh", wsl_path(VAULT / "tools" / "sandbox_run.sh"), wsl_path(d),
+                            wsl_path(VAULT / "tools" / ".cache" / "wsl-pylib"), inner],
+                           capture_output=True, text=True, timeout=60, encoding="utf-8", errors="replace")
+        out = (r.stdout + r.stderr)[-6000:]
+        ok = r.returncode == 0
+        if r.returncode == 124:
+            out += "\n\nStopped after 30 s (infinite loop?)"
+    except FileNotFoundError:
+        out, ok = "WSL isn't available, so the tests can't run safely. Start WSL (Ubuntu) and try again.", False
+    except subprocess.TimeoutExpired:
+        out, ok = "Timed out (infinite loop?)", False
+    # every run is a data point: log it compactly so check-code and the weekly review can spot patterns
+    with (d / ".runs.log").open("a", encoding="utf-8") as f:
+        f.write(f"{dt.datetime.now():%Y-%m-%d %H:%M} {'PASS' if ok else 'FAIL'} {out.strip().splitlines()[-1][:150] if out.strip() else ''}\n")
+    return jsonify({"ok": ok, "output": out, "cmd": f"(sandboxed in WSL) {inner}", "secs": round(time.time() - t0, 1)})
+
+
+@app.get("/api/flashcards")
+def api_flashcards():
+    module = request.args.get("module")
+    cards = []
+    for c in concepts():
+        if module and c["module"] != module:
+            continue
+        text = (VAULT / c["path"]).read_text(encoding="utf-8")
+        sec = text.split("#flashcards", 1)
+        if len(sec) < 2:
+            continue
+        for line in sec[1].splitlines():
+            if "::" in line and not line.startswith("#"):
+                q, a = line.split("::", 1)
+                if q.strip() and a.strip():
+                    cards.append({"q": q.strip(), "a": a.strip(), "concept": c["name"], "path": c["path"],
+                                  "weight": priority(c)})
+    cards.sort(key=lambda x: x["weight"] + 30 * secrets.randbelow(100) / 100, reverse=True)
+    return jsonify(cards)
+
+
+# ---------------------------------------------------------------- spaced repetition (FSRS) over the same cards
+def deck() -> "srs.Deck":
+    return srs.Deck(VAULT)
+
+
+def log_gap(path: str, text: str):
+    p = safe_path(path)
+    t = p.read_text(encoding="utf-8")
+    line = f"- {dt.date.today()}: {text[:140]}"
+    if line not in t:
+        p.write_text(re.sub(r"(## Gaps\n)(- \n)?", lambda m: m.group(1) + line + "\n", t, count=1), encoding="utf-8")
+
+
+@app.get("/api/srs/queue")
+def api_srs_queue():
+    d = deck()
+    pr = {c["name"]: priority(c) for c in concepts()}
+    q = d.queue(request.args.get("module", ""), pr)
+    for c in q["cards"][:30]:
+        c["preview"] = d.preview(c["id"])
+    q["cards"] = q["cards"][:30]
+    q["settings"] = d.state["settings"]
+    return jsonify(q)
+
+
+@app.post("/api/srs/review")
+def api_srs_review():
+    b = request.get_json()
+    d = deck()
+    card = next((c for c in d.scan() if c["id"] == b["id"]), None) or abort(404, "card no longer exists in the notes")
+    r = d.review(card, b["grade"], b["review_id"])
+    if b["grade"] == "again" and not r.get("duplicate"):
+        log_gap(card["path"], f"flashcard missed: {card['q']}")   # same behaviour as before: misses are mistakes
+    if r.get("leech"):
+        flagged(card, "leech: forgotten 6+ times, so rewrite or split it, or revisit the source")
+    return jsonify(r)
+
+
+@app.post("/api/srs/undo")
+def api_srs_undo():
+    last = deck().undo()
+    return jsonify({"undone": bool(last), "card": last and last["card"]})
+
+
+def flagged(card: dict, reason: str):
+    f = VAULT / "Progress" / "flashcards" / "Flagged cards.md"
+    if not f.exists():
+        f.write_text("# Flagged flashcards\n\nCards to rewrite, split or check against the source. Fix them in the linked note.\n\n", encoding="utf-8")
+    with f.open("a", encoding="utf-8") as fh:
+        fh.write(f"- [ ] {dt.date.today()} [[{Path(card['path']).stem}]]: “{card['q'][:100]}” ({reason})\n")
+
+
+@app.post("/api/srs/flag")
+def api_srs_flag():
+    b = request.get_json()
+    d = deck()
+    card = next((c for c in d.scan() if c["id"] == b["id"]), None) or abort(404)
+    if b.get("suspend") is not None:
+        d.set_flag(card["id"], suspended=bool(b["suspend"]))
+    if b.get("report"):
+        d.set_flag(card["id"], reported=b["report"])
+        flagged(card, b["report"])
+    return jsonify({"ok": True})
+
+
+@app.get("/api/srs/stats")
+def api_srs_stats():
+    return jsonify(deck().stats())
+
+
+@app.post("/api/srs/settings")
+def api_srs_settings():
+    b = request.get_json()
+    d = deck()
+    for k in ("new_per_day", "reviews_per_day"):
+        if k in b:
+            d.state["settings"][k] = max(0, min(999, int(b[k])))
+    d._save()
+    return jsonify(d.state["settings"])
+
+
+@app.get("/api/proposals")
+def api_proposals():
+    items = proposals.pending(VAULT, request.args.get("module", ""))
+    return jsonify(sorted(items, key=lambda i: (i["module"], i["note"], i["created"])))
+
+
+@app.post("/api/proposals/decide")
+def api_proposals_decide():
+    b = request.get_json()
+    try:
+        return jsonify(proposals.decide(VAULT, b["id"], b["action"], b.get("q"), b.get("a")))
+    except KeyError:
+        abort(404)
+
+
+@app.post("/api/proposals/bulk")
+def api_proposals_bulk():
+    """Approve several at once, but only ones that passed every quality check (verdict "ok")."""
+    ids = set(request.get_json()["ids"])
+    done = 0
+    for i in proposals.pending(VAULT):
+        if i["id"] in ids and i["gate"]["verdict"] == "ok":
+            proposals.decide(VAULT, i["id"], "approve")
+            done += 1
+    return jsonify({"approved": done})
+
+
+@app.post("/api/flashcards/miss")
+def api_flashcard_miss():
+    """A missed flashcard is a mistake: record it on the concept so papers and the tutor can target it."""
+    d = request.get_json()
+    p = safe_path(d["path"])
+    t = p.read_text(encoding="utf-8")
+    line = f"- {dt.date.today()}: flashcard missed: {d['q'][:120]}"
+    if line not in t:
+        t = re.sub(r"(## Gaps\n)(- \n)?", lambda m: m.group(1) + line + "\n", t, count=1)
+        p.write_text(t, encoding="utf-8")
+    return jsonify({"ok": True})
+
+
+# ---------------------------------------------------------------- API: actions
+def module_or_all(m: str | None) -> str:
+    return f"the {m} module" if m else "all modules"
+
+
+@app.post("/api/action")
+def api_action():
+    d = request.get_json()
+    a, m, topic = d.get("action"), d.get("module") or None, (d.get("topic") or "").strip()
+    extra = (d.get("notes") or "").strip()
+    extra = f" Extra instructions from the student: {extra}" if extra else ""
+    prompts = {
+        "paper_full": ("Full paper", f"Use the make-paper skill: make a FULL coverage paper for {module_or_all(m)}."),
+        "paper_targeted": ("Targeted paper", f"Use the make-paper skill: make a TARGETED paper for {module_or_all(m)}."),
+        "paper_topic": ("Topic paper", f"Use the make-paper skill: make a TOPIC paper on '{topic}' ({module_or_all(m)})."),
+        "paper_quick": ("Quick quiz", "Use the make-paper skill: make a QUICK quiz paper (5 questions, about 15 marks, 15 minutes) on "
+                                      f"{('the topic ' + repr(topic)) if topic else 'the weakest or due topics'} for {module_or_all(m)}."),
+        "mark": ("Marking", f"Use the mark-paper skill to mark the paper at '{d.get('path')}'. Answers are inside the <!-- answer:ID --> blocks."),
+        "problem": ("New coding problem", f"Use the code-problem skill: set a problem for {module_or_all(m)}"
+                                          + (f" on '{topic}'." if topic else " on the weakest programming concept.")),
+        "teach": ("Teach me", f"Use the code-problem skill in 'teach me' mode for '{topic}' ({module_or_all(m)})."),
+        "check": ("Code review", f"Use the check-code skill on the problem in '{d.get('dir')}'. Also read its .runs.log "
+                                 "(the student's test-run history) and log any repeated mistake in the concept's ## Gaps."),
+        "hint": ("Hint", f"Using the check-code rules, give ONE next hint (no solution) for the problem in '{d.get('dir')}', "
+                         "based on the student's current solution file. Only update `attempts`; change nothing else."),
+        "inbox": ("Process inbox", "Use the study-lecture skill to process everything in '00 Inbox/'."),
+        "explainers": ("Find explainers", f"Use the topic-explainers skill for '{topic}' ({module_or_all(m)})."),
+        "weekly": ("Weekly review", "Run the weekly-review skill."),
+    }
+    if a not in prompts:
+        abort(400, "unknown action")
+    title, prompt = prompts[a]
+    if topic:
+        title += f": {topic}"
+    if m:
+        title += f" · {m}"
+    return jsonify({"job": start_job(title, prompt + extra, kind=a, context=d.get("context", ""))})
+
+
+@app.post("/api/chat")
+def api_chat():
+    d = request.get_json()
+    chat_id = d.get("chat_id") or uuid.uuid4().hex[:8]
+    prev = sorted([j for j in JOBS.values() if j.get("chat_id") == chat_id], key=lambda j: j["started"])
+    resume = next((j["session_id"] for j in reversed(prev) if j.get("session_id")), None)
+    msg = d["message"].strip()
+    focus = d.get("module")
+    prompt = (f"(Module in focus: {focus}.) " if focus else "") + msg
+    jid = start_job(msg[:60], prompt, kind="chat", context=f"chat:{chat_id}", resume=resume,
+                    system="tutor", chat_id=chat_id, on_done="append_chat_transcript",
+                    extra={"user_message": msg})
+    first = prev[0] if prev else None
+    JOBS[jid]["chat_file"] = first["chat_file"] if first else f"{dt.datetime.now():%Y-%m-%d %H%M} {slug(msg, 40)}"
+    JOBS[jid]["user_message"] = msg
+    return jsonify({"job": jid, "chat_id": chat_id})
+
+
+@app.get("/api/jobs")
+def api_jobs():
+    ctx = request.args.get("context")
+    js = sorted(JOBS.values(), key=lambda j: j["started"], reverse=True)
+    if ctx:
+        js = [j for j in js if j.get("context") == ctx]
+    return jsonify([{k: v for k, v in j.items() if k not in ("log", "stream", "prompt")}
+                    | {"last": (j["log"][-1] if j["log"] else "")} for j in js][:40])
+
+
+@app.post("/api/job/<jid>/retry")
+def api_job_retry(jid):
+    j = JOBS.get(jid) or abort(404)
+    if j["kind"] == "sync":
+        return api_sync()
+    new = start_job(j["title"], j["prompt"], j["kind"], j.get("context", ""), resume=j.get("resume"),
+                    system=j.get("system"), chat_id=j.get("chat_id"), on_done=j.get("on_done"),
+                    extra={k: j[k] for k in ("user_message", "chat_file") if k in j})
+    j["retried_as"] = new
+    save_jobs()
+    return jsonify({"job": new})
+
+
+@app.post("/api/job/<jid>/undo")
+def api_job_undo(jid):
+    """Put back every file this job changed (files edited since are left alone and listed)."""
+    j = JOBS.get(jid) or abort(404)
+    if j.get("status") == "running":
+        abort(409, "still running")
+    if j.get("undone"):
+        return jsonify({"restored": [], "skipped": [], "already": True})
+    if not (j.get("before") and j.get("after")):
+        abort(400, "This job ran before version history existed, so it can't be undone automatically.")
+    r = HISTORY.undo(j["before"], j["after"], j["title"])
+    j["undone"] = {"at": time.time(), **r}
+    save_jobs()
+    return jsonify(r)
+
+
+@app.post("/api/job/<jid>/delete")
+def api_job_delete(jid):
+    """Remove an entry from Activity. Its changes stay; use Undo first if you want them gone."""
+    j = JOBS.pop(jid, None) or abort(404)
+    if j.get("status") == "running":
+        JOBS[jid] = j
+        abort(409, "still running")
+    (JOB_LOGS / f"{jid}.jsonl").unlink(missing_ok=True)
+    save_jobs()
+    return jsonify({"ok": True})
+
+
+@app.get("/api/job/<jid>")
+def api_job(jid):
+    if jid not in JOBS:
+        abort(404)
+    return jsonify({k: v for k, v in JOBS[jid].items() if k != "prompt"})
+
+
+@app.post("/api/save")
+def api_save():
+    """Save any AI / NotebookLM answer into the vault (Saved/) with concept links, so it's recalled later."""
+    d = request.get_json()
+    title = slug(d.get("title") or d["content"].split("\n")[0], 70)
+    f = VAULT / "Saved" / f"{dt.date.today()} {title}.md"
+    f.parent.mkdir(exist_ok=True)
+    i = 2
+    while f.exists():
+        f = f.with_name(f"{dt.date.today()} {title} ({i}).md")
+        i += 1
+    body = autolink(d["content"].strip())
+    f.write_text(f"---\ntags: [saved]\nsource: {d.get('source', 'claude')}\nmodule: {d.get('module', '')}\n"
+                 f"saved: {dt.datetime.now():%Y-%m-%d %H:%M}\n---\n# {title}\n\n{body}\n", encoding="utf-8")
+    return jsonify({"path": rel(f)})
+
+
+@app.get("/api/saved")
+def api_saved():
+    files = sorted((VAULT / "Saved").glob("*.md"), reverse=True) if (VAULT / "Saved").exists() else []
+    return jsonify([{"name": p.stem, "path": rel(p)} for p in files[:50]])
+
+
+@app.post("/api/sync")
+def api_sync():
+    if any(j["kind"] == "sync" and j["status"] == "running" for j in JOBS.values()):
+        return jsonify({"running": True})
+    jid = uuid.uuid4().hex[:10]
+    JOBS[jid] = {"id": jid, "title": "Check for new course material", "kind": "sync", "context": "sync",
+                 "status": "running", "started": time.time(), "finished": None, "log": [], "stream": "",
+                 "result": "", "changed": []}
+
+    def go():
+        p = subprocess.Popen(["uv", "run", str(VAULT / "tools" / "sync_materials.py")], cwd=VAULT,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+        for line in p.stdout:
+            if line.strip():
+                JOBS[jid]["log"].append(line.strip()[:200])
+        p.wait()
+        JOBS[jid]["status"] = "done" if p.returncode == 0 else "error"
+        JOBS[jid]["result"] = "\n".join(JOBS[jid]["log"][-8:])
+        JOBS[jid]["finished"] = time.time()
+        save_jobs()
+
+    threading.Thread(target=go, daemon=True).start()
+    return jsonify({"job": jid})
+
+
+@app.get("/api/nlm/status")
+def api_nlm_status():
+    try:
+        r = subprocess.run([NOTEBOOKLM, "auth", "check", "--json"], capture_output=True, text=True, timeout=60)
+        return jsonify({"ok": '"ok"' in r.stdout})
+    except Exception:
+        return jsonify({"ok": False})
+
+
+@app.post("/api/upload")
+def api_upload():
+    inbox = VAULT / "00 Inbox"
+    saved = []
+    for f in request.files.getlist("files"):
+        name = Path(f.filename).name
+        if name:
+            f.save(inbox / name)
+            saved.append(name)
+    return jsonify({"saved": saved})
+
+
+restore_jobs()
+
+
+# ---------------------------------------------------------------- main
+def lan_ip() -> str:
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 1))
+        return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--lan", action="store_true", help="listen on the local network (phone access, token required)")
+    args = ap.parse_args()
+    host = "127.0.0.1"
+    print(f"Study Hub: http://127.0.0.1:{args.port}", flush=True)
+    if args.lan:
+        tok_file = STATE / "token"
+        if not tok_file.exists():
+            tok_file.write_text(secrets.token_urlsafe(16))
+        TOKEN = tok_file.read_text().strip()
+        host = "0.0.0.0"
+        print(f"On your phone (same Wi-Fi): http://{lan_ip()}:{args.port}/?token={TOKEN}", flush=True)
+    from waitress import serve
+    serve(app, host=host, port=args.port, threads=8)

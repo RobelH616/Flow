@@ -1,0 +1,356 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["playwright>=1.45", "pypdf>=4.0"]
+# ///
+"""Check every unit website for new course material and add it everywhere.
+
+For each new file: download into Modules/<Module>/Sources → add to that module's NotebookLM notebook →
+generate lecture + concept notes in Obsidian (tools/gen_notes.py) → log it in Progress/Material log.md and
+.hub/sync.json (the Study Hub's "New material" feed). Runs daily via Task Scheduler and from the hub.
+
+    uv run tools/sync_materials.py
+"""
+from __future__ import annotations
+
+import datetime as dt
+import html
+import json
+import re
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+from urllib.parse import unquote
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+VAULT = Path(__file__).resolve().parents[1]
+STATE_F = VAULT / ".hub" / "sync.json"
+NLM = str(Path.home() / ".local" / "bin" / "notebooklm")
+CACHE = VAULT / "tools" / ".cache"
+PROFILE = Path.home() / ".uni-browser-profile"
+LOG_MD = VAULT / "Progress" / "Material log.md"
+
+state = json.loads(STATE_F.read_text(encoding="utf-8")) if STATE_F.exists() else {}
+state.setdefault("added", [])
+state.setdefault("pending_units", [])
+state["notes"] = []
+baseline = "baseline_done" not in state
+
+
+def say(msg):
+    print(msg, flush=True)
+
+
+def get(url: str) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (study-hub sync)"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return r.read()
+
+
+def notebook(module: str) -> str:
+    ov = (VAULT / "Modules" / module / "_Overview.md").read_text(encoding="utf-8")
+    return re.search(r"^notebooklm:\s*(\S+)", ov, re.M).group(1)
+
+
+NLM_LIMIT = 100          # NotebookLM's hard cap on sources per notebook
+_counts: dict[str, int] = {}
+
+
+def source_count(module: str) -> int:
+    if module not in _counts:
+        r = subprocess.run([NLM, "source", "list", "-n", notebook(module), "--json"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
+        try:
+            d = json.loads(r.stdout[r.stdout.find("{"):])
+            _counts[module] = len(d.get("sources", []))
+        except Exception:
+            _counts[module] = 0
+    return _counts[module]
+
+
+def nlm_add(module: str, src: str) -> bool:
+    if source_count(module) >= NLM_LIMIT - 2:
+        note = (f"{module}'s NotebookLM notebook is full ({NLM_LIMIT} sources max), so new files are in the vault but not in "
+                f"NotebookLM. Ask Claude to run tools/rebuild_notebook.py \"{module}\" to compact it.")
+        if note not in state["notes"]:
+            state["notes"].append(note)
+        return False
+    r = subprocess.run([NLM, "source", "add", src, "-n", notebook(module)], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    if r.returncode == 0:
+        _counts[module] = source_count(module) + 1
+    return r.returncode == 0
+
+
+def bundle_pair(a: Path, b: Path, out: Path) -> Path:
+    """Merge two PDFs (lecture slides+notes, or lab question+solution) into one NotebookLM source."""
+    from pypdf import PdfWriter
+    w = PdfWriter()
+    for x in (a, b):
+        w.append(str(x))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("wb") as f:
+        w.write(f)
+    return out
+
+
+def record(module: str, name: str, nlm_ok: bool, unit: str | None = None):
+    item = {"date": f"{dt.datetime.now():%Y-%m-%d %H:%M}", "module": module, "file": name,
+            "notebooklm": nlm_ok, "obsidian": True, "unit": unit or ""}
+    state["added"].append(item)
+    if not LOG_MD.exists():
+        LOG_MD.write_text("# Material log\n\nEverything the sync added, newest last.\n\n| date | module | file | NotebookLM | notes |\n|---|---|---|---|---|\n",
+                          encoding="utf-8")
+    with LOG_MD.open("a", encoding="utf-8") as f:
+        f.write(f"| {item['date']} | {module} | {name} | {'✅' if nlm_ok else '❌'} | {('[[' + unit + ']]') if unit else 'pending'} |\n")
+    say(f"  + {module}: {name} (NotebookLM {'✓' if nlm_ok else '✗'})")
+
+
+def queue_unit(module: str, title: str, scope: str):
+    u = {"module": module, "title": title, "scope": scope}
+    if u not in state["pending_units"]:
+        state["pending_units"].append(u)
+
+
+# ---------------------------------------------------------------- Computer Architecture (public)
+def sync_ca():
+    module = "Computer Architecture"
+    src = VAULT / "Modules" / module / "Sources"
+    for page in ("material-TB1", "material-TB2"):
+        try:
+            t = get(f"https://cs-uob.github.io/COMS10015/{page}").decode("utf-8", "replace")
+        except Exception as e:
+            state["notes"].append(f"{module}: couldn't reach {page} ({e})")
+            continue
+        new_weeks, new_files = set(), []
+        for u in sorted(set(re.findall(r"https://assets\.phoo\.org[^\"' >]+\.pdf", t))):
+            name = u.rsplit("/", 1)[-1]
+            sub = ("Lectures" if "/slide/" in u else "Labs" if "/sheet/lab-" in u else
+                   "Book" if "/book/" in u else "Coursework" if "/cw/" in u else "Misc")
+            if sub == "Coursework":
+                name = f"{u.split('/cw/')[1].split('/')[0]}-{name}"
+            dest = src / sub / name
+            if dest.exists() or any(p.name == name for p in src.rglob("*.pdf")):
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(get(u))
+            new_files.append((sub, dest))
+            m = re.match(r"lec-(\d\d)-\d_[sn]", name)
+            if m:
+                new_weeks.add(m.group(1))
+        # NotebookLM holds 100 sources, so pairs become one source: lecture slides+notes, lab question+solution
+        handled = set()
+        new_paths = {d for _, d in new_files}
+        for _, dest in new_files:
+            if dest in handled:
+                continue
+            group, upload = [dest], dest
+            m = re.match(r"(lec-\d\d-\d)_[sn]\.pdf$|(lab-\d\d)_[qs]\.pdf$", dest.name)
+            if m:
+                stem = m.group(1) or m.group(2)
+                a, b = ((dest.parent / f"{stem}_s.pdf", dest.parent / f"{stem}_n.pdf") if m.group(1)
+                        else (dest.parent / f"{stem}_q.pdf", dest.parent / f"{stem}_s.pdf"))
+                if a.exists() and b.exists():
+                    label = "slides+notes" if m.group(1) else "question+solution"
+                    upload = bundle_pair(a, b, src / ".bundles" / f"{stem} {label}.pdf")
+                    group = [x for x in (a, b) if x in new_paths]   # the partner may have arrived in an earlier sync
+            ok = nlm_add(module, str(upload))
+            for f in group:
+                record(module, f"{f.parent.name}/{f.name}", ok)
+                handled.add(f)
+        for wk in sorted(new_weeks):
+            queue_unit(module, f"L{wk} {{auto}}",
+                       f"week {int(wk)} lectures: the sources named 'lec-{wk}-* slides+notes' (or lec-{wk}-*_s / _n), plus 'lab-{wk} question+solution' if present")
+
+
+# ---------------------------------------------------------------- Software Tools (public GitHub repo)
+def sync_st():
+    module = "Software Tools"
+    repo = CACHE / "software-tools"
+    if not repo.exists():
+        CACHE.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "clone", "-q", "--depth", "1", "--filter=blob:none", "--no-checkout",
+                        "https://github.com/cs-uob/software-tools.git", str(repo)], check=False)
+        subprocess.run(["git", "-C", str(repo), "sparse-checkout", "set", "--no-cone", "/*", "!/covid-era-videos/"], check=False)
+        subprocess.run(["git", "-C", str(repo), "checkout", "-q"], check=False)
+    else:
+        subprocess.run(["git", "-C", str(repo), "pull", "-q", "--depth", "1"], check=False)
+    src = VAULT / "Modules" / module / "Sources"
+    for d in sorted(repo.glob("[0-9][0-9]-*/")):
+        w = d.name
+        new = False
+        for p in d.rglob("*.pdf"):
+            if "old" in p.parts:
+                continue
+            name = f"{w} {p.name if p.name != 'slides.pdf' else 'slides.pdf'}"
+            dest = src / "Slides" / name
+            if dest.exists():
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(p.read_bytes())
+            record(module, f"Slides/{name}", nlm_add(module, str(dest)))
+            new = True
+        mds = sorted(m for m in d.rglob("*.md") if "old" not in m.parts)
+        if mds:
+            dest = src / "Labs" / f"{w} lab.md"
+            body = f"# Software Tools {w}: lab and reading material\n" + "".join(
+                f"\n---\n## File: {m.relative_to(repo).as_posix()}\n\n{m.read_text(encoding='utf-8', errors='replace')}" for m in mds)
+            if not dest.exists():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(body, encoding="utf-8")
+                record(module, f"Labs/{w} lab.md", nlm_add(module, str(dest)))
+                new = True
+        if new and not baseline:
+            queue_unit(module, f"W{w[:2]} {{auto}}", f"sources whose names start with '{w}'")
+    for p in (repo / "exams").glob("*.pdf"):
+        dest = src / "Exams" / p.name
+        if not dest.exists():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(p.read_bytes())
+            record(module, f"Exams/{p.name}", nlm_add(module, str(dest)))
+
+
+# ---------------------------------------------------------------- COMS10016 + COMS10014 (need Bristol sign-in)
+def refresh_uni_urls() -> dict:
+    urls = {"Imperative and Functional Programming": [], "Mathematics A": []}
+    base16 = "https://uob-coms10016.github.io/2026/"
+    for js in ("imperative.js", "functional.js"):
+        try:
+            t = get(base16 + js).decode("utf-8", "replace")
+        except Exception:
+            continue
+        urls["Imperative and Functional Programming"] += re.findall(
+            r"https://www\.ole\.bris\.ac\.uk/bbcswebdav/courses/COMS10016_2026_TB-1/[^\"' )<>]+", t)
+    try:
+        t = html.unescape(get("https://cs-uob.github.io/COMS10014/materials.html").decode("utf-8", "replace"))
+        urls["Mathematics A"] = [u.replace("/:b:/r/", "/") for u in re.findall(r"https://uob\.sharepoint\.com/:b:/r/[^\"'<> ?]+\.pdf", t)]
+    except Exception:
+        pass
+    urls = {k: sorted(set(v)) for k, v in urls.items()}
+    (VAULT / "tools" / "uni_urls.json").write_text(json.dumps(urls, indent=1), encoding="utf-8")
+    return urls
+
+
+def sync_uni():
+    urls = refresh_uni_urls()
+    if not PROFILE.exists():
+        state["notes"].append("Imperative & Functional Programming and Maths A need a one-time Bristol sign-in: double-click 'Download Uni Files.bat'.")
+        return
+    from playwright.sync_api import sync_playwright
+    sys.path.insert(0, str(VAULT / "tools"))
+    from fetch_uni import subfolder  # same folder layout as the first download
+    with sync_playwright() as p:
+        ctx = p.chromium.launch_persistent_context(str(PROFILE), headless=True)
+        for module, lst in urls.items():
+            src = VAULT / "Modules" / module / "Sources"
+            authed = None
+            for u in lst:
+                name = unquote(u.rsplit("/", 1)[-1])
+                dest = src / subfolder(module, u) / name
+                if dest.exists():
+                    continue
+                r = ctx.request.get(u, timeout=60000)
+                if not r.ok or "html" in r.headers.get("content-type", ""):
+                    authed = False if authed is None else authed
+                    continue
+                authed = True
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(r.body())
+                if "Dyslexic" in name:  # same content in a different layout: keep the file, don't duplicate it in NotebookLM
+                    continue
+                ok = nlm_add(module, str(dest)) if dest.suffix == ".pdf" else False
+                record(module, f"{subfolder(module, u)}/{name}", ok)
+                if dest.suffix == ".pdf" and not baseline and re.search(r"(COMS10016_\d+|^\d\d-)", name) and "_slides" not in name:
+                    queue_unit(module, f"{dest.stem[:20]} {{auto}}", f"the source named '{dest.name}'")
+            if authed is False:
+                state["notes"].append(f"{module}: Bristol sign-in expired, so double-click 'Download Uni Files.bat' to sign in again.")
+        ctx.close()
+
+
+# ---------------------------------------------------------------- notes for new material
+def run_pending_units():
+    still = []
+    for u in state["pending_units"]:
+        r = subprocess.run([sys.executable, str(VAULT / "tools" / "gen_notes.py"), u["module"], u["title"], u["scope"]],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=VAULT)
+        line = (r.stdout.strip().splitlines() or ["?"])[-1]
+        say("  notes: " + line)
+        if r.returncode != 0:
+            still.append(u)
+            if "rate limited" in line or "usage" in line.lower():
+                state["notes"].append("NotebookLM's 5-hour limit is used up; notes for new material will be made on the next sync.")
+                still += state["pending_units"][state["pending_units"].index(u) + 1:]
+                break
+        else:
+            m = re.search(r"OK .*? / (.+?):", line)
+            for a in state["added"]:
+                if a["module"] == u["module"] and not a["unit"]:
+                    a["unit"] = m.group(1) if m else ""
+    state["pending_units"] = still
+
+
+def retry_failed_uploads():
+    """Files that downloaded fine but didn't reach NotebookLM (signed out, rate-limited…) get another go."""
+    state["added"] = [a for a in state["added"] if "Dyslexic" not in a["file"]]
+    failed = [a for a in state["added"] if not a.get("notebooklm")]
+    if not failed:
+        return
+    say(f"Retrying {len(failed)} NotebookLM upload(s) that failed before…")
+    for a in failed:
+        f = VAULT / "Modules" / a["module"] / "Sources" / a["file"]
+        if f.suffix not in (".pdf", ".md", ".txt") or not f.exists():
+            a["notebooklm"] = f.suffix in (".c", ".hs")  # code files are bundled into a .md source instead
+            continue
+        if nlm_add(a["module"], str(f)):
+            a["notebooklm"] = True
+        else:
+            state["notes"].append("NotebookLM refused uploads (sign-in expired or rate-limited): run 'notebooklm login' if this persists.")
+            return
+    with LOG_MD.open("a", encoding="utf-8") as fh:
+        fh.write(f"| {dt.datetime.now():%Y-%m-%d %H:%M} | (retry) | {len(failed)} earlier uploads re-sent to NotebookLM | ✅ | |\n")
+
+
+def bundle_code():
+    """NotebookLM can't take .c/.hs files: bundle each code folder into one markdown source."""
+    for module in ("Imperative and Functional Programming",):
+        src = VAULT / "Modules" / module / "Sources"
+        for folder in {f.parent for f in src.rglob("*") if f.suffix in (".c", ".hs")}:
+            files = sorted(f for f in folder.iterdir() if f.suffix in (".c", ".hs"))
+            out = folder.parent / f"{folder.parent.name} code examples.md"
+            body = f"# {module}: lecture code examples ({folder.parent.name})\n" + "".join(
+                f"\n## {f.name}\n\n```{'c' if f.suffix == '.c' else 'haskell'}\n{f.read_text(encoding='utf-8', errors='replace')}\n```\n" for f in files)
+            if not out.exists() or out.read_text(encoding="utf-8") != body:
+                out.write_text(body, encoding="utf-8")
+                record(module, out.relative_to(src).as_posix(), nlm_add(module, str(out)))
+
+
+def main():
+    say(f"Sync started {dt.datetime.now():%Y-%m-%d %H:%M}" + (" (first run: recording what's already here)" if baseline else ""))
+    retry_failed_uploads()
+    for name, fn in (("Computer Architecture", sync_ca), ("Software Tools", sync_st), ("Blackboard/SharePoint modules", sync_uni)):
+        say(f"Checking {name}…")
+        try:
+            fn()
+        except Exception as e:
+            state["notes"].append(f"{name}: sync error: {e}")
+            say(f"  ! {e}")
+    bundle_code()
+    if state["pending_units"]:
+        say(f"Writing notes for {len(state['pending_units'])} new teaching unit(s)…")
+        run_pending_units()
+    say("Re-checking answers queued while NotebookLM was unavailable…")
+    r = subprocess.run([sys.executable, str(VAULT / "tools" / "ask_course.py"), "--verify-pending"], capture_output=True,
+                       text=True, encoding="utf-8", errors="replace", cwd=VAULT)
+    for line in r.stdout.strip().splitlines():
+        say("  " + line)
+    state["baseline_done"] = True
+    state["last_run"] = f"{dt.datetime.now():%Y-%m-%d %H:%M}"
+    state["added"] = state["added"][-300:]
+    STATE_F.write_text(json.dumps(state, indent=1), encoding="utf-8")
+    for n in state["notes"]:
+        say("NOTE: " + n)
+    say("Sync finished.")
+
+
+if __name__ == "__main__":
+    main()
