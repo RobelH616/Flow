@@ -7,7 +7,7 @@ description: Weekly study dispatch (runs on a schedule). Process the inbox, then
 
 May run unattended (`claude -p`), so don't ask questions. Make sensible choices and log them.
 
-1. **Check auth.** Run `notebooklm auth check --json`. If it fails, note "NotebookLM login expired: run `notebooklm login`" at the top of the sheet and use the vault notes only.
+1. **Index.** Run `python tools/course_index.py --build` so any new files are searchable. (NotebookLM is optional now; don't stop if its login has expired.)
 2. **Inbox.** Run `study-lecture` for anything in `00 Inbox/` whose module is obvious. List unclear items. Leave photos of paper answers for `mark-paper`.
 3. **Read the state.** Find concepts created or changed this week, all `mastery`/`code` values, due topics, `## Gaps`, `Progress/log.md` for the last 4 weeks, and unmarked papers or open problems.
 4. **Set the week's work**, per active module:
@@ -15,8 +15,8 @@ May run unattended (`claude -p`), so don't ask questions. Make sensible choices 
    - 2 problems with `code-problem` on the weakest `code` concepts (skip if the module has no programming)
    - every 4th week, or within 3 weeks of an `exam:` date: a **full** paper instead of a targeted one
 5. **Write `Weekly/<YYYY-MM-DD>.md`:**
-   - **This week**: lectures, with a 5-line summary per module (ask the module's NotebookLM notebook, restricted to this week's sources)
+   - **This week**: lectures, with a 5-line summary per module (read this week's lecture pages from `Modules/<Module>/Sources/` via `tools/course_index.py`)
    - **Progress**: concepts whose mastery moved (from the log), the current weakest 5, and still-unmarked papers or open problems
    - **To do**: links to the new paper and problems, plus "review flashcards daily"
 6. **Self-improve.** Review this week's notes, the student's edits to them, marked papers, and how many hints and attempts coding problems took. Then rewrite only `## Learned preferences` in `CLAUDE.md`: explanation style, question types they handle well or badly, which difficulty level keeps them challenged but not stuck, note length and format, and topics they keep returning to. Keep it under 25 bullets, replacing stale ones. Never edit other sections.
-7. Append to `Weekly/log.md`: date, notes processed, NotebookLM sources read, papers/problems set, failures.
+7. Append to `Weekly/log.md`: date, notes processed, lecture files read, papers/problems set, failures.

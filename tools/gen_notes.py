@@ -1,25 +1,32 @@
-"""Generate Obsidian lecture + concept notes from NotebookLM, one teaching unit at a time.
+"""Generate Obsidian lecture + concept notes, one teaching unit at a time.
 
-NotebookLM does the reading (so Claude tokens aren't spent on PDFs); this script turns its
-structured answer into notes that follow Templates/Concept.md.
+Default: the unit's pages are read from the local page index (tools/course_index.py) and Claude writes the notes from
+them, so card evidence is checked against the real page text. NotebookLM is the fallback when no files are given or
+the local run fails. Either way the structured answer becomes notes that follow Templates/Concept.md.
 
-    python tools/gen_notes.py "<Module>" "<lecture note title>" "<which sources / scope>"
+    python tools/gen_notes.py "<Module>" "<lecture note title>" "<which sources / scope>" [--files a.pdf b.pdf ...]
 """
 from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import course_index  # noqa: E402
 import proposals  # noqa: E402  (AI cards wait for approval)
 
 VAULT = Path(__file__).resolve().parents[1]
 NLM = str(Path.home() / ".local" / "bin" / "notebooklm")
+CLAUDE = shutil.which("claude") or "claude"
+MODEL = os.environ.get("STUDY_NOTES_MODEL", "opus")
+MAX_CHARS = 180_000   # about 45k tokens of lecture text per unit
 
 PROMPT = """You are building revision notes for a first-year Computer Science student.
 Scope: {scope}
@@ -85,6 +92,37 @@ def ask(nb: str, prompt: str, fresh: bool = False) -> tuple[str, list[str]]:
         return ask(nb, prompt, fresh=True)
     cited = [x.get("cited_text", "") for x in out.get("references", []) if x.get("cited_text")]
     return (out.get("answer") or out.get("message") or r.stdout), cited
+
+
+def ask_local(module: str, files: list[str], prompt: str) -> tuple[str, list[str]]:
+    """Claude reads the unit's pages straight from the index. Returns (answer, page_texts) like ask()."""
+    course_index.build(module, quiet=True)
+    pages, size = [], 0
+    for f in files:
+        rel = Path(f).resolve().relative_to(VAULT).as_posix() if Path(f).is_absolute() else f
+        for n, text in course_index.connect().execute(
+                "SELECT page, text FROM pages WHERE path=? ORDER BY CAST(page AS INT)", (rel,)).fetchall():
+            if size + len(text) > MAX_CHARS:
+                break
+            pages.append((Path(rel).name, n, text))
+            size += len(text)
+    if not pages:
+        return '{"error": true, "message": "none of the files are in the local index"}', []
+    material = "\n\n".join(f"<page file=\"{f}\" n={n}>\n{t}\n</page>" for f, n, t in pages)
+    full = prompt.replace("Use ONLY that material (cite it).",
+                          "Use ONLY the pages below (the lecturers' files). Flashcard evidence must be copied word-for-word "
+                          "from a page, and \"source\" is that page's file name.") + "\n\nMATERIAL:\n" + material
+    try:
+        r = subprocess.run([CLAUDE, "-p", "--model", MODEL, "--output-format", "json", "--tools", "",
+                            "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"],
+                           input=full, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=900, cwd=tempfile.gettempdir())
+        out = json.loads(r.stdout)
+    except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError) as e:
+        return '{"error": true, "message": "local note run failed: ' + str(e)[:80].replace('"', "'") + '"}', []
+    if out.get("is_error"):
+        return '{"error": true, "message": "' + (out.get("result") or "Claude error")[:120].replace('"', "'") + '"}', []
+    return out.get("result", ""), [t for _, _, t in pages]
 
 
 def parse(raw: str) -> dict:
@@ -162,9 +200,11 @@ tags: [concept, mastery/untested]
 
 def main():
     module, lecture, scope = sys.argv[1], sys.argv[2], sys.argv[3]
+    files = sys.argv[sys.argv.index("--files") + 1:] if "--files" in sys.argv else []
     mdir = VAULT / "Modules" / module
     ov = (mdir / "_Overview.md").read_text(encoding="utf-8")
-    nb = re.search(r"^notebooklm:\s*(\S+)", ov, re.M).group(1)
+    nbm = re.search(r"^notebooklm:\s*(\S+)", ov, re.M)
+    nb = nbm.group(1) if nbm else None
     cache = mdir / "Lectures" / ".nlm" / f"{safe_name(lecture)}.md"
     cache.parent.mkdir(parents=True, exist_ok=True)
 
@@ -172,13 +212,16 @@ def main():
     raw = cache.read_text(encoding="utf-8") if cache.exists() else ""
     cited = json.loads(refs.read_text(encoding="utf-8")) if refs.exists() else []
     if "```json" not in raw and '"concepts"' not in raw:
-        raw, cited = ask(nb, PROMPT.format(scope=scope, existing=", ".join(existing_concepts(module)) or "(none yet)"))
+        prompt = PROMPT.format(scope=scope, existing=", ".join(existing_concepts(module)) or "(none yet)")
+        raw, cited = ask_local(module, files, prompt) if files else ("", [])
+        if '"concepts"' not in raw and nb:
+            raw, cited = ask(nb, prompt)
         cache.write_text(raw, encoding="utf-8")
         refs.write_text(json.dumps(cited), encoding="utf-8")
     try:
         data = obsidian_math(parse(raw))
         if not data.get("concepts"):
-            raise ValueError(data.get("message") or "no concepts in NotebookLM's reply")
+            raise ValueError(data.get("message") or "no concepts in the reply")
     except Exception as e:
         print(f"PARSE-FAIL {module} / {lecture}: {e} (raw saved to {cache})")
         sys.exit(2)

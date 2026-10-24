@@ -16,7 +16,7 @@ description: Set a programming problem with a starter file and automated tests, 
   5. **Optimise**: working slow solution, so make it meet a complexity/time bound
 - **"teach me X"**: write a short lesson in the concept note (`## Lesson`: idea, a minimal example, common mistakes), then set levels 1 → 3 one at a time, moving on only after `check-code` passes.
 
-Check NotebookLM or the concept note so the problem uses the course's terminology, conventions and allowed features. For example, if the course hasn't taught classes yet, don't require them.
+Check the lecture pages (`python tools/course_index.py "<terms>" --module "<Module>"`) or the concept note so the problem uses the course's terminology, conventions and allowed features. For example, if the course hasn't taught classes yet, don't require them.
 
 ## Create `Practice/<Module>/<NNN>-<slug>/`
 - `README.md`. Its frontmatter is `concepts: [...]`, `level`, `language`, `status: open`, `attempts: 0`, `tags: [problem]`, and `test_cmd:`, the shell command (run from the problem folder) that runs the **public** tests. Examples: `uvx pytest -q test_public.py`, `gcc -Wall -std=c11 solution.c tests.c -o t && ./t`, `runghc TestPublic.hs`. The Study Hub's "Run public tests" button uses it. The body has: the problem statement, input/output spec, 2–3 worked examples, constraints, the target complexity (levels 4–5), and three progressive hints in collapsed callouts (`> [!hint]- Hint 1`, nudge → approach → near-pseudocode).

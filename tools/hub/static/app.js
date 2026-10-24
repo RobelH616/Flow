@@ -38,6 +38,7 @@ const ICON_PATHS = {
   activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  minus: '<path d="M5 12h14"/>',
   refresh: '<path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M8 16H3v5"/>',
   play: '<path d="m7 4 13 8-13 8z"/>',
   bulb: '<path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V16h8v-1.3A7 7 0 0 0 12 2z"/>',
@@ -135,13 +136,13 @@ function changedLinks(changed) {
     return `<a class="btn" href="${href}">${icon(p.startsWith("Papers/") ? "papers" : p.startsWith("Practice/") ? "code" : "file")} ${esc(name)}</a>`;
   }).join("");
 }
-// Was this answer checked against the lecturers' material (tools/ask_course.py → NotebookLM)?
+// Was this answer checked against the lecturers' material (tools/ask_course.py → local page index)?
 const COURSE_KINDS = ["chat", "mark", "paper_full", "paper_targeted", "paper_topic", "paper_quick", "check", "hint", "teach", "problem"];
 function checkBadge(j) {
   const cs = j.checks || [];
   if (!COURSE_KINDS.includes(j.kind) && !cs.length) return "";
   const bad = cs.filter((c) => !c.ok).length, good = cs.filter((c) => c.ok).length;
-  if (bad) return `<div class="tag shaky check-badge">${icon("alert", 13)} ${bad} fact check${bad > 1 ? "s" : ""} couldn't reach NotebookLM, so this isn't verified yet (queued)</div>`;
+  if (bad) return `<div class="tag shaky check-badge">${icon("alert", 13)} ${bad} fact check${bad > 1 ? "s" : ""} couldn't be checked against your lecture notes yet (queued)</div>`;
   if (good) return `<div class="tag strong check-badge">${icon("check", 13)} Checked against your lecture notes (${good} lookup${good > 1 ? "s" : ""})</div>`;
   return `<div class="tag untested check-badge">${icon("info", 13)} Not checked against lecture notes</div>`;
 }
@@ -254,7 +255,7 @@ async function pageHome() {
       </div>
       <div class="card"><div class="head"><h2>New course material</h2><span class="small faint">${o.last_sync ? "checked " + esc(o.last_sync) : "not checked yet"}</span></div>
         <ul class="list feed">${o.material.map((a) => `<li><div><div>${esc(a.file.split("/").pop())}</div><div class="small faint">${esc(a.module)} · ${esc(a.date)}</div></div>
-          <div class="checks"><span class="${a.obsidian ? "ok" : "bad"}">${icon(a.obsidian ? "check" : "x", 12)} Obsidian</span><span class="${a.notebooklm ? "ok" : "bad"}">${icon(a.notebooklm ? "check" : "x", 12)} NotebookLM</span><span class="${a.unit ? "ok" : "faint"}">${a.unit ? icon("check", 12) : icon("clock", 12)} Notes</span></div></li>`).join("") || '<li class="empty">Nothing new since the last check.</li>'}</ul></div>
+          <div class="checks"><span class="${a.obsidian ? "ok" : "bad"}">${icon(a.obsidian ? "check" : "x", 12)} Obsidian</span><span class="${a.notebooklm ? "ok" : "faint"}" title="optional: only used for audio overviews">${icon(a.notebooklm ? "check" : "minus", 12)} NotebookLM</span><span class="${a.unit ? "ok" : "faint"}">${a.unit ? icon("check", 12) : icon("clock", 12)} Notes</span></div></li>`).join("") || '<li class="empty">Nothing new since the last check.</li>'}</ul></div>
     </div>
     <div class="stack">
       <div class="card"><h2>Deadlines</h2>${o.deadlines.map((d) => `
@@ -333,7 +334,7 @@ async function pageTopics() {
           ${r.kind === "topic" ? `<span class="dot ${r.band}"></span>` : icon("file", 14)}<b style="font-weight:550">${mark(r.name)}</b></a>
         <div class="small faint">${esc(r.module)}${r.kind === "lecture" ? " · lecture" : ""}</div>
         ${r.snippet ? `<div class="small muted" style="margin-top:2px">${mark(r.snippet)}</div>` : ""}</li>`).join("")}</ul></div>`
-      : `<div class="card empty">Nothing in your notes matches “${esc(term)}”. Try the Tutor, which can ask NotebookLM.</div>`;
+      : `<div class="card empty">Nothing in your notes matches “${esc(term)}”. Try the Tutor, which searches every page of your lecture files.</div>`;
   }, 180); };
   document.addEventListener("keydown", function slash(e) {
     if (!document.body.contains(q)) return document.removeEventListener("keydown", slash);
@@ -405,7 +406,7 @@ const prettySize = (b) => (b > 1e6 ? (b / 1e6).toFixed(1) + " MB" : Math.max(1, 
 async function pageSlides() {
   const mod = qs().get("module") || store.get("slides-mod", MODULES[0]?.name || "");
   view.innerHTML = `<div class="head"><h1>Slides & course files</h1><div class="row"><input id="s-q" placeholder="Filter, e.g. lec-03 or lab"><select id="s-mod">${moduleOptions(mod, false)}</select></div></div>
-    <p class="small muted" style="margin-top:-6px">The lecturers' original files. All of them are also in this module's NotebookLM notebook and in Obsidian (<em>Modules/…/Sources</em>). New ones are added automatically.</p>
+    <p class="small muted" style="margin-top:-6px">The lecturers' original files. Every page is searchable by the Tutor and the fact checks, and the files are in Obsidian (<em>Modules/…/Sources</em>). New ones are added automatically.</p>
     <div id="s-body"></div>`;
   const draw = async () => {
     const m = $("#s-mod").value; store.set("slides-mod", m);
@@ -708,14 +709,14 @@ async function pageProblem() {
   $("#hint").onclick = async () => { await save(); startAction({ action: "hint", dir: p.dir, context: ctx }, $("#problem-job")); };
 }
 
-// ---------------------------------------------------------------- Tutor (Claude + NotebookLM in one)
+// ---------------------------------------------------------------- Tutor (Claude + your lecture files)
 async function pageTutor() {
   let chatId = qs().get("chat") || store.get("chat-id", null);
   if (qs().get("chat")) store.set("chat-id", chatId);
   const mod = sessionStorage.getItem("tutor-module") ?? store.get("tutor-module", "");
   sessionStorage.removeItem("tutor-module");
   view.innerHTML = `<div class="head"><h1>Tutor</h1><div class="row"><select id="t-module">${moduleOptions(mod)}</select><button id="newchat">New chat</button></div></div>
-    <p class="small muted" style="margin-top:-6px">Checks your Obsidian notes and past mistakes first, asks NotebookLM when it needs exact course content, then teaches and quizzes you. Every chat is saved in <em>Chats/</em> in Obsidian.</p>
+    <p class="small muted" style="margin-top:-6px">Checks your Obsidian notes and past mistakes first, checks exact course content against your lecture files (with page numbers), then teaches and quizzes you. Every chat is saved in <em>Chats/</em> in Obsidian.</p>
     <div class="chat" id="chat"></div>
     <div class="composer"><textarea id="cmsg" rows="1" placeholder="Ask anything, e.g. 'quiz me on K-maps' or 'why is my overflow answer wrong'"></textarea><button class="primary" id="csend">Send</button></div>`;
   const chat = $("#chat");

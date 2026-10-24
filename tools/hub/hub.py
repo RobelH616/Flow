@@ -5,7 +5,8 @@
 """Study Hub: a local web front end for the Uni Vault.
 
 Reads the Obsidian vault directly, runs Claude Code skills headless (`claude -p --model opus`, billed to the
-logged-in claude.ai subscription, not an API key) and calls NotebookLM via the `notebooklm` CLI.
+logged-in claude.ai subscription, not an API key). Course facts come from the local page index of the lecturers'
+files (tools/course_index.py via tools/ask_course.py); NotebookLM is an optional extra via the `notebooklm` CLI.
 
     uv run tools/hub/hub.py          # http://127.0.0.1:8765
     uv run tools/hub/hub.py --lan    # also reachable from your phone (needs the printed token)
@@ -65,7 +66,7 @@ Workflow for every message, keeping it fast:
 1. MEMORY FIRST: search the vault with Grep/Glob (Modules/*/Concepts, Saved/, Chats/, Progress/, and the concept's `## Gaps`) for what the student already knows, their mastery and past mistakes. The vault is your long-term memory, so never rely on chat history alone.
 2. COURSE FACTS, NON-NEGOTIABLE: every piece of course content you state or mark against (definitions, notation, methods, layouts, worked answers, and the expected answer to any check question you set) must come from the lecturers' material via
    `python tools/ask_course.py "<one focused question>" --module "<Module>"`
-   Run it EVERY time, even if the vault already has an answer: it re-asks NotebookLM, cross-references the stored answer and saves the verified one to Saved/NotebookLM/. Use the lecture's notation exactly and cite the source file(s) it quotes. If its output starts with UNVERIFIED, start your reply with "⚠️ Not yet verified against your lecture notes (NotebookLM unavailable)". Then use the cached/extract material it points to and say the question has been queued for checking. Never present an unverified answer as the course's answer.
+   Run it EVERY time, even if the vault already has an answer: it reads the matching pages of the lecturers' files, checks every quote word-for-word, cross-references the stored answer and saves the verified one to Saved/Lecture checks/. Use the lecture's notation exactly and cite the file and page it quotes (e.g. lec-03-2_n.pdf p.21). Ignore any source it marks "quote NOT found". To browse the material yourself, `python tools/course_index.py "<terms>" --module "<Module>"` prints the best-matching pages. If its output starts with UNVERIFIED, start your reply with "⚠️ Not yet verified against your lecture notes". Then use the cached/extract material it points to and say the question has been queued for checking. Never present an unverified answer as the course's answer.
 3. TEACH: answer concisely and pitch it at their mastery. When explaining, finish by asking them to explain it back or by giving one quick check question. When quizzing, ask ONE question at a time.
 4. RECORD: when they answer a check/quiz question, update that concept's mastery per the Mastery rules. When they reveal a misconception, append it to the concept's `## Gaps` (dated). Do not create other files: the hub saves the chat transcript itself.
 Keep replies short and skimmable (markdown, LaTeX in $...$)."""
@@ -209,7 +210,7 @@ def describe_tool(name: str, inp: dict) -> str:
     if name == "Bash":
         cmd = inp.get("command", "")
         if "ask_course.py" in cmd or cmd.startswith("notebooklm ask"):
-            return "📚 Checking your lecture notes (NotebookLM)…"
+            return "📚 Checking your lecture notes…"
         if "pytest" in cmd or "gcc" in cmd or "runghc" in cmd:
             return "🧪 Running tests"
         if cmd.startswith("yt-dlp"):
@@ -262,13 +263,13 @@ def handle_event(job: dict, ev: dict):
                 if not job["log"] or job["log"][-1] != step:
                     job["log"].append(step)
     elif t == "user":
-        # tool results: record whether course facts were checked against NotebookLM (shown as a badge)
+        # tool results: record whether course facts were checked against the lecture files (shown as a badge)
         for part in ev.get("message", {}).get("content", []):
             if part.get("type") != "tool_result":
                 continue
             c = part.get("content")
             text = c if isinstance(c, str) else " ".join(x.get("text", "") for x in (c or []) if isinstance(x, dict))
-            if text.startswith("VERIFIED (NotebookLM"):
+            if text.startswith("VERIFIED ("):
                 job["checks"].append({"ok": True, "sources": text.count("\n[")})
             elif text.startswith("UNVERIFIED"):
                 job["checks"].append({"ok": False})

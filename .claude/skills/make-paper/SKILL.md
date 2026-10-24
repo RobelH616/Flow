@@ -9,7 +9,7 @@ description: Generate an exam-style practice paper and a hidden mark scheme from
 For the module (or every module, if the student says "everything"):
 - Read every `Modules/<Module>/Concepts/*.md`: frontmatter (`prereqs`, `mastery`, `code`, `tested`, `last_tested`, tags) plus the body `[[links]]`.
 - Count each concept's in-module links in both directions (its **centrality**): central topics get more marks.
-- Read `_Overview.md` for the exam format, and `Past Papers/<Module>/` (or ask NotebookLM about the past papers in the notebook) for the question style, command words (state / explain / compare / trace / prove / write code) and mark allocation. With no past papers, default to a mix: 30% recall, 40% apply/trace, 30% analyse/design.
+- Read `_Overview.md` for the exam format, and `Past Papers/<Module>/` (or search them: `python tools/course_index.py "<topic>" --module "<Module>"` also finds past-paper pages) for the question style, command words (state / explain / compare / trace / prove / write code) and mark allocation. With no past papers, default to a mix: 30% recall, 40% apply/trace, 30% analyse/design.
 
 ## 2. Choose the topics (write the plan down before writing questions)
 - **full**: every concept gets at least 1 question part. Use graph edges to write **synoptic** questions that combine two or three linked concepts (e.g. [[Heaps]] + [[Priority Queues]] + [[Dijkstra's Algorithm]]), so the paper stays exam-length. Weight marks by centrality. Even though the paper covers everything, make roughly half the marks fall on topics that are weak, shaky or due.
@@ -17,16 +17,15 @@ For the module (or every module, if the student says "everything"):
 - **topic**: the named concept plus everything one link away.
 - Include programming questions (trace this code, find the bug, write a function, state the complexity) in the module's `language:`.
 
-## 3. Ground the questions in the course (NotebookLM does the reading)
-Use `notebooklm use <module id>`, then `notebooklm ask --prompt-file` with the plan:
-> For each item in this plan, give the precise definitions, algorithms, notation and worked examples from the lecture sources that an exam question on it may rely on. Flag anything in the plan the sources don't cover.
+## 3. Ground the questions in the course (read the lecturers' pages)
+For each topic in the plan, pull the matching pages: `python tools/course_index.py "<topic terms>" --module "<Module>" -k 6`. Read them for the precise definitions, algorithms, notation and worked examples an exam question may rely on.
 
-Cache the answer in `Papers/<Module>/.schemes/<paper> - sources.md`. Drop or rework any topic NotebookLM says the sources don't cover. If NotebookLM auth fails, fall back to the concept notes and say so.
+Write what you used to `Papers/<Module>/.schemes/<paper> - sources.md`, listing file and page for each topic. Drop or rework any topic the pages don't cover. Don't fill gaps from general knowledge.
 
 ## 3b. Verify the answer key (anti-hallucination, required)
 After drafting the mark scheme, check every answer in ONE batched lookup:
 `python tools/ask_course.py "Using only the lecture material, check each of these question/answer pairs and say CORRECT or WRONG (with the correct answer and the source) for each: <Q1: … → …; Q2: …>" --module "<Module>"`
-Fix every WRONG answer, or drop the question. In the scheme's frontmatter, add `verified: "[[<the Saved/NotebookLM note it printed>]]"`. If the lookup returns UNVERIFIED, set `verified: pending` and put **"⚠️ answer key not yet verified against the lecture notes"** at the top of the paper.
+Fix every WRONG answer, or drop the question. In the scheme's frontmatter, add `verified: "[[<the Saved/Lecture checks note it printed>]]"`. If the lookup returns UNVERIFIED, set `verified: pending` and put **"⚠️ answer key not yet verified against the lecture notes"** at the top of the paper.
 
 ## 4. Write the files
 - **Paper**: `Papers/<Module>/<YYYY-MM-DD> <Type> <n>.md`, from `Templates/Paper.md`. Each question heading names its marks and links its concepts: `## Q2 (9 marks): [[Hash Tables]] [[Big-O Notation]]`. Number the parts and show marks per part. Under **every** part, put an answer block exactly like this, with a unique id (the Study Hub web app turns these into answer boxes):

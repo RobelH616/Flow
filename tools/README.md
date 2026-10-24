@@ -3,15 +3,16 @@
 ## Architecture (confirmed from the code)
 - **Backend:** `tools/hub/hub.py`, Flask on waitress, run with `uv run` (PEP 723 inline dependencies). Local only (127.0.0.1); `--lan` adds phone access behind a random token.
 - **Frontend:** `tools/hub/static/` holds plain JS (hash routing), with no build step. CDN libraries, pinned: marked 12.0.2, KaTeX 0.16.9, vis-network 9.1.9, Monaco 0.45.0, and (loaded only on the whiteboard) React 18.2.0 + Excalidraw 0.17.6.
-- **Data:** the Obsidian vault itself (markdown + frontmatter). There is no database.
-- **AI:** `claude -p --model opus` runs detached, logged to `.hub/jobs/<id>.jsonl` (so jobs survive hub restarts) and billed to the logged-in claude.ai subscription (no API key). NotebookLM is driven through the unofficial `notebooklm-py` CLI using the student's Google session.
+- **Data:** the Obsidian vault itself (markdown + frontmatter). The only database is `.hub/course_index.sqlite`, a rebuildable full-text index of the lecturers' files (delete it and run `python tools/course_index.py --build` to recreate it).
+- **AI:** `claude -p --model opus` runs detached, logged to `.hub/jobs/<id>.jsonl` (so jobs survive hub restarts) and billed to the logged-in claude.ai subscription (no API key). Course facts and notes come from the local page index: the matching pages are passed to a tool-less `claude -p`, and every quote is checked word-for-word against the page text. NotebookLM (unofficial `notebooklm-py` CLI, student's Google session) is optional: a fallback and for audio overviews.
 
 ## Learning loop and where each piece lives
 | Feature | Code | Data |
 |---|---|---|
-| Notes from lectures | `tools/gen_notes.py` (NotebookLM → JSON → notes) | `Modules/*/Lectures`, `Modules/*/Concepts` |
+| Lecture page index | `tools/course_index.py` (pypdf → SQLite FTS5, one row per page) | `.hub/course_index.sqlite` |
+| Notes from lectures | `tools/gen_notes.py` (indexed pages → Claude → JSON → notes; NotebookLM fallback) | `Modules/*/Lectures`, `Modules/*/Concepts` |
 | New material sync (8am/6pm + "Check for new slides") | `tools/sync_materials.py` | `.hub/sync.json`, `Progress/Material log.md` |
-| Course facts, always checked | `tools/ask_course.py` | `Saved/NotebookLM/`, `Progress/To verify.md` |
+| Course facts, always checked | `tools/ask_course.py` | `Saved/Lecture checks/` (older: `Saved/NotebookLM/`), `Progress/To verify.md` |
 | Papers / marking / coding problems | `.claude/skills/*` run by the hub | `Papers/`, `Practice/` |
 | Flashcard scheduling (FSRS) | `tools/hub/srs.py` | `Progress/flashcards/state.json`, `reviews.jsonl` (append-only) |
 | AI card proposals + quality gates | `tools/proposals.py`, `tools/cardgate.py` | `Progress/flashcards/proposals.json` |
@@ -27,7 +28,7 @@
 - AI-generated cards **never enter review until approved** (Cards → New cards). Approval appends a line to the note; rejected cards are remembered and not proposed again. Cards written into notes before 2026-10-24 (an earlier version of the generator) were left as they are.
 
 ## Privacy and data flow
-- **NotebookLM (Google):** receives the course files and the questions asked about them. Nothing else from the vault is sent.
+- **NotebookLM (Google, optional):** receives the course files the sync uploads and any questions sent to it. Nothing else from the vault is sent. Fact checks no longer go there by default.
 - **Claude (Anthropic):** hub jobs can read the vault (they need notes, mistakes and papers). Whiteboards are only included if the student presses "Attach to my answer". Chats are saved to `Chats/`.
 - **Bristol sign-in:** a browser profile in `~/.uni-browser-profile` holds session cookies (same risk as a signed-in browser). Delete that folder to revoke it.
 - **Phone access:** `--lan` only, protected by a random token in `.hub/token`.
@@ -41,7 +42,8 @@
 | react / react-dom | 18.2.0 | MIT | required by Excalidraw (loaded only on the board page) | as above |
 | monaco-editor | 0.45.0 | MIT | code editor | — |
 | pytest (for WSL sandbox, in `tools/.cache/wsl-pylib`) | 8.3.3 | MIT | running Python tests inside WSL | — |
-| notebooklm-py | 0.8.5 | MIT | NotebookLM access (unofficial API, may break) | NotebookLM web app by hand |
+| pypdf | 6.x | BSD | PDF page text for the local index | — |
+| notebooklm-py | 0.8.5 | MIT | optional NotebookLM access (unofficial API, may break) | not needed: the local index does fact checks |
 | flask / waitress / python-frontmatter | latest 3.x / 3.x / 1.x | BSD / ZPL / MIT | backend | — |
 
 ## Tests

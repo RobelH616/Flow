@@ -1,0 +1,154 @@
+"""Local page-by-page index of every module's lecture material, so Claude can answer from the lecturers' files
+directly (exact file + page citations) instead of depending on NotebookLM.
+
+Each PDF page, and each ~60-line chunk of a text/code file, becomes one row in a SQLite full-text index at
+.hub/course_index.sqlite. Building is incremental: only files that changed since the last build are re-read.
+
+    python tools/course_index.py --build                  # index new/changed files in every module
+    python tools/course_index.py "two's complement overflow" --module "Computer Architecture"
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import sqlite3
+import sys
+from pathlib import Path
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+VAULT = Path(__file__).resolve().parents[1]
+DB = VAULT / ".hub" / "course_index.sqlite"
+TEXT_EXT = {".md", ".txt", ".c", ".h", ".hs", ".sh", ".py", ".sql", ".js", ".html", ".css", ".java"}
+CHUNK_LINES = 60
+STOP = set("""a an and are as at be by can do does for from has have how i in is it its of on or that the this to
+was what when where which who why will with you your using use only lecture lecturer lecturers notes slides course
+explain according give show define""".split())
+
+
+def connect() -> sqlite3.Connection:
+    DB.parent.mkdir(exist_ok=True)
+    c = sqlite3.connect(DB)
+    c.execute("CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, module TEXT, mtime REAL, pages INT)")
+    c.execute("CREATE VIRTUAL TABLE IF NOT EXISTS pages USING fts5(module UNINDEXED, path UNINDEXED, page UNINDEXED, "
+              "text, tokenize='porter unicode61')")
+    return c
+
+
+def modules() -> list[str]:
+    return sorted(p.parent.name for p in (VAULT / "Modules").glob("*/_Overview.md"))
+
+
+def source_files(module: str):
+    roots = (VAULT / "Modules" / module / "Sources", VAULT / "Past Papers" / module)
+    for p in sorted(x for r in roots if r.exists() for x in r.rglob("*")):
+        # .bundles are merged copies made only for NotebookLM's 100-source limit; the originals are indexed
+        if p.is_file() and ".bundles" not in p.parts and (p.suffix.lower() == ".pdf" or p.suffix.lower() in TEXT_EXT):
+            yield p
+
+
+def read_pages(p: Path) -> list[tuple[int, str]]:
+    if p.suffix.lower() == ".pdf":
+        from pypdf import PdfReader
+        out = []
+        for i, page in enumerate(PdfReader(p).pages, 1):
+            try:
+                t = page.extract_text() or ""
+            except Exception:
+                t = ""
+            if t.strip():
+                out.append((i, re.sub(r"[ \t]+", " ", t)))
+        return out
+    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    # "page" of a text file = the first line number of the chunk
+    return [(i + 1, "\n".join(lines[i:i + CHUNK_LINES])) for i in range(0, len(lines), CHUNK_LINES)
+            if "\n".join(lines[i:i + CHUNK_LINES]).strip()]
+
+
+def build(only: str | None = None, quiet: bool = False) -> dict:
+    c = connect()
+    stats = {"indexed": 0, "pages": 0, "removed": 0, "unreadable": []}
+    for module in [only] if only else modules():
+        seen = set()
+        for p in source_files(module):
+            rel = p.relative_to(VAULT).as_posix()
+            seen.add(rel)
+            row = c.execute("SELECT mtime FROM files WHERE path=?", (rel,)).fetchone()
+            if row and abs(row[0] - p.stat().st_mtime) < 1:
+                continue
+            try:
+                pages = read_pages(p)
+            except Exception as e:
+                stats["unreadable"].append(f"{rel}: {e}")
+                pages = []
+            c.execute("DELETE FROM pages WHERE path=?", (rel,))
+            c.executemany("INSERT INTO pages(module, path, page, text) VALUES (?,?,?,?)",
+                          [(module, rel, n, t) for n, t in pages])
+            c.execute("INSERT OR REPLACE INTO files VALUES (?,?,?,?)", (rel, module, p.stat().st_mtime, len(pages)))
+            stats["indexed"] += 1
+            stats["pages"] += len(pages)
+            if not quiet:
+                print(f"  {rel}: {len(pages)} pages")
+        for (rel,) in c.execute("SELECT path FROM files WHERE module=?", (module,)).fetchall():
+            if rel not in seen:  # file was deleted from the vault
+                c.execute("DELETE FROM pages WHERE path=?", (rel,))
+                c.execute("DELETE FROM files WHERE path=?", (rel,))
+                stats["removed"] += 1
+        c.commit()
+    return stats
+
+
+def terms(q: str) -> list[str]:
+    words = re.findall(r"[A-Za-z0-9]+", q.lower())
+    return list(dict.fromkeys(w for w in words if w not in STOP and (len(w) > 1 or w.isdigit())))
+
+
+def search(module: str, q: str, k: int = 8) -> list[dict]:
+    """Best-matching pages for a question. Any-term match ranked by BM25, so long questions still find pages."""
+    c = connect()
+    ts = terms(q)
+    if not ts:
+        return []
+    match = " OR ".join(f'"{t}"' for t in ts)
+    sql = ("SELECT path, page, text, bm25(pages) AS score FROM pages WHERE pages MATCH ? "
+           + ("AND module=? " if module else "") + "ORDER BY score LIMIT ?")
+    rows = c.execute(sql, (match, module, k * 3) if module else (match, k * 3)).fetchall()
+    out, per_file = [], {}
+    for path, page, text, score in rows:
+        # cap pages per file so one long PDF doesn't crowd out the rest of the course
+        if per_file.get(path, 0) >= 3:
+            continue
+        per_file[path] = per_file.get(path, 0) + 1
+        out.append({"path": path, "file": Path(path).name, "page": page, "text": text, "score": score})
+        if len(out) >= k:
+            break
+    return out
+
+
+def page_text(path: str, page: int) -> str:
+    row = connect().execute("SELECT text FROM pages WHERE path=? AND page=?", (path, page)).fetchone()
+    return row[0] if row else ""
+
+
+def counts() -> dict[str, tuple[int, int]]:
+    c = connect()
+    return {m: c.execute("SELECT COUNT(*), COALESCE(SUM(pages),0) FROM files WHERE module=?", (m,)).fetchone()
+            for m in modules()}
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("query", nargs="?")
+    ap.add_argument("--module", default="")
+    ap.add_argument("--build", action="store_true")
+    ap.add_argument("-k", type=int, default=6)
+    a = ap.parse_args()
+    if a.build:
+        s = build(a.module or None)
+        print(f"Indexed {s['indexed']} changed file(s), {s['pages']} pages; removed {s['removed']}.")
+        for u in s["unreadable"]:
+            print("  unreadable:", u)
+        for m, (f, p) in counts().items():
+            print(f"  {m}: {f} files, {p} pages")
+    elif a.query:
+        for h in search(a.module, a.query, a.k):
+            print(f"\n=== {h['path']} p.{h['page']} (score {h['score']:.1f})\n{h['text'][:1500]}")

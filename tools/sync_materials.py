@@ -4,8 +4,9 @@
 # ///
 """Check every unit website for new course material and add it everywhere.
 
-For each new file: download into Modules/<Module>/Sources → add to that module's NotebookLM notebook →
-generate lecture + concept notes in Obsidian (tools/gen_notes.py) → log it in Progress/Material log.md and
+For each new file: download into Modules/<Module>/Sources → add it to the local page index (tools/course_index.py,
+which every fact check and note uses) → also add it to the module's NotebookLM notebook (optional extra, for audio
+overviews; nothing depends on it) → generate lecture + concept notes in Obsidian (tools/gen_notes.py) → log it in Progress/Material log.md and
 .hub/sync.json (the Study Hub's "New material" feed). Runs daily via Task Scheduler and from the hub.
 
     uv run tools/sync_materials.py
@@ -70,8 +71,8 @@ def source_count(module: str) -> int:
 
 def nlm_add(module: str, src: str) -> bool:
     if source_count(module) >= NLM_LIMIT - 2:
-        note = (f"{module}'s NotebookLM notebook is full ({NLM_LIMIT} sources max), so new files are in the vault but not in "
-                f"NotebookLM. Ask Claude to run tools/rebuild_notebook.py \"{module}\" to compact it.")
+        note = (f"{module}'s NotebookLM notebook is full ({NLM_LIMIT} sources max). That's fine: fact checks and notes use the "
+                f"local index, which has every file. Only NotebookLM extras (audio overviews) won't see the newest files.")
         if note not in state["notes"]:
             state["notes"].append(note)
         return False
@@ -106,9 +107,10 @@ def record(module: str, name: str, nlm_ok: bool, unit: str | None = None):
     say(f"  + {module}: {name} (NotebookLM {'✓' if nlm_ok else '✗'})")
 
 
-def queue_unit(module: str, title: str, scope: str):
-    u = {"module": module, "title": title, "scope": scope}
-    if u not in state["pending_units"]:
+def queue_unit(module: str, title: str, scope: str, files: list[Path] | None = None):
+    u = {"module": module, "title": title, "scope": scope,
+         "files": sorted({f.relative_to(VAULT).as_posix() for f in files or []})}
+    if not any(x["module"] == module and x["title"] == title and x["scope"] == scope for x in state["pending_units"]):
         state["pending_units"].append(u)
 
 
@@ -160,7 +162,9 @@ def sync_ca():
                 handled.add(f)
         for wk in sorted(new_weeks):
             queue_unit(module, f"L{wk} {{auto}}",
-                       f"week {int(wk)} lectures: the sources named 'lec-{wk}-* slides+notes' (or lec-{wk}-*_s / _n), plus 'lab-{wk} question+solution' if present")
+                       f"week {int(wk)} lectures: the sources named 'lec-{wk}-* slides+notes' (or lec-{wk}-*_s / _n), plus 'lab-{wk} question+solution' if present",
+                       # the _n lecture notes hold the slide text plus the explanation, so they're enough on their own
+                       sorted((src / "Lectures").glob(f"lec-{wk}-*_n.pdf")) + sorted((src / "Labs").glob(f"lab-{wk}_*.pdf")))
 
 
 # ---------------------------------------------------------------- Software Tools (public GitHub repo)
@@ -201,7 +205,8 @@ def sync_st():
                 record(module, f"Labs/{w} lab.md", nlm_add(module, str(dest)))
                 new = True
         if new and not baseline:
-            queue_unit(module, f"W{w[:2]} {{auto}}", f"sources whose names start with '{w}'")
+            queue_unit(module, f"W{w[:2]} {{auto}}", f"sources whose names start with '{w}'",
+                       sorted((src / "Slides").glob(f"{w} *.pdf")) + sorted((src / "Labs").glob(f"{w} lab.md")))
     for p in (repo / "exams").glob("*.pdf"):
         dest = src / "Exams" / p.name
         if not dest.exists():
@@ -261,7 +266,7 @@ def sync_uni():
                 ok = nlm_add(module, str(dest)) if dest.suffix == ".pdf" else False
                 record(module, f"{subfolder(module, u)}/{name}", ok)
                 if dest.suffix == ".pdf" and not baseline and re.search(r"(COMS10016_\d+|^\d\d-)", name) and "_slides" not in name:
-                    queue_unit(module, f"{dest.stem[:20]} {{auto}}", f"the source named '{dest.name}'")
+                    queue_unit(module, f"{dest.stem[:20]} {{auto}}", f"the source named '{dest.name}'", [dest])
             if authed is False:
                 state["notes"].append(f"{module}: Bristol sign-in expired, so double-click 'Download Uni Files.bat' to sign in again.")
         ctx.close()
@@ -271,14 +276,15 @@ def sync_uni():
 def run_pending_units():
     still = []
     for u in state["pending_units"]:
-        r = subprocess.run([sys.executable, str(VAULT / "tools" / "gen_notes.py"), u["module"], u["title"], u["scope"]],
+        files = ["--files", *u["files"]] if u.get("files") else []
+        r = subprocess.run([sys.executable, str(VAULT / "tools" / "gen_notes.py"), u["module"], u["title"], u["scope"], *files],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=VAULT)
         line = (r.stdout.strip().splitlines() or ["?"])[-1]
         say("  notes: " + line)
         if r.returncode != 0:
             still.append(u)
             if "rate limited" in line or "usage" in line.lower():
-                state["notes"].append("NotebookLM's 5-hour limit is used up; notes for new material will be made on the next sync.")
+                state["notes"].append("The usage limit is used up; notes for new material will be made on the next sync.")
                 still += state["pending_units"][state["pending_units"].index(u) + 1:]
                 break
         else:
@@ -335,10 +341,17 @@ def main():
             state["notes"].append(f"{name}: sync error: {e}")
             say(f"  ! {e}")
     bundle_code()
+    say("Updating the local page index…")
+    sys.path.insert(0, str(VAULT / "tools"))
+    import course_index
+    s = course_index.build(quiet=True)
+    say(f"  {s['indexed']} new/changed file(s), {s['pages']} pages")
+    for u in s["unreadable"]:
+        state["notes"].append("Couldn't read " + u)
     if state["pending_units"]:
         say(f"Writing notes for {len(state['pending_units'])} new teaching unit(s)…")
         run_pending_units()
-    say("Re-checking answers queued while NotebookLM was unavailable…")
+    say("Re-checking answers that couldn't be verified earlier…")
     r = subprocess.run([sys.executable, str(VAULT / "tools" / "ask_course.py"), "--verify-pending"], capture_output=True,
                        text=True, encoding="utf-8", errors="replace", cwd=VAULT)
     for line in r.stdout.strip().splitlines():
