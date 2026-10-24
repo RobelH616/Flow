@@ -23,6 +23,7 @@ For each topic in the plan, pull the matching pages: `python tools/course_index.
 Write what you used to `Papers/<Module>/.schemes/<paper> - sources.md`, listing file and page for each topic. Drop or rework any topic the pages don't cover. Don't fill gaps from general knowledge.
 
 ## 3b. Verify the answer key (anti-hallucination, required)
+**Compute what can be computed** with `uv run tools/verify_math.py` (see its `--help`): K-map/minimal SoP or PoS (`minimise`, `check-min`, which also catches correct-but-not-minimal answers), equivalence and truth tables (`equiv`, `table`), argument validity (`entails`), number representations and n-bit addition with carry/overflow (`num`, `bits`, `add`), relation properties and closures (`relation`), and set expressions (`sets`). The computed result overrides anything else; if it disagrees with the lecture's worked answer, say so and check the question's wording. Do this for every such question before the lecture check below.
 After drafting the mark scheme, check every answer in ONE batched lookup:
 `python tools/ask_course.py "Using only the lecture material, check each of these question/answer pairs and say CORRECT or WRONG (with the correct answer and the source) for each: <Q1: … → …; Q2: …>" --module "<Module>"`
 Fix every WRONG answer, or drop the question. In the scheme's frontmatter, add `verified: "[[<the Saved/Lecture checks note it printed>]]"`. If the lookup returns UNVERIFIED, set `verified: pending` and put **"⚠️ answer key not yet verified against the lecture notes"** at the top of the paper.

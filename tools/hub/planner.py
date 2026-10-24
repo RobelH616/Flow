@@ -1,0 +1,137 @@
+"""Today's revision plan: a few realistic sessions that fit the time available, each with the reason it was chosen.
+
+Inputs are measured, never guessed: mastery and tests from the concept notes, FSRS due cards, open mistakes,
+deadlines recorded in each module's _Overview.md (none recorded → no urgency boost, and the plan says so), and
+lecture release dates. Plan state (time available, done / skipped sessions) is in Progress/planner.json.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import math
+from pathlib import Path
+
+HORIZON = 42          # days: a deadline further away than this doesn't raise urgency yet
+MAX_SESSIONS = 6
+
+
+def load_state(vault: Path) -> dict:
+    f = vault / "Progress" / "planner.json"
+    s = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    s.setdefault("settings", {"minutes": 120})
+    s.setdefault("days", {})
+    return s
+
+
+def save_state(vault: Path, s: dict):
+    f = vault / "Progress" / "planner.json"
+    # keep the last 60 days of history only
+    s["days"] = dict(sorted(s["days"].items())[-60:])
+    f.write_text(json.dumps(s, indent=1), encoding="utf-8")
+
+
+def urgency(module: str, deadlines: list[dict]) -> tuple[float, str]:
+    """1 = no deadline soon; up to 3 as an assessed deadline gets close. Practice (0%) deadlines count half."""
+    best, why = 1.0, ""
+    for d in deadlines:
+        if d["module"] != module or d["days"] < 0 or d["days"] > HORIZON:
+            continue
+        practice = str(d.get("weight", "")).startswith("0%")
+        u = 1 + (1 if practice else 2) * (1 - d["days"] / HORIZON)
+        if u > best:
+            best, why = u, f"{d['name']} in {d['days']} day{'s' if d['days'] != 1 else ''}"
+    return best, why
+
+
+def score(c: dict, deadlines: list[dict], blocks: dict[str, int], recent: set[str],
+          overconfident: set[str] = frozenset()) -> tuple[float, list[str]]:
+    why = []
+    vals = [v for v in (c["mastery"], c["code"]) if v is not None]
+    if not vals:
+        s = 0.6
+        why.append("not tested yet")
+    else:
+        low = min(vals)
+        s = (100 - low) / 100
+        why.append(f"{c['band']} ({low}%)")
+    if c["due"]:
+        s += 0.3
+        why.append(f"due for a retest (last tested {c['days_since']} days ago)")
+    if c["gaps"]:
+        s += min(0.45, 0.15 * len(c["gaps"]))
+        why.append(f"{len(c['gaps'])} open mistake{'s' if len(c['gaps']) > 1 else ''}")
+    if blocks.get(c["name"]):
+        s += min(0.3, 0.1 * blocks[c["name"]])
+        why.append(f"{blocks[c['name']]} weak or untested topic{'s build' if blocks[c['name']] > 1 else ' builds'} on it")
+    if c["name"] in overconfident:
+        s += 0.3
+        why.append("you were sure of an answer here but lost marks")
+    if c["lecture"] in recent and c["band"] == "untested":
+        s += 0.3
+        why.append("from a recent lecture")
+    u, uwhy = urgency(c["module"], deadlines)
+    if uwhy:
+        why.append(uwhy)
+    return s * u, why
+
+
+def build(concepts: list[dict], deadlines: list[dict], due_cards: int, open_mistakes: list[dict],
+          recent_lectures: set[str], minutes: int, done: set[str], skipped: set[str], today: dt.date,
+          results: list[dict] = ()) -> dict:
+    # confident but wrong (marked "sure", under half the marks): a hidden misconception worth going back to
+    overconfident = {k for r in results if r.get("confidence") == "sure" and r["of"] and r["marks"] / r["of"] < 0.5
+                     for k in r["concepts"]}
+    by_name = {c["name"]: c for c in concepts}
+    blocks: dict[str, int] = {}
+    for c in concepts:
+        if c["band"] in ("weak", "untested"):
+            for p in c["prereqs"]:
+                if p in by_name and by_name[p]["band"] != "strong":
+                    blocks[p] = blocks.get(p, 0) + 1
+    sessions = []
+    if due_cards:
+        m = max(5, min(30, math.ceil(due_cards * 0.3)))
+        sessions.append({"id": f"{today}-cards", "kind": "cards", "title": f"Review {due_cards} flashcards", "minutes": m,
+                         "why": "due today on your spaced-repetition schedule; short daily reviews keep what you've learned",
+                         "href": "#/cards"})
+    retest = [x for x in open_mistakes if x["status"] != "fixed" and not any(r["date"] == str(today) for r in x.get("retests", []))]
+    if retest:
+        k = min(3, len(retest))
+        sessions.append({"id": f"{today}-mistakes", "kind": "mistakes", "title": f"Retest {k} mistake{'s' if k > 1 else ''}",
+                         "minutes": 5 * k, "why": "each mistake needs two correct retests on fresh questions before it counts as fixed"
+                         + (f"; {sum(1 for x in retest if x.get('repeats'))} of yours are repeats" if any(x.get("repeats") for x in retest) else ""),
+                         "href": "#/mistakes"})
+    for d in deadlines:   # an assessment within a week: practise under exam conditions
+        if 0 <= d["days"] <= 7:
+            sessions.append({"id": f"{today}-mock-{d['module']}", "kind": "mock", "title": f"Timed practice for {d['name']}",
+                             "minutes": 30, "module": d["module"], "href": "#/papers",
+                             "why": f"{d['name']} is in {d['days']} day{'s' if d['days'] != 1 else ''}: answer questions in the real "
+                                    "format and time limit, then mark them, rather than re-reading notes"})
+    ranked = sorted(((score(c, deadlines, blocks, recent_lectures, overconfident), c) for c in concepts), key=lambda t: -t[0][0])
+    used = sum(s["minutes"] for s in sessions if s["id"] not in skipped)
+    per_module: dict[str, int] = {}
+    for (s, why), c in ranked:
+        if len(sessions) >= MAX_SESSIONS or used >= minutes:
+            break
+        if used + (25 if c["band"] in ("untested", "weak") else 15) > minutes + 5:
+            continue   # doesn't fit; a shorter session further down might
+        if per_module.get(c["module"], 0) >= 2:   # interleave modules rather than block one subject all day
+            continue
+        if c["band"] == "untested":
+            kind, mins, title, mode = "learn", 25, f"Learn {c['name']}", "teach"
+        elif c["band"] == "weak":
+            kind, mins, title, mode = "practise", 25, f"Practise {c['name']}", "exam"
+        else:
+            kind, mins, title, mode = "recall", 15, f"Quick retrieval: {c['name']}", "revise"
+        sid = f"{today}-{kind}-{c['name']}"
+        sessions.append({"id": sid, "kind": kind, "title": title, "minutes": mins, "concept": c["name"], "module": c["module"],
+                         "path": c["path"], "mode": mode, "why": "; ".join(why), "score": round(s, 2)})
+        if sid not in skipped:
+            used += mins
+            per_module[c["module"]] = per_module.get(c["module"], 0) + 1
+    for s in sessions:
+        s["done"] = s["id"] in done
+        s["skipped"] = s["id"] in skipped
+    no_dates = sorted({c["module"] for c in concepts} - {d["module"] for d in deadlines})
+    return {"date": str(today), "minutes": minutes, "planned": sum(s["minutes"] for s in sessions if not s["skipped"]),
+            "sessions": sessions, "no_deadlines": no_dates}

@@ -9,11 +9,19 @@
 ## Learning loop and where each piece lives
 | Feature | Code | Data |
 |---|---|---|
-| Lecture page index | `tools/course_index.py` (pypdf → SQLite FTS5, one row per page) | `.hub/course_index.sqlite` |
+| Lecture page index | `tools/course_index.py` (pypdf → SQLite FTS5, one row per page), fused with meaning-based search from `tools/embed.py` (fastembed, local) | `.hub/course_index.sqlite` |
+| Lecture release order + Previous/Next | `tools/lecture_order.py` (unit-site schedules) → `week:`/`released:`/`order:` frontmatter; `/api/sequence` | lecture notes |
 | Notes from lectures | `tools/gen_notes.py` (indexed pages → Claude → JSON → notes; NotebookLM fallback) | `Modules/*/Lectures`, `Modules/*/Concepts` |
 | New material sync (8am/6pm + "Check for new slides") | `tools/sync_materials.py` | `.hub/sync.json`, `Progress/Material log.md` |
 | Course facts, always checked | `tools/ask_course.py` | `Saved/Lecture checks/` (older: `Saved/NotebookLM/`), `Progress/To verify.md` |
 | Papers / marking / coding problems | `.claude/skills/*` run by the hub | `Papers/`, `Practice/` |
+| Answer keys checked by computation | `tools/verify_math.py` (SymPy) | — |
+| Deeper code checks | `tools/code_quality.py` (Valgrind, cppcheck, UBSan, HLint, iverilog in the WSL sandbox) | — |
+| Mistake log (retests, repeats, categories) | `tools/mistakes.py`, Mistakes page | `Progress/mistakes.json` + `## Gaps` lines |
+| Per-question results, confidence, time | `tools/results.py`, Progress page; paper page saves confidence/time | `Progress/results.jsonl`, `Papers/*/.attempts/*.json` |
+| Today's plan | `tools/hub/planner.py`, Home | `Progress/planner.json` |
+| Tutor modes | `TUTOR_MODES` in `hub.py` | — |
+| Anki export | `tools/anki_export.py` (genanki), Flashcards → Anki deck | `Progress/flashcards/Uni Vault.apkg` (not in git) |
 | Flashcard scheduling (FSRS) | `tools/hub/srs.py` | `Progress/flashcards/state.json`, `reviews.jsonl` (append-only) |
 | AI card proposals + quality gates | `tools/proposals.py`, `tools/cardgate.py` | `Progress/flashcards/proposals.json` |
 | Whiteboards | `pageBoard` in `app.js`, `/api/board*` | `Whiteboards/*.excalidraw` (+ `.versions/`) |
@@ -43,11 +51,17 @@
 | monaco-editor | 0.45.0 | MIT | code editor | — |
 | pytest (for WSL sandbox, in `tools/.cache/wsl-pylib`) | 8.3.3 | MIT | running Python tests inside WSL | — |
 | pypdf | 6.x | BSD | PDF page text for the local index | — |
+| fastembed + BAAI/bge-small-en-v1.5 | 0.4+ / v1.5 | Apache-2.0 / MIT | meaning-based page search (local, CPU) | keyword search alone still works |
+| sympy | 1.13+ | BSD | computing exact answers (logic, K-maps, numbers, relations, sets) | — |
+| genanki | 0.13+ | MIT | Anki export | — |
+| WSL apt: valgrind, cppcheck, hlint, iverilog, sqlite3, libghc-quickcheck2-dev | Ubuntu repo | GPL / GPL / BSD / GPL / public domain / BSD | deeper code checks, Verilog and SQL problems, property tests | `wsl -u root apt remove ...` |
 | notebooklm-py | 0.8.5 | MIT | optional NotebookLM access (unofficial API, may break) | not needed: the local index does fact checks |
 | flask / waitress / python-frontmatter | latest 3.x / 3.x / 1.x | BSD / ZPL / MIT | backend | — |
 
 ## Tests
 ```
 uvx --with fsrs==6.3.2 pytest -q tools/hub/test_srs.py
-uvx pytest -q tools/test_cardgate.py tools/test_proposals.py
+uvx pytest -q tools/test_cardgate.py tools/test_proposals.py tools/test_mistakes.py tools/test_results.py tools/test_course_index.py tools/hub/test_planner.py
+uvx --with sympy pytest -q tools/test_verify_math.py
+uvx --with flask --with waitress --with python-frontmatter --with fsrs==6.3.2 pytest -q tools/hub/test_sequence.py
 ```

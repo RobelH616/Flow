@@ -34,6 +34,7 @@ const ICON_PATHS = {
   tutor: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
   cards: '<path d="m12 2 10 5-10 5L2 7z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/>',
   mistakes: '<circle cx="12" cy="12" r="9.5"/><path d="M12 7.5v5M12 16h.01"/>',
+  chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
   pencil: '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/>',
   activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
@@ -233,6 +234,39 @@ function linkTopicList(moduleSelect, input, datalist) {
 const chip = (c) => `<a class="chip ${c.band}" href="#/topic?path=${encodeURIComponent(c.path)}" title="${esc(c.module)}">${esc(c.name)}<span class="pct">${c.mastery === null ? "" : pct(c.mastery)}</span></a>`;
 
 // ---------------------------------------------------------------- Home
+// Today's plan: a few sessions that fit the time you have, each with the reason it was picked (tools/hub/planner.py)
+const PLAN_PROMPTS = {
+  learn: (s) => `Teach me ${s.concept} from the start, using my course's notation, then check I've understood with a question.`,
+  practise: (s) => `Exam practice on ${s.concept}: set me exam-style questions one at a time and mark them strictly.`,
+  recall: (s) => `Quick retrieval practice on ${s.concept}: 3 short questions of different types, one at a time, no notes.`,
+};
+async function drawPlan() {
+  const el = $("#plan"); if (!el) return;
+  const p = await api("/api/plan").catch(() => null);
+  if (!p) { el.innerHTML = '<h2>Today\'s plan</h2><div class="small faint">Couldn\'t build a plan.</div>'; return; }
+  const left = p.sessions.filter((s) => !s.done && !s.skipped).reduce((a, s) => a + s.minutes, 0);
+  el.innerHTML = `<div class="head"><h2>Today's plan</h2><label class="small muted">I have <input id="plan-min" type="number" min="15" max="600" step="15" value="${p.minutes}" style="width:64px"> min today</label></div>
+    <ul class="list plan">${p.sessions.map((s) => `<li class="${s.done ? "done" : ""} ${s.skipped ? "skipped" : ""}" data-id="${esc(s.id)}">
+      <input type="checkbox" ${s.done ? "checked" : ""} aria-label="Done">
+      <div style="flex:1"><div><b>${esc(s.title)}</b> <span class="small faint">${s.minutes} min${s.module ? " · " + esc(s.module) : ""}</span></div>
+        <div class="small muted">Why: ${esc(s.why)}</div></div>
+      <div class="row">${s.skipped ? '<button class="ghost" data-undo>Put back</button>' : `${s.href ? `<a class="btn" href="${s.href}">Start</a>` : '<button class="primary" data-start>Start</button>'}${s.path ? `<a class="btn ghost" href="#/topic?path=${encodeURIComponent(s.path)}">Notes</a>` : ""}<button class="ghost" data-skip title="Not today">✕</button>`}</div></li>`).join("")
+      || '<li class="empty">Nothing planned: you\'re up to date.</li>'}</ul>
+    <div class="small faint" style="margin-top:8px">${left} min left of ${p.minutes}.${p.no_deadlines.length ? ` No exam or deadline dates recorded for ${p.no_deadlines.map(esc).join(", ")}, so they aren't prioritised by date.` : ""}</div>`;
+  const mark = async (id, state) => { await api("/api/plan/mark", { id, state }); drawPlan(); };
+  $$("#plan li[data-id]").forEach((li) => {
+    const s = p.sessions.find((x) => x.id === li.dataset.id);
+    $("input[type=checkbox]", li).onchange = (e) => mark(s.id, e.target.checked ? "done" : "undo");
+    $("[data-skip]", li)?.addEventListener("click", () => mark(s.id, "skipped"));
+    $("[data-undo]", li)?.addEventListener("click", () => mark(s.id, "undo"));
+    $("[data-start]", li)?.addEventListener("click", () => {
+      sessionStorage.setItem("tutor-prefill", PLAN_PROMPTS[s.kind](s)); sessionStorage.setItem("tutor-module", s.module || "");
+      store.set("tutor-mode", s.mode); store.set("chat-id", null); location.hash = "#/tutor";
+    });
+  });
+  $("#plan-min").onchange = async (e) => { await api("/api/plan/settings", { minutes: +e.target.value }); drawPlan(); };
+}
+
 async function pageHome() {
   const o = await api("/api/overview");
   MODULES = o.modules;
@@ -244,6 +278,7 @@ async function pageHome() {
   ${o.sync_notes.length ? `<div class="notice">${o.sync_notes.map((n) => `<div class="row">${icon("alert", 15)} <span>${esc(n)}</span></div>`).join("")}</div>` : ""}
   <div class="cols">
     <div class="stack">
+      <div class="card" id="plan"><h2>Today's plan</h2><div class="small faint">Working out what to do…</div></div>
       <div class="grid">${o.modules.map((m) => `
         <a class="card module" href="#/topics?module=${encodeURIComponent(m.name)}">
           <div class="eyebrow">${esc(m.code)}</div><h2>${esc(m.name)}</h2>
@@ -272,6 +307,7 @@ async function pageHome() {
     </div>
   </div>`;
   restoreJob("home", $("#home-job"));
+  drawPlan();
   $("#b-quick").onclick = () => startAction({ action: "paper_quick", context: "home" }, $("#home-job"));
   $("#b-sync").onclick = async () => {
     const r = await api("/api/sync", {});
@@ -311,12 +347,22 @@ async function pageTopics() {
     if (filter === "untested") cs = cs.filter((c) => c.band === "untested");
     const body = $("#t-body");
     if (m === "graph") return drawGraph(body, cs);
-    const order = await api(`/api/lectures?module=${encodeURIComponent(module)}`);
+    const lecs = await api(`/api/lectures?module=${encodeURIComponent(module)}&detail=1`);
+    const order = lecs.map((l) => l.name), byName = Object.fromEntries(lecs.map((l) => [l.name, l]));
     const groups = {};
     cs.forEach((c) => (groups[c.lecture || "Other"] ||= []).push(c));
+    // lectures in the order they were released, including ones whose topics are all filtered out
+    if (filter === "all") lecs.forEach((l) => (groups[l.name] ||= []));
     const keys = Object.keys(groups).sort((a, b) => (order.indexOf(a) + 1 || 999) - (order.indexOf(b) + 1 || 999));
-    body.innerHTML = keys.map((k) => `<div class="lecture-group"><h3>${esc(k)}</h3><div class="chips">${groups[k].map(chip).join("")}</div></div>`).join("")
-      || '<div class="card empty">No topics match.</div>';
+    const head = (k) => {
+      const l = byName[k];
+      if (!l) return `<h3>${esc(k)}</h3>`;
+      const when = [l.week !== null && l.week !== undefined ? `week ${l.week}` : "", l.released].filter(Boolean).join(" · ");
+      return `<h3><a href="#/note?path=${encodeURIComponent(l.path)}">${esc(k)}</a>${when ? ` <span class="small faint">${esc(when)}</span>` : ""}</h3>`;
+    };
+    body.innerHTML = (lecs.length ? `<div class="row" style="margin-bottom:12px"><a class="btn" href="#/note?path=${encodeURIComponent(lecs[0].path)}">${icon("play", 14)} Read the module in order, from ${esc(lecs[0].name)}</a></div>` : "")
+      + (keys.map((k) => `<div class="lecture-group">${head(k)}<div class="chips">${groups[k].map(chip).join("") || '<span class="small faint">No topic notes yet</span>'}</div></div>`).join("")
+      || '<div class="card empty">No topics match.</div>');
   };
   $("#t-mod").onchange = draw;
   $$("[data-f]").forEach((b) => (b.onclick = () => { filter = b.dataset.f; draw(); }));
@@ -374,9 +420,11 @@ async function pageTopic() {
     <div id="topic-job"></div>
     ${c.gaps.length ? `<div class="card flat" style="margin-bottom:14px;border-left:3px solid var(--weak)"><h2>Your mistakes on this</h2><ul class="list">${c.gaps.map((g) => `<li class="small">${esc(g)}</li>`).join("")}</ul></div>` : ""}
     <div class="card flat hidden" id="topic-slides" style="margin-bottom:14px"><h2>Lecture slides</h2><div class="chips"></div></div>
-    <div class="card"><div id="note"></div></div>`;
+    <div class="card"><div id="note"></div></div><div id="seq-bottom"></div>`;
+  view.insertAdjacentHTML("afterbegin", '<div id="seq-top"></div>');
   // Gaps are shown above; flashcards live on the Flashcards page, not as raw Q::A lines here
   renderMd(n.content.replace(/## Gaps[\s\S]*?(?=\n## )/, "").replace(/\n## Flashcards[\s\S]*$/, ""), $("#note"));
+  seqNav(n.path);
   if (c.lecture) api(`/api/sources?module=${encodeURIComponent(c.module)}&lecture=${encodeURIComponent(c.lecture)}`).then((fs) => {
     if (!fs.length) return;
     $("#topic-slides").classList.remove("hidden");
@@ -385,9 +433,9 @@ async function pageTopic() {
   const ctx = `topic:${n.path}`;
   restoreJob(ctx, $("#topic-job"));
   const base = { module: c.module, topic: n.name, context: ctx };
-  const toTutor = (msg) => { sessionStorage.setItem("tutor-prefill", msg); sessionStorage.setItem("tutor-module", c.module || ""); location.hash = "#/tutor"; };
-  $("#a-tutor").onclick = () => toTutor(`Quiz me on ${n.name}, one question at a time, focusing on my past mistakes.`);
-  $("#a-explain").onclick = () => toTutor(`Explain ${n.name} step by step using my course's notation, then check I understood.`);
+  const toTutor = (msg, mode) => { sessionStorage.setItem("tutor-prefill", msg); sessionStorage.setItem("tutor-module", c.module || ""); if (mode) store.set("tutor-mode", mode); store.set("chat-id", null); location.hash = "#/tutor"; };
+  $("#a-tutor").onclick = () => toTutor(`Quiz me on ${n.name}, one question at a time, focusing on my past mistakes.`, "exam");
+  $("#a-explain").onclick = () => toTutor(`Explain ${n.name} step by step using my course's notation, then check I understood.`, "teach");
   $("#a-paper").onclick = () => startAction({ ...base, action: "paper_quick" }, $("#topic-job"));
   $("#a-code").onclick = () => startAction({ ...base, action: "problem" }, $("#topic-job"));
   $("#a-vid").onclick = () => startAction({ ...base, action: "explainers" }, $("#topic-job"));
@@ -395,8 +443,32 @@ async function pageTopic() {
 
 async function pageNote() {
   const n = await api(`/api/note?path=${encodeURIComponent(qs().get("path"))}`);
-  view.innerHTML = `<div class="head"><h1>${esc(n.name)}</h1><div class="row"><button class="ghost" data-push="${esc(n.path)}">Send to NotebookLM</button><a class="btn" href="${obsidianLink(n.path)}">Open in Obsidian</a></div></div><div class="card"><div id="note"></div></div>`;
+  view.innerHTML = `<div id="seq-top"></div><div class="head"><h1>${esc(n.name)}</h1><div class="row"><button class="ghost" data-push="${esc(n.path)}">Send to NotebookLM</button><a class="btn" href="${obsidianLink(n.path)}">Open in Obsidian</a></div></div><div class="card"><div id="note"></div></div><div id="seq-bottom"></div>`;
   renderMd(n.content, $("#note"));
+  seqNav(n.path);
+}
+// Reading order: every lecture in the order it was released, then the topics it introduced. ← / → keys move along it.
+// a topic can belong to several modules, so links carry the module being read (seq=) to stay in its order
+let SEQ_MODULE = "";
+const seqHref = (s) => `#/${s.kind === "lecture" ? "note" : "topic"}?path=${encodeURIComponent(s.path)}${SEQ_MODULE ? "&seq=" + encodeURIComponent(SEQ_MODULE) : ""}`;
+async function seqNav(path) {
+  const want = qs().get("seq") || "";
+  const s = await api(`/api/sequence?path=${encodeURIComponent(path)}${want ? "&module=" + encodeURIComponent(want) : ""}`).catch(() => ({}));
+  SEQ_MODULE = s.module || "";
+  if (!s.item || !$("#seq-top")) return;
+  const when = [s.lecture.week !== null && s.lecture.week !== undefined ? `week ${s.lecture.week}` : "", s.lecture.released].filter(Boolean).join(" · ");
+  const btn = (x, dir) => x ? `<a class="btn ${dir === "next" ? "primary" : ""} seq-${dir}" href="${seqHref(x)}">${dir === "prev" ? "← " : ""}<span><span class="small faint">${dir === "prev" ? "Previous" : "Next"} ${x.kind === "lecture" ? "lecture" : "topic"}</span><br>${esc(x.name)}</span>${dir === "next" ? " →" : ""}</a>` : "<span></span>";
+  $("#seq-top").innerHTML = `<div class="seqbar small"><a href="#/topics?module=${encodeURIComponent(s.module)}">${esc(s.module)}</a>
+    <span class="faint">· Lecture ${s.lecture_no} of ${s.lecture_total}${when ? " · " + esc(when) : ""}${s.item.kind === "topic" ? " · topic from " + esc(s.lecture.name) : ""}</span>
+    <span class="seqbar-btns">${s.prev ? `<a class="btn ghost" href="${seqHref(s.prev)}" title="Previous (←)">←</a>` : ""}${s.next ? `<a class="btn ghost" href="${seqHref(s.next)}" title="Next (→)">→</a>` : ""}</span></div>`;
+  $("#seq-bottom").innerHTML = `<div class="seqnav">${btn(s.prev, "prev")}${btn(s.next, "next")}</div>
+    ${s.next_lecture && s.next && s.next.kind !== "lecture" ? `<div class="small faint" style="text-align:right;margin-top:6px">or skip to the next lecture: <a href="${seqHref(s.next_lecture)}">${esc(s.next_lecture.name)}</a></div>` : ""}`;
+  document.onkeydown = (e) => {
+    if (e.target.closest("input, textarea, select, [contenteditable], .monaco-editor") || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (!location.hash.startsWith("#/note") && !location.hash.startsWith("#/topic?")) return;
+    if (e.key === "ArrowRight" && s.next) location.hash = seqHref(s.next).slice(1);
+    if (e.key === "ArrowLeft" && s.prev) location.hash = seqHref(s.prev).slice(1);
+  };
 }
 
 // ---------------------------------------------------------------- Slides (the lecturers' original files)
@@ -545,18 +617,89 @@ async function pageBoard() {
 
 // ---------------------------------------------------------------- Mistakes
 async function pageMistakes() {
-  const rows = await api("/api/mistakes");
+  const data = await api("/api/mistakes");
+  const cats = data.categories;
   const mod = store.get("mistakes-mod", "");
-  view.innerHTML = `<div class="head"><h1>Mistakes</h1><select id="m-mod">${moduleOptions(mod)}</select></div>
-    <p class="muted small">Every mistake from marked papers, code reviews, the tutor and missed flashcards. Stored in each topic's <em>Gaps</em> section in Obsidian, so papers and the tutor target them.</p>
-    <div class="card"><ul class="list" id="m-list"></ul></div>`;
+  let show = store.get("mistakes-show", "open");
+  view.innerHTML = `<div class="head"><h1>Mistakes</h1><div class="row"><select id="m-mod">${moduleOptions(mod)}</select>
+    <div class="seg"><button data-s="open">Still to fix</button><button data-s="repeat">Repeated</button><button data-s="all">All</button></div></div></div>
+    <p class="muted small">Every mistake from marked papers, code reviews, the tutor and missed flashcards. Each one is retested with a fresh question; two correct retests in a row mark it fixed. They're also in each topic's <em>Gaps</em> in Obsidian, so papers and the tutor target them.</p>
+    <div id="m-pattern"></div><div class="stack" id="m-list"></div><div id="m-legacy"></div>`;
   const draw = () => {
-    const m = $("#m-mod").value; store.set("mistakes-mod", m);
-    const rs = rows.filter((r) => !m || r.module === m);
-    $("#m-list").innerHTML = rs.map((r) => `<li><div><div class="small">${esc(r.text)}</div><div class="small faint">${esc(r.date)} · ${esc(r.module)}</div></div>
-      <a class="chip" href="#/topic?path=${encodeURIComponent(r.path)}">${esc(r.concept)}</a></li>`).join("") || '<li class="empty">No mistakes recorded yet.</li>';
+    const m = $("#m-mod").value; store.set("mistakes-mod", m); store.set("mistakes-show", show);
+    $$("[data-s]").forEach((b) => b.classList.toggle("on", b.dataset.s === show));
+    const all = data.records.filter((r) => !m || r.module === m);
+    const rs = all.filter((r) => show === "all" || (show === "open" ? r.status !== "fixed" : r.repeats > 0));
+    // error patterns: which kinds of mistake keep happening (only once there's enough to say anything)
+    const counts = {};
+    all.filter((r) => r.status !== "fixed").forEach((r) => (counts[r.category] = (counts[r.category] || 0) + 1));
+    const top = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 4);
+    $("#m-pattern").innerHTML = all.length >= 3 && top.length ? `<div class="card flat" style="margin-bottom:14px"><h2>Your most common kinds of mistake</h2>
+      <div class="row">${top.map(([k, n]) => `<span class="pill">${esc(cats[k] || k)}: ${n}</span>`).join("")}</div></div>` : "";
+    $("#m-list").innerHTML = rs.map((r) => `<div class="card" data-id="${r.id}">
+        <div class="row" style="justify-content:space-between"><div class="row"><span class="tag ${r.status === "fixed" ? "strong" : r.status === "improving" ? "shaky" : "weak"}">${r.status === "fixed" ? "fixed" : r.status === "improving" ? "1 of 2 retests right" : "to fix"}</span>
+          <span class="pill">${esc(cats[r.category] || r.category)}</span>${r.repeats ? `<span class="tag weak">${icon("alert", 12)} made ${r.repeats + 1}×</span>` : ""}</div>
+          <a class="chip" href="#/topic?path=${encodeURIComponent(r.note)}">${esc(r.concept)}</a></div>
+        <div style="margin-top:10px"><b>Q:</b> ${esc(r.question)}</div>
+        <div class="small" style="margin-top:6px"><span class="faint">You:</span> ${esc(r.mine)}</div>
+        <details style="margin-top:6px"><summary class="small">Correct answer and why</summary><div class="small" style="margin-top:6px"><b>${esc(r.expected)}</b>${r.why ? `<div class="muted" style="margin-top:4px">${esc(r.why)}</div>` : ""}</div></details>
+        <div class="small faint" style="margin-top:6px">${esc(r.date)} · ${esc(r.module)}${r.source ? " · " + esc(r.source.replace(/\[\[|\]\]/g, "")) : ""}</div>
+        ${r.status !== "fixed" ? `<div class="row" style="margin-top:10px"><button class="primary" data-retest>Retest me</button>${r.card ? '<span class="small ok">Flashcard made</span>' : '<button data-card>Make it a flashcard</button>'}</div>` : ""}
+      </div>`).join("") || `<div class="card empty">${show === "open" ? "Nothing left to fix." : "No mistakes recorded yet."}</div>`;
+    const legacy = data.legacy.filter((r) => !m || r.module === m);
+    $("#m-legacy").innerHTML = legacy.length ? `<div class="card" style="margin-top:14px"><h2>Other notes in your Gaps</h2><ul class="list">${legacy.map((r) => `<li><div><div class="small">${esc(r.text)}</div><div class="small faint">${esc(r.date)} · ${esc(r.module)}</div></div>
+      <a class="chip" href="#/topic?path=${encodeURIComponent(r.path)}">${esc(r.concept)}</a></li>`).join("")}</ul></div>` : "";
+    $$("[data-card]").forEach((b) => (b.onclick = async () => {
+      await api(`/api/mistakes/${b.closest("[data-id]").dataset.id}/card`, {}); b.outerHTML = '<span class="small ok">Flashcard made</span>'; toast("Added to your flashcards");
+    }));
+    $$("[data-retest]").forEach((b) => (b.onclick = () => {
+      const r = data.records.find((x) => x.id === b.closest("[data-id]").dataset.id);
+      sessionStorage.setItem("tutor-prefill", `Retest me on a mistake I made (id ${r.id}) on ${r.concept}. Original question: "${r.question}". `
+        + `My wrong answer was: "${r.mine}". ${r.followup ? `Suggested follow-up: "${r.followup}". ` : ""}Ask me ONE fresh question that tests the same idea (not the original), `
+        + `wait for my answer, mark it, then record the outcome with: python tools/mistakes.py result ${r.id} correct|wrong`);
+      sessionStorage.setItem("tutor-module", r.module || ""); store.set("tutor-mode", "exam"); store.set("chat-id", null); location.hash = "#/tutor";
+    }));
   };
-  $("#m-mod").onchange = draw; draw();
+  $("#m-mod").onchange = draw;
+  $$("[data-s]").forEach((b) => (b.onclick = () => { show = b.dataset.s; draw(); }));
+  draw();
+}
+
+// ---------------------------------------------------------------- Progress (exam analytics from marked answers only)
+const FEW = 5;   // below this many answers a percentage is shown but flagged as a small sample
+async function pageProgress() {
+  const mod = store.get("progress-mod", "");
+  view.innerHTML = `<div class="head"><h1>Progress</h1><select id="p-mod">${moduleOptions(mod)}</select></div>
+    <p class="muted small">Built only from marked answers (papers, the tutor's exam practice and code checks), never from time on the site. Small samples are flagged, so don't read too much into them yet.</p><div id="p-body"></div>`;
+  const draw = async () => {
+    const m = $("#p-mod").value; store.set("progress-mod", m);
+    const a = await api(`/api/analytics${m ? "?module=" + encodeURIComponent(m) : ""}`);
+    if (!a.n) { $("#p-body").innerHTML = '<div class="card empty">No marked answers yet. Do a paper or exam practice in the tutor and the numbers appear here.</div>'; return; }
+    const tile = (label, v, sub) => `<div class="card stat-tile"><div class="small muted">${label}</div><div class="stat">${v === null || v === undefined ? "–" : v}</div><div class="small faint">${sub}</div></div>`;
+    const rows = (obj, labelFn = (k) => k) => Object.entries(obj).sort((x, y) => (x[1].pct ?? 0) - (y[1].pct ?? 0)).map(([k, v]) => `
+      <div class="bar-row" title="${esc(labelFn(k))}: ${v.marks}/${v.of} marks over ${v.n} answer${v.n > 1 ? "s" : ""}">
+        <div class="bar-label small">${esc(labelFn(k))}</div>
+        <div class="bar-track"><div class="bar-fill" style="width:${v.pct ?? 0}%"></div></div>
+        <div class="bar-val small"><b>${v.pct ?? "–"}%</b> <span class="faint">${v.n < FEW ? `n=${v.n}, small sample` : `n=${v.n}`}</span></div></div>`).join("");
+    const cal = ["guess", "unsure", "sure"].filter((c) => a.calibration[c]);
+    $("#p-body").innerHTML = `
+      <div class="grid stat-grid">
+        ${tile("Overall", a.overall === null ? null : a.overall + "%", `${a.n} marked answer${a.n > 1 ? "s" : ""}`)}
+        ${tile("First attempts", a.first_attempt.pct === null ? null : a.first_attempt.pct + "%", `${a.first_attempt.n} answers: how you'd do on an unseen paper`)}
+        ${tile("Retries", a.retry.pct === null ? null : a.retry.pct + "%", a.retry.n ? `${a.retry.n} answers` : "none yet")}
+        ${tile("Time per mark", a.seconds_per_mark ? Math.round(a.seconds_per_mark / 6) / 10 + " min" : null, "estimated from time in each answer box")}
+      </div>
+      <div class="cols" style="margin-top:14px"><div class="stack">
+        <div class="card"><h2>By topic (weakest first)</h2>${rows(a.by_concept)}</div>
+      </div><div class="stack">
+        <div class="card"><h2>By question type</h2>${rows(a.by_type)}</div>
+        ${m ? "" : `<div class="card"><h2>By module</h2>${rows(a.by_module)}</div>`}
+        <div class="card"><h2>Confidence vs result</h2>${cal.length ? `${cal.map((c) => `<div class="bar-row"><div class="bar-label small">said “${c}”</div><div class="bar-track"><div class="bar-fill" style="width:${a.calibration[c].pct}%"></div></div><div class="bar-val small"><b>${a.calibration[c].pct}%</b> <span class="faint">n=${a.calibration[c].n}</span></div></div>`).join("")}
+          <p class="small muted" style="margin-bottom:0">${a.calibration.sure && a.calibration.sure.pct < 80 && a.calibration.sure.n >= FEW ? "You lose marks on answers you were sure of: those are hidden misconceptions, so check them first in Mistakes." : "Well calibrated answers are right about as often as you expected."}</p>`
+          : '<div class="small faint">Pick “How sure?” under each answer on a paper to see this.</div>'}</div>
+      </div></div>`;
+  };
+  $("#p-mod").onchange = draw; draw();
 }
 
 // ---------------------------------------------------------------- Papers
@@ -604,13 +747,32 @@ async function pagePaper() {
     } else d.innerHTML = `<textarea data-id="${esc(part.answer)}" placeholder="Your answer…">${esc(part.text)}</textarea>${wk}`;
     box.appendChild(d);
   });
+  // How sure are you? (asked before marking, so analytics can compare confidence with the real result)
+  $$(".q-answer", box).forEach((d) => {
+    const qid = $("[data-id]", d).dataset.id;
+    d.insertAdjacentHTML("beforeend", `<div class="conf small" data-q="${esc(qid)}"><span class="faint">How sure?</span>${["guess", "unsure", "sure"].map((c) =>
+      `<label><input type="radio" name="conf-${esc(qid)}" value="${c}"><span>${c}</span></label>`).join("")}</div>`);
+  });
+  // time spent on each answer: counted while its box is focused (an estimate, shown as such)
+  const secs = {}; let cur = null, since = 0;
+  const stop = () => { if (cur) secs[cur] = (secs[cur] || 0) + (Date.now() - since) / 1000; cur = null; };
+  box.addEventListener("focusin", (e) => { const id = e.target.closest(".q-answer")?.querySelector("[data-id]")?.dataset.id; if (!id || id === cur) return; stop(); cur = id; since = Date.now(); });
+  box.addEventListener("focusout", stop);
   const collect = () => {
     const a = {};
     $$("textarea[data-id]", box).forEach((t) => (a[t.dataset.id] = t.value));
     $$(".mcq", box).forEach((m) => (a[m.dataset.id] = ($("input:checked", m) || {}).value || ""));
     return a;
   };
-  const save = async () => { await api("/api/paper/answers", { path: p.path, answers: collect() }); $("#savestate").textContent = "saved " + new Date().toLocaleTimeString().slice(0, 5); };
+  const meta = () => {
+    if (cur) { stop(); cur = document.activeElement?.closest(".q-answer")?.querySelector("[data-id]")?.dataset.id || null; since = Date.now(); }
+    const parts = {};
+    $$(".conf", box).forEach((c) => { const v = ($("input:checked", c) || {}).value; if (v) (parts[c.dataset.q] ||= {}).confidence = v; });
+    Object.entries(secs).forEach(([q, s]) => ((parts[q] ||= {}).seconds = Math.round(s)));
+    Object.keys(secs).forEach((q) => delete secs[q]);   // sent as increments; the server adds them up
+    return { parts };
+  };
+  const save = async () => { await api("/api/paper/answers", { path: p.path, answers: collect(), meta: meta() }); $("#savestate").textContent = "saved " + new Date().toLocaleTimeString().slice(0, 5); };
   box.addEventListener("change", save);
   let typing; box.addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(save, 1500); });
   $("#save").onclick = save;
@@ -715,7 +877,10 @@ async function pageTutor() {
   if (qs().get("chat")) store.set("chat-id", chatId);
   const mod = sessionStorage.getItem("tutor-module") ?? store.get("tutor-module", "");
   sessionStorage.removeItem("tutor-module");
-  view.innerHTML = `<div class="head"><h1>Tutor</h1><div class="row"><select id="t-module">${moduleOptions(mod)}</select><button id="newchat">New chat</button></div></div>
+  const MODES = [["auto", "Any (just ask)"], ["teach", "Teach me"], ["deep", "Deep understanding"], ["socratic", "Socratic (don't tell me)"],
+    ["worked", "Worked example"], ["exam", "Exam practice (marked)"], ["code", "Programming help"], ["misconception", "Find my misconception"], ["revise", "Revise my weak spots"]];
+  const mode = store.get("tutor-mode", "auto");
+  view.innerHTML = `<div class="head"><h1>Tutor</h1><div class="row"><select id="t-mode" aria-label="Tutor mode">${MODES.map(([k, l]) => `<option value="${k}" ${k === mode ? "selected" : ""}>${l}</option>`).join("")}</select><select id="t-module">${moduleOptions(mod)}</select><button id="newchat">New chat</button></div></div>
     <p class="small muted" style="margin-top:-6px">Checks your Obsidian notes and past mistakes first, checks exact course content against your lecture files (with page numbers), then teaches and quizzes you. Every chat is saved in <em>Chats/</em> in Obsidian.</p>
     <div class="chat" id="chat"></div>
     <div class="composer"><textarea id="cmsg" rows="1" placeholder="Ask anything, e.g. 'quiz me on K-maps' or 'why is my overflow answer wrong'"></textarea><button class="primary" id="csend">Send</button></div>`;
@@ -735,7 +900,8 @@ async function pageTutor() {
     $("#cmsg").value = ""; $("#hello")?.remove();
     const module = $("#t-module").value; store.set("tutor-module", module);
     addMe(m);
-    const r = await api("/api/chat", { message: m, chat_id: chatId, module });
+    const md = $("#t-mode").value; store.set("tutor-mode", md);
+    const r = await api("/api/chat", { message: m, chat_id: chatId, module, mode: md });
     chatId = r.chat_id; store.set("chat-id", chatId);
     addBot(r.job);
     window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
@@ -752,7 +918,7 @@ async function pageTutor() {
 async function pageCards() {
   const mode = store.get("cards-mode", "spaced");
   view.innerHTML = `<div class="head"><h1>Flashcards</h1><div class="row"><select id="f-mod">${moduleOptions(store.get("cards-mod", ""))}</select>
-    <div class="seg"><button data-mode="spaced">Review</button><button data-mode="proposals">New cards <span id="prop-n" class="badge hidden"></span></button><button data-mode="simple">Simple</button></div></div></div>
+    <div class="seg"><button data-mode="spaced">Review</button><button data-mode="proposals">New cards <span id="prop-n" class="badge hidden"></span></button><button data-mode="simple">Simple</button></div><a class="btn ghost" href="/api/anki" title="Download every card as an Anki deck for AnkiDroid / AnkiMobile (reviews there don't sync back)">Anki deck</a></div></div>
     <div id="f-body"></div>`;
   $$("[data-mode]").forEach((b) => { b.classList.toggle("on", b.dataset.mode === mode); b.onclick = () => { store.set("cards-mode", b.dataset.mode); route(); }; });
   $("#f-mod").onchange = () => { store.set("cards-mod", $("#f-mod").value); route(); };
@@ -836,14 +1002,14 @@ async function spacedCards() {
 }
 
 async function proposalCards() {
-  // AI-written cards wait here. Nothing reaches your notes or reviews until you approve it.
+  // Cards are auto-approved now. Only ones that might be wrong (evidence not found) or near-duplicates wait here.
   const body = $("#f-body");
   const items = await api(`/api/proposals?module=${encodeURIComponent($("#f-mod").value)}`);
-  if (!items.length) { body.innerHTML = '<div class="card empty">No new cards waiting. When new lectures are processed, their suggested cards appear here for you to check.</div>'; return; }
+  if (!items.length) { body.innerHTML = '<div class="card empty">Nothing to check. Cards from new lectures are added to your reviews automatically. Only cards whose evidence can’t be found in the slides, or that repeat a card you already have, wait here.</div>'; return; }
   const groups = {};
   items.forEach((i) => (groups[i.note] ||= []).push(i));
   const showRejected = store.get("show-rejected", false);
-  body.innerHTML = `<p class="small muted" style="margin-top:0">Suggested from your lecture notes. Check each one against its quoted evidence, then edit, approve or reject it.
+  body.innerHTML = `<p class="small muted" style="margin-top:0">Good cards are added automatically. These were held back: near-duplicates of a card you already have, or cards whose evidence wasn't found in the lecture files. Approve or reject, or ignore them.
       <b>${items.filter((i) => i.gate.verdict === "ok").length}</b> passed every check, <b>${items.filter((i) => i.gate.verdict === "warn").length}</b> need a look,
       <b>${items.filter((i) => i.gate.verdict === "reject").length}</b> were auto-rejected
       (<a href="#" id="tog-rej">${showRejected ? "hide" : "show"}</a>).</p>` +
@@ -893,7 +1059,7 @@ async function simpleCards() {
     $("#fc").onclick = () => { shown = true; show(); };
     if (shown) {
       $("#yes").onclick = () => { right++; i++; shown = false; show(); };
-      $("#no").onclick = () => { api("/api/flashcards/miss", { path: c.path, q: c.q }); i++; shown = false; show(); };
+      $("#no").onclick = () => { api("/api/flashcards/miss", { path: c.path, q: c.q, a: c.a }); i++; shown = false; show(); };
     }
   };
   show();
@@ -926,7 +1092,7 @@ async function pageActivity() {
 }
 
 // ---------------------------------------------------------------- router
-const routes = { board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, papers: pagePapers, paper: pagePaper,
+const routes = { board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
   code: pageCode, problem: pageProblem, tutor: pageTutor, cards: pageCards, activity: pageActivity };
 const tabOf = { topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
 async function route() {

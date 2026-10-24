@@ -23,5 +23,5 @@ def test_terms_drop_question_filler():
 def test_search_returns_pages_from_index():
     if not course_index.DB.exists():
         return
-    hits = course_index.search("Computer Architecture", "Karnaugh map Gray code", 3)
+    hits = course_index.search("Computer Architecture", "Karnaugh map Gray code", 3, hybrid=False)
     assert hits and all(h["path"].startswith("Modules/Computer Architecture/") for h in hits)

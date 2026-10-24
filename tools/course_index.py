@@ -10,12 +10,14 @@ Each PDF page, and each ~60-line chunk of a text/code file, becomes one row in a
 from __future__ import annotations
 
 import argparse
+import logging
 import re
 import sqlite3
 import sys
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+logging.getLogger("pypdf").setLevel(logging.ERROR)   # harmless "Multiple definitions in dictionary" noise
 VAULT = Path(__file__).resolve().parents[1]
 DB = VAULT / ".hub" / "course_index.sqlite"
 TEXT_EXT = {".md", ".txt", ".c", ".h", ".hs", ".sh", ".py", ".sql", ".js", ".html", ".css", ".java"}
@@ -42,8 +44,18 @@ def source_files(module: str):
     roots = (VAULT / "Modules" / module / "Sources", VAULT / "Past Papers" / module)
     for p in sorted(x for r in roots if r.exists() for x in r.rglob("*")):
         # .bundles are merged copies made only for NotebookLM's 100-source limit; the originals are indexed
-        if p.is_file() and ".bundles" not in p.parts and (p.suffix.lower() == ".pdf" or p.suffix.lower() in TEXT_EXT):
+        # "Dyslexic" files repeat another file's content in a different layout, so they'd only duplicate search hits
+        if p.is_file() and ".bundles" not in p.parts and "Dyslexic" not in p.name and (p.suffix.lower() == ".pdf" or p.suffix.lower() in TEXT_EXT):
             yield p
+
+
+def unspace(line: str) -> str:
+    """Some PDFs extract letter-spaced ("D o w n  t h e"): single spaces inside words, double between them.
+    Truth-table rows ("0 1 1 0") have no double spaces, so they're left alone."""
+    toks = line.split()
+    if "  " in line and len(toks) >= 6 and sum(len(x) == 1 for x in toks) / len(toks) > 0.8:
+        return " ".join(w.replace(" ", "") for w in re.split(r" {2,}", line.strip()))
+    return line
 
 
 def read_pages(p: Path) -> list[tuple[int, str]]:
@@ -56,7 +68,7 @@ def read_pages(p: Path) -> list[tuple[int, str]]:
             except Exception:
                 t = ""
             if t.strip():
-                out.append((i, re.sub(r"[ \t]+", " ", t)))
+                out.append((i, re.sub(r"[ \t]+", " ", "\n".join(unspace(l) for l in t.splitlines()))))
         return out
     lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
     # "page" of a text file = the first line number of the chunk
@@ -102,8 +114,21 @@ def terms(q: str) -> list[str]:
     return list(dict.fromkeys(w for w in words if w not in STOP and (len(w) > 1 or w.isdigit())))
 
 
-def search(module: str, q: str, k: int = 8) -> list[dict]:
-    """Best-matching pages for a question. Any-term match ranked by BM25, so long questions still find pages."""
+def semantic(module: str, q: str, k: int = 30) -> list[tuple[str, int]]:
+    """Pages ranked by meaning (tools/embed.py, a local embedding model). Empty if it can't run."""
+    import json
+    import subprocess
+    try:
+        r = subprocess.run(["uv", "run", "-q", str(VAULT / "tools" / "embed.py"), "query", q, "--module", module, "-k", str(k)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90, cwd=VAULT)
+        return [(p, int(n)) for p, n, _ in json.loads(r.stdout.strip().splitlines()[-1])]
+    except Exception:
+        return []
+
+
+def search(module: str, q: str, k: int = 8, hybrid: bool = True) -> list[dict]:
+    """Best-matching pages for a question: keyword ranking (BM25, any-term match so long questions still find
+    pages) fused with meaning-based ranking, so a question worded differently from the slides still finds them."""
     c = connect()
     ts = terms(q)
     if not ts:
@@ -111,7 +136,21 @@ def search(module: str, q: str, k: int = 8) -> list[dict]:
     match = " OR ".join(f'"{t}"' for t in ts)
     sql = ("SELECT path, page, text, bm25(pages) AS score FROM pages WHERE pages MATCH ? "
            + ("AND module=? " if module else "") + "ORDER BY score LIMIT ?")
-    rows = c.execute(sql, (match, module, k * 3) if module else (match, k * 3)).fetchall()
+    rows = c.execute(sql, (match, module, k * 4) if module else (match, k * 4)).fetchall()
+    sem = semantic(module, q, k * 4) if hybrid else []
+    if sem:
+        # reciprocal rank fusion: a page high in either list ranks high; the score stays "lower is better" like BM25
+        fused: dict[tuple[str, int], float] = {}
+        for rank, (path, page, *_rest) in enumerate(rows):
+            fused[(path, int(page))] = fused.get((path, int(page)), 0) + 1 / (60 + rank)
+        for rank, key in enumerate(sem):
+            fused[key] = fused.get(key, 0) + 1 / (60 + rank)
+        text_of = {(p, int(n)): t for p, n, t, _ in rows}
+        rows = []
+        for (path, page), f in sorted(fused.items(), key=lambda kv: -kv[1])[:k * 4]:
+            text = text_of.get((path, page)) or page_text(path, page)
+            if text:
+                rows.append((path, page, text, -f * 1000))
     out, per_file = [], {}
     for path, page, text, score in rows:
         # cap pages per file so one long PDF doesn't crowd out the rest of the course

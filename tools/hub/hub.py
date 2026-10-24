@@ -32,9 +32,12 @@ from flask import Flask, abort, jsonify, request, send_from_directory
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import srs  # noqa: E402  (spaced-repetition scheduling for the existing flashcards)
+import planner  # noqa: E402  (today's revision plan)
 from history import History  # noqa: E402  (local version history so jobs can be undone)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import proposals  # noqa: E402  (AI-proposed cards waiting for approval)
+import mistakes as mistake_log  # noqa: E402  (structured mistake records + retests)
+import results  # noqa: E402  (per-question results for analytics)
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -56,7 +59,7 @@ MODEL = "opus"
 # Tools a headless Claude job may use without asking. Scoped to study work in this vault.
 ALLOWED_TOOLS = [
     "Read", "Edit", "Write", "Glob", "Grep", "Skill",
-    "Bash(notebooklm:*)", "Bash(yt-dlp:*)", "Bash(uvx pytest:*)", "Bash(python:*)",
+    "Bash(notebooklm:*)", "Bash(yt-dlp:*)", "Bash(uvx pytest:*)", "Bash(python:*)", "Bash(uv run:*)",
     "Bash(gcc:*)", "Bash(ghc:*)", "Bash(runghc:*)", "Bash(javac:*)", "Bash(java:*)", "Bash(bash:*)",
     "Bash(wsl:*)", "Bash(ls:*)", "Bash(mkdir:*)", "Bash(mv:*)", "Bash(cp:*)", "Bash(cat:*)", "Bash(date:*)",
 ]
@@ -70,7 +73,7 @@ Workflow for every message, keeping it fast:
    `python tools/ask_course.py "<one focused question>" --module "<Module>"`
    Run it EVERY time, even if the vault already has an answer: it reads the matching pages of the lecturers' files, checks every quote word-for-word, cross-references the stored answer and saves the verified one to Saved/Lecture checks/. Use the lecture's notation exactly and cite the file and page it quotes (e.g. lec-03-2_n.pdf p.21). Ignore any source it marks "quote NOT found". To browse the material yourself, `python tools/course_index.py "<terms>" --module "<Module>"` prints the best-matching pages. If its output starts with UNVERIFIED, start your reply with "⚠️ Not yet verified against your lecture notes". Then use the cached/extract material it points to and say the question has been queued for checking. Never present an unverified answer as the course's answer.
 3. TEACH: answer concisely and pitch it at their mastery. When explaining, finish by asking them to explain it back or by giving one quick check question. When quizzing, ask ONE question at a time.
-4. RECORD: when they answer a check/quiz question, update that concept's mastery per the Mastery rules. When they reveal a misconception, append it to the concept's `## Gaps` (dated). Do not create other files: the hub saves the chat transcript itself.
+4. RECORD: when they answer a check/quiz question, update that concept's mastery per the Mastery rules. When they get something wrong or reveal a misconception, record it with `python tools/mistakes.py add ...` (see `--help`; it writes the dated `## Gaps` line and flags repeats). When a retest message gives a mistake id, record the outcome with `python tools/mistakes.py result <id> correct|wrong`. Do not create other files: the hub saves the chat transcript itself.
 Keep replies short and skimmable (markdown, LaTeX in $...$)."""
 
 app = Flask(__name__, static_folder=None)
@@ -146,9 +149,53 @@ def modules() -> list[dict]:
     return out
 
 
+def lectures(module: str) -> list[dict]:
+    """Lecture notes in release order (`order:` frontmatter, set by tools/lecture_order.py; unordered ones last)."""
+    out = []
+    for p in (VAULT / "Modules" / module / "Lectures").glob("*.md"):
+        post = load(p)
+        out.append({"name": p.stem, "path": rel(p), "week": post.get("week"), "released": str(post.get("released") or ""),
+                    "title": post.get("title", ""), "order": str(post.get("order") or "99-" + p.stem),
+                    "concepts": WIKILINK.findall((re.search(r"## Concepts covered\n(.*?)(\n## |\Z)", post.content, re.S)
+                                                 or [None, ""])[1])})
+    return sorted(out, key=lambda x: x["order"])
+
+
 def lecture_order(module: str) -> dict[str, int]:
-    files = sorted((VAULT / "Modules" / module / "Lectures").glob("*.md"))
-    return {p.stem: i for i, p in enumerate(files)}
+    return {l["name"]: i for i, l in enumerate(lectures(module))}
+
+
+def reading_order(module: str) -> list[dict]:
+    """The whole module as one sequence: each lecture (in release order), then the topics it introduced.
+    A topic shared by several lectures appears only where it first came up."""
+    seq, seen = [], set()
+    concept_paths = {p.stem: rel(p) for p in VAULT.glob("Modules/*/Concepts/*.md")}
+    for l in lectures(module):
+        seq.append({"name": l["name"], "path": l["path"], "kind": "lecture", "week": l["week"], "released": l["released"]})
+        for c in l["concepts"]:
+            if c in concept_paths and c not in seen:
+                seen.add(c)
+                seq.append({"name": c, "path": concept_paths[c], "kind": "topic", "lecture": l["name"], "week": l["week"]})
+    return seq
+
+
+@app.get("/api/sequence")
+def api_sequence():
+    """Where a note sits in its module's reading order, with the previous and next notes."""
+    p = safe_path(request.args["path"])
+    module = request.args.get("module") or (p.parent.parent.name if p.parent.parent.parent.name == "Modules" else "")
+    if not module:
+        return jsonify({})
+    seq = reading_order(module)
+    i = next((k for k, s in enumerate(seq) if s["path"] == rel(p)), None)
+    if i is None:
+        return jsonify({})
+    lec = [s for s in seq if s["kind"] == "lecture"]
+    here = seq[i] if seq[i]["kind"] == "lecture" else next(s for s in seq if s["name"] == seq[i]["lecture"])
+    return jsonify({"module": module, "index": i, "total": len(seq), "item": seq[i],
+                    "prev": seq[i - 1] if i > 0 else None, "next": seq[i + 1] if i + 1 < len(seq) else None,
+                    "lecture": here, "lecture_no": lec.index(here) + 1, "lecture_total": len(lec),
+                    "next_lecture": next((s for s in seq[i + 1:] if s["kind"] == "lecture"), None)})
 
 
 def concepts() -> list[dict]:
@@ -197,6 +244,39 @@ JOB_LOGS = STATE / "jobs"
 JOB_LOGS.mkdir(exist_ok=True)
 LOCK = threading.Lock()
 SYSTEM_PROMPTS = {"tutor": TUTOR_PROMPT}
+
+# Tutor modes: how to teach this message. All of them keep the tutor workflow (memory first, facts via ask_course.py).
+TUTOR_MODES = {
+    "auto": "",
+    "teach": "MODE Teach me: start from the intuition (what problem it solves, a picture or analogy), then the lecture's formal "
+             "definition and notation, then one small worked example. Check the prerequisites in the concept note first and "
+             "briefly fill any that are weak or untested. End with ONE check question.",
+    "deep": "MODE Deep understanding: go past the definition: why it is true or designed this way, the assumptions it relies on, "
+            "edge cases and where it breaks, how it connects to other topics (cross-module too), and the classic exam traps. "
+            "Separate what the lecture says (cited) from your extra reasoning, labelled (added).",
+    "socratic": "MODE Socratic: do NOT explain or give the answer. Ask one short, targeted question at a time that moves the "
+                "student one step closer, based on their last reply. If they're stuck twice on the same step, give a hint, "
+                "not the answer. Only confirm the final answer once they've reached it themselves.",
+    "worked": "MODE Worked example: take a problem in the style of the course's labs/past papers and solve it step by step, "
+              "saying WHY each step is valid (which rule or definition, cited). Then give a similar problem for the student "
+              "to do themselves, without the answer.",
+    "exam": "MODE Exam practice: set ONE exam-style question at a time (command word and marks, in the module's real exam "
+            "format) and ask how sure they are (guess / unsure / sure) along with their answer. Then mark it strictly like an "
+            "examiner: marks earned, each point missed, missing terminology, and what a full-marks answer contains. Update "
+            "mastery and mistakes per the Mastery rules, and log the result: `python tools/results.py add --source tutor "
+            "--module \"<Module>\" --q \"<short label>\" --concepts \"<A;B>\" --type <type> --marks <n> --of <n> --confidence "
+            "<guess|unsure|sure>`. Never accept a vague answer as full marks.",
+    "code": "MODE Programming tutor: help with code, errors, algorithms and complexity in the course language. Ask to see their "
+            "attempt first. Explain errors and reason about the bug; give hints in increasing order and never write assessed "
+            "coursework. Mention edge cases and the complexity of their approach.",
+    "misconception": "MODE Find my misconception: ask 2-4 short diagnostic questions designed so that each likely misconception "
+                     "gives a different wrong answer. From their answers, say which misunderstanding is most likely and how sure "
+                     "you are (don't claim certainty from one answer), correct it with the lecture's explanation, then retest "
+                     "with a fresh question. Record confirmed misconceptions in the concept's ## Gaps.",
+    "revise": "MODE Revision: pick what to revise from the vault: weak or due concepts, open ## Gaps and recent mistakes (say "
+              "why you chose each). Quiz them with active recall, one question at a time, mixing question types (short "
+              "answer, trace, find-the-error, calculation), not just multiple choice.",
+}
 HISTORY = History(VAULT)
 INTERRUPTED = ("This stopped before finishing because the Study Hub was closed or restarted. "
                "Nothing was half-saved. Press **Retry** to run it again.")
@@ -580,6 +660,72 @@ def material_feed(limit=12) -> list[dict]:
         return []
 
 
+def upcoming_deadlines(mods: list[dict]) -> list[dict]:
+    """Deadlines recorded in each module's _Overview.md frontmatter (never invented)."""
+    out = []
+    for m in mods:
+        for d in m["deadlines"]:
+            try:
+                when = dt.date.fromisoformat(str(d.get("date"))[:10])
+            except (ValueError, AttributeError):
+                continue
+            left = (when - dt.date.today()).days
+            if left >= -1:
+                out.append({"module": m["name"], "name": d.get("name"), "date": str(when),
+                            "days": left, "weight": d.get("weight", "")})
+    return sorted(out, key=lambda d: d["date"])
+
+
+TERM_START = dt.date(2026, 9, 21)   # teaching week 1 (Monday), from the COMS10016 unit schedule
+
+
+def recent_lectures() -> set[str]:
+    """Lectures from this teaching week or last, or released in the last 14 days."""
+    week = (dt.date.today() - TERM_START).days // 7 + 1
+    out = set()
+    for m in modules():
+        for l in lectures(m["name"]):
+            rel_date = l["released"][:10]
+            this_week = l["week"] is not None and week - 1 <= int(l["week"]) <= week
+            if this_week or (rel_date and 0 <= (dt.date.today() - dt.date.fromisoformat(rel_date)).days <= 14):
+                out.add(l["name"])
+    return out
+
+
+@app.get("/api/plan")
+def api_plan():
+    st = planner.load_state(VAULT)
+    today = str(dt.date.today())
+    day = st["days"].get(today, {"done": [], "skipped": []})
+    q = deck().queue("", {c["name"]: priority(c) for c in concepts()})
+    plan = planner.build(concepts(), upcoming_deadlines(modules()), q["due"] + q["new"],
+                         mistake_log.load(VAULT), recent_lectures(), int(st["settings"]["minutes"]),
+                         set(day["done"]), set(day["skipped"]), dt.date.today(), results.load(VAULT))
+    return jsonify(plan)
+
+
+@app.post("/api/plan/mark")
+def api_plan_mark():
+    b = request.get_json()
+    st = planner.load_state(VAULT)
+    day = st["days"].setdefault(str(dt.date.today()), {"done": [], "skipped": []})
+    for k in ("done", "skipped"):
+        if b["id"] in day[k]:
+            day[k].remove(b["id"])
+    if b["state"] in ("done", "skipped"):
+        day[b["state"]].append(b["id"])
+    planner.save_state(VAULT, st)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/plan/settings")
+def api_plan_settings():
+    st = planner.load_state(VAULT)
+    st["settings"]["minutes"] = max(15, min(600, int(request.get_json()["minutes"])))
+    planner.save_state(VAULT, st)
+    return jsonify(st["settings"])
+
+
 @app.get("/api/overview")
 def api_overview():
     cs = concepts()
@@ -591,18 +737,7 @@ def api_overview():
         m["tested"] = len(tested)
         m["avg"] = round(sum(tested) / len(tested)) if tested else None
         m["bands"] = {b: sum(c["band"] == b for c in mc) for b in ("weak", "shaky", "strong", "untested")}
-    deadlines = []
-    for m in mods:
-        for d in m["deadlines"]:
-            try:
-                when = dt.date.fromisoformat(str(d.get("date"))[:10])
-            except (ValueError, AttributeError):
-                continue
-            left = (when - dt.date.today()).days
-            if left >= -1:
-                deadlines.append({"module": m["name"], "name": d.get("name"), "date": str(when),
-                                  "days": left, "weight": d.get("weight", "")})
-    deadlines.sort(key=lambda d: d["date"])
+    deadlines = upcoming_deadlines(mods)
     focus = sorted([c for c in cs if c["tested"] or c["due"] or c["gaps"]], key=priority, reverse=True)[:6]
     sync = {}
     if (STATE / "sync.json").exists():
@@ -656,20 +791,37 @@ def api_search():
 @app.get("/api/lectures")
 def api_lectures():
     module = request.args["module"]
-    order = lecture_order(module)
-    return jsonify(sorted(order, key=order.get))
+    if request.args.get("detail"):
+        return jsonify(lectures(module))
+    return jsonify([l["name"] for l in lectures(module)])
 
 
 @app.get("/api/mistakes")
 def api_mistakes():
+    """Structured mistake records, plus older one-line Gaps entries that have no record (shown as simple notes)."""
+    records = mistake_log.load(VAULT)
+    known = {mistake_log.gap_line(m)[2:] for m in records}
     rows = []
     for c in concepts():
         for g in c["gaps"]:
+            if g in known:
+                continue
             m = re.match(r"(\d{4}-\d{2}-\d{2}):?\s*(.*)", g)
             rows.append({"date": m.group(1) if m else "", "text": m.group(2) if m else g,
                          "concept": c["name"], "path": c["path"], "module": c["module"]})
     rows.sort(key=lambda r: r["date"], reverse=True)
-    return jsonify(rows)
+    return jsonify({"records": sorted(records, key=lambda r: r["date"], reverse=True), "legacy": rows,
+                    "categories": mistake_log.CATEGORIES})
+
+
+@app.post("/api/mistakes/<mid>/card")
+def api_mistake_card(mid):
+    return jsonify(mistake_log.make_card(VAULT, mid))
+
+
+@app.post("/api/mistakes/<mid>/result")
+def api_mistake_result(mid):
+    return jsonify(mistake_log.result(VAULT, mid, bool(request.get_json().get("correct"))))
 
 
 @app.get("/api/note")
@@ -736,7 +888,37 @@ def api_paper_answers():
         return f"<!-- answer:{m.group('id')} -->\n{a.strip()}\n{keep}<!-- /answer -->"
 
     p.write_text(ANSWER.sub(repl, p.read_text(encoding="utf-8")), encoding="utf-8")
+    if data.get("meta"):
+        # confidence + time per answer, for analytics (kept beside the paper, not in it)
+        side = p.parent / ".attempts" / (p.stem + ".json")
+        side.parent.mkdir(exist_ok=True)
+        old = json.loads(side.read_text(encoding="utf-8")) if side.exists() else {}
+        parts = old.get("parts", {})
+        for qid, m in data["meta"].get("parts", {}).items():
+            was = parts.get(qid, {})
+            if "seconds" in m:   # the page sends time as increments since its last save
+                m = {**m, "seconds": was.get("seconds", 0) + m["seconds"]}
+            parts[qid] = {**was, **m}
+        side.write_text(json.dumps({**old, **{k: v for k, v in data["meta"].items() if k != "parts"}, "parts": parts},
+                                   indent=1), encoding="utf-8")
     return jsonify({"ok": True})
+
+
+@app.get("/api/anki")
+def api_anki():
+    """Every flashcard as an Anki package, for reviewing on the phone away from the hub."""
+    out = VAULT / "Progress" / "flashcards" / "Uni Vault.apkg"
+    r = subprocess.run(["uv", "run", "-q", str(VAULT / "tools" / "anki_export.py"), str(out)], capture_output=True,
+                       text=True, encoding="utf-8", errors="replace", cwd=VAULT, timeout=300)
+    if r.returncode != 0 or not out.exists():
+        abort(500, "Anki export failed: " + (r.stderr or r.stdout)[-300:])
+    return send_from_directory(out.parent, out.name, as_attachment=True, download_name="Uni Vault.apkg")
+
+
+@app.get("/api/analytics")
+def api_analytics():
+    rows = [r for r in results.load(VAULT) if not request.args.get("module") or r["module"] == request.args["module"]]
+    return jsonify(results.summary(rows))
 
 
 def problems() -> list[dict]:
@@ -845,14 +1027,6 @@ def deck() -> "srs.Deck":
     return srs.Deck(VAULT)
 
 
-def log_gap(path: str, text: str):
-    p = safe_path(path)
-    t = p.read_text(encoding="utf-8")
-    line = f"- {dt.date.today()}: {text[:140]}"
-    if line not in t:
-        p.write_text(re.sub(r"(## Gaps\n)(- \n)?", lambda m: m.group(1) + line + "\n", t, count=1), encoding="utf-8")
-
-
 @app.get("/api/srs/queue")
 def api_srs_queue():
     d = deck()
@@ -872,7 +1046,7 @@ def api_srs_review():
     card = next((c for c in d.scan() if c["id"] == b["id"]), None) or abort(404, "card no longer exists in the notes")
     r = d.review(card, b["grade"], b["review_id"])
     if b["grade"] == "again" and not r.get("duplicate"):
-        log_gap(card["path"], f"flashcard missed: {card['q']}")   # same behaviour as before: misses are mistakes
+        mistake_log.card_miss(VAULT, card["path"], card["q"], card.get("a", ""))   # misses are mistakes (and Gaps lines)
     if r.get("leech"):
         flagged(card, "leech: forgotten 6+ times, so rewrite or split it, or revisit the source")
     return jsonify(r)
@@ -953,11 +1127,7 @@ def api_flashcard_miss():
     """A missed flashcard is a mistake: record it on the concept so papers and the tutor can target it."""
     d = request.get_json()
     p = safe_path(d["path"])
-    t = p.read_text(encoding="utf-8")
-    line = f"- {dt.date.today()}: flashcard missed: {d['q'][:120]}"
-    if line not in t:
-        t = re.sub(r"(## Gaps\n)(- \n)?", lambda m: m.group(1) + line + "\n", t, count=1)
-        p.write_text(t, encoding="utf-8")
+    mistake_log.card_miss(VAULT, rel(p), d["q"], d.get("a", ""))
     return jsonify({"ok": True})
 
 
@@ -1008,7 +1178,8 @@ def api_chat():
     resume = next((j["session_id"] for j in reversed(prev) if j.get("session_id")), None)
     msg = d["message"].strip()
     focus = d.get("module")
-    prompt = (f"(Module in focus: {focus}.) " if focus else "") + msg
+    mode = TUTOR_MODES.get(d.get("mode") or "auto", "")
+    prompt = (f"({mode})\n" if mode else "") + (f"(Module in focus: {focus}.) " if focus else "") + msg
     jid = start_job(msg[:60], prompt, kind="chat", context=f"chat:{chat_id}", resume=resume,
                     system="tutor", chat_id=chat_id, on_done="append_chat_transcript",
                     extra={"user_message": msg})

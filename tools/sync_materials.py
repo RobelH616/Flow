@@ -351,6 +351,8 @@ def main():
     if state["pending_units"]:
         say(f"Writing notes for {len(state['pending_units'])} new teaching unit(s)…")
         run_pending_units()
+    # keep lectures in release order (week / date from the unit sites) so the hub's Previous / Next follow it
+    subprocess.run([sys.executable, str(VAULT / "tools" / "lecture_order.py")], capture_output=True, cwd=VAULT)
     say("Re-checking answers that couldn't be verified earlier…")
     r = subprocess.run([sys.executable, str(VAULT / "tools" / "ask_course.py"), "--verify-pending"], capture_output=True,
                        text=True, encoding="utf-8", errors="replace", cwd=VAULT)

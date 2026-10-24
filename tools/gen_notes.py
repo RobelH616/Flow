@@ -27,6 +27,16 @@ NLM = str(Path.home() / ".local" / "bin" / "notebooklm")
 CLAUDE = shutil.which("claude") or "claude"
 MODEL = os.environ.get("STUDY_NOTES_MODEL", "opus")
 MAX_CHARS = 180_000   # about 45k tokens of lecture text per unit
+LOCAL_MARK = "<!-- written from the local page index -->"
+_STR = {"type": "string"}
+SCHEMA = {"type": "object", "required": ["lecture_title", "key_points", "exam_questions", "concepts"], "properties": {
+    "lecture_title": _STR, "key_points": {"type": "array", "items": _STR}, "exam_questions": {"type": "array", "items": _STR},
+    "concepts": {"type": "array", "items": {"type": "object", "required": ["name", "one_sentence", "explanation", "flashcards"],
+        "properties": {"name": _STR, "one_sentence": _STR, "explanation": _STR, "example": _STR, "common_mistakes": _STR,
+                       "prereqs": {"type": "array", "items": _STR}, "related": {"type": "array", "items": _STR},
+                       "flashcards": {"type": "array", "items": {"type": "object", "required": ["q", "a", "evidence"],
+                           "properties": {"q": _STR, "a": _STR, "type": {"enum": ["basic", "reverse", "trace"]},
+                                          "evidence": _STR, "source": _STR}}}}}}}}
 
 PROMPT = """You are building revision notes for a first-year Computer Science student.
 Scope: {scope}
@@ -113,7 +123,7 @@ def ask_local(module: str, files: list[str], prompt: str) -> tuple[str, list[str
                           "Use ONLY the pages below (the lecturers' files). Flashcard evidence must be copied word-for-word "
                           "from a page, and \"source\" is that page's file name.") + "\n\nMATERIAL:\n" + material
     try:
-        r = subprocess.run([CLAUDE, "-p", "--model", MODEL, "--output-format", "json", "--tools", "",
+        r = subprocess.run([CLAUDE, "-p", "--model", MODEL, "--output-format", "json", "--json-schema", json.dumps(SCHEMA), "--tools", "",
                             "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"],
                            input=full, capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=900, cwd=tempfile.gettempdir())
@@ -122,12 +132,15 @@ def ask_local(module: str, files: list[str], prompt: str) -> tuple[str, list[str
         return '{"error": true, "message": "local note run failed: ' + str(e)[:80].replace('"', "'") + '"}', []
     if out.get("is_error"):
         return '{"error": true, "message": "' + (out.get("result") or "Claude error")[:120].replace('"', "'") + '"}', []
-    return out.get("result", ""), [t for _, _, t in pages]
+    data = out.get("structured_output")
+    body = json.dumps(data, ensure_ascii=False, indent=1) if data else out.get("result", "")
+    return LOCAL_MARK + "\n" + body, [t for _, _, t in pages]
 
 
 def parse(raw: str) -> dict:
     body = raw[raw.find("{"): raw.rfind("}") + 1]  # not a fence regex: values may contain ``` code blocks
-    body = re.sub(r"\s*\[\d+(?:[-,]\s*\d+)*\]", "", body)          # strip citation markers like [3] [4-6]
+    if LOCAL_MARK not in raw:   # NotebookLM adds citation markers like [3] [4-6]; local output has none (and may hold [1,2,3])
+        body = re.sub(r"\s*\[\d+(?:[-,]\s*\d+)*\]", "", body)
     try:
         return json.loads(body)
     except json.JSONDecodeError:

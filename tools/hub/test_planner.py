@@ -1,0 +1,68 @@
+"""Run: uvx pytest -q tools/hub/test_planner.py"""
+import datetime as dt
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import planner  # noqa: E402
+
+TODAY = dt.date(2026, 10, 25)
+
+
+def concept(name, module="CA", mastery=None, band="untested", due=False, gaps=(), prereqs=(), lecture="L01"):
+    return {"name": name, "module": module, "mastery": mastery, "code": None, "band": band, "due": due, "days_since": 9,
+            "gaps": list(gaps), "prereqs": list(prereqs), "lecture": lecture, "path": f"Modules/{module}/Concepts/{name}.md"}
+
+
+def plan(cs, deadlines=(), due_cards=0, mistakes=(), minutes=120, done=(), skipped=()):
+    return planner.build(cs, list(deadlines), due_cards, list(mistakes), set(), minutes, set(done), set(skipped), TODAY)
+
+
+def test_fits_the_time_available():
+    cs = [concept(f"T{i}") for i in range(10)]
+    p = plan(cs, minutes=60)
+    assert p["planned"] <= 65
+
+
+def test_weak_topic_with_mistakes_beats_strong_topic():
+    cs = [concept("Strong", mastery=90, band="strong"), concept("Weak", mastery=30, band="weak", gaps=["x"])]
+    titles = [s["title"] for s in plan(cs, minutes=25)["sessions"]]
+    assert titles == ["Practise Weak"]
+
+
+def test_assessed_deadline_raises_its_module():
+    cs = [concept("A", module="CA"), concept("B", module="Maths")]
+    d = [{"module": "Maths", "name": "Maths exam", "days": 10, "weight": "100%"}]
+    first = [s for s in plan(cs, deadlines=d, minutes=25)["sessions"] if s["kind"] == "learn"][0]
+    assert first["concept"] == "B" and "Maths exam in 10 days" in first["why"]
+
+
+def test_no_more_than_two_sessions_per_module_in_a_row():
+    cs = [concept(f"CA{i}") for i in range(5)] + [concept("M1", module="Maths")]
+    mods = [s["module"] for s in plan(cs, minutes=600)["sessions"]]
+    assert mods.count("CA") == 2 and "Maths" in mods
+
+
+def test_due_cards_and_mistakes_come_first():
+    m = [{"status": "open", "retests": [], "repeats": 1}]
+    kinds = [s["kind"] for s in plan([concept("A")], due_cards=40, mistakes=m)["sessions"]]
+    assert kinds[:2] == ["cards", "mistakes"]
+
+
+def test_skipped_sessions_free_up_time():
+    cs = [concept(f"T{i}") for i in range(6)]
+    first = plan(cs, minutes=50)
+    skipped = {first["sessions"][0]["id"]}
+    again = plan(cs, minutes=50, skipped=skipped)
+    assert len([s for s in again["sessions"] if not s["skipped"]]) == len(first["sessions"])
+
+
+def test_modules_without_dates_are_reported():
+    assert plan([concept("A", module="IFP")])["no_deadlines"] == ["IFP"]
+
+
+def test_confident_but_wrong_topic_is_prioritised():
+    cs = [concept("Calm", module="CA"), concept("Trap", module="Maths")]
+    r = [{"confidence": "sure", "marks": 0, "of": 2, "concepts": ["Trap"]}]
+    first = [s for s in planner.build(cs, [], 0, [], set(), 25, set(), set(), TODAY, r)["sessions"] if s["kind"] == "learn"][0]
+    assert first["concept"] == "Trap" and "sure" in first["why"]
