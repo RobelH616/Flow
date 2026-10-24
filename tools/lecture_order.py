@@ -145,6 +145,8 @@ def main():
             # within a week: dated lectures by date, then C before F (imperative runs Mon/Fri, functional Tue/Thu), then name
             order = f"{week:02d}-{date or '9999'}-{p.stem}"
             fields = {"week": week, "order": f'"{order}"'}
+            if date and date < "2026-09":   # later weeks still carry last year's dates on the unit site: not real
+                date = ""
             if date:
                 fields["released"] = date
             set_fields(p, fields)
