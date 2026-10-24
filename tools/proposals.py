@@ -1,9 +1,10 @@
-"""AI-proposed flashcards waiting for the student's approval.
+"""AI-proposed flashcards, auto-approved when they pass the quality gates.
 
-Proposals live in Progress/flashcards/proposals.json, never in the notes. Approving one appends a normal
-`Question::Answer` line to its concept note's #flashcards section (the same place hand-written cards go),
-and only then does the scheduler see it. Rejected proposals are kept (status "rejected") so the same card
-isn't proposed again.
+Proposals live in Progress/flashcards/proposals.json. Approving one appends a normal `Question::Answer` line to
+its concept note's #flashcards section (the same place hand-written cards go), and only then does the scheduler
+see it. The student asked (2026-10-24) not to pick cards by hand, so every card is approved automatically unless
+it might be wrong (evidence not found in the lecture files) or clutter (a near-duplicate); only those wait in
+Cards → New cards. Rejected proposals are kept (status "rejected") so the same card isn't proposed again.
 """
 from __future__ import annotations
 
@@ -17,6 +18,29 @@ from pathlib import Path
 from cardgate import check
 
 _lock = threading.Lock()
+# gate reasons that stop a card being auto-approved: it may be wrong, or it repeats a card you already have
+HOLD = ("very similar to an existing card", "no evidence quote", "evidence quote doesn't match")
+
+
+def auto_ok(gate: dict) -> bool:
+    return gate["verdict"] == "ok" or (gate["verdict"] == "warn" and not any(r.startswith(HOLD) for r in gate["reasons"]))
+
+
+def _approve(vault: Path, item: dict, q: str | None = None, a: str | None = None, auto: bool = False):
+    item["q"], item["a"] = (q or item["q"]).replace("\n", " ").strip(), (a or item["a"]).replace("\n", " ").strip()
+    item["edited"] = q is not None or a is not None
+    sep = ":::" if item.get("type") == "reverse" else "::"
+    note = vault / item["note"]
+    t = note.read_text(encoding="utf-8")
+    line = f"{item['q']}{sep}{item['a']}"
+    if line not in t:
+        if "#flashcards" not in t:
+            t = t.rstrip() + "\n\n## Flashcards\n#flashcards\n"
+        t = t.rstrip("\n") + "\n" + line + "\n"   # the #flashcards section is the last section of a concept note
+        note.write_text(t, encoding="utf-8")
+    item["status"] = "approved"
+    item["auto"] = auto
+    item["approved"] = f"{dt.datetime.now():%Y-%m-%d %H:%M}"
 
 
 def _file(vault: Path) -> Path:
@@ -64,10 +88,13 @@ def propose(vault: Path, note: Path, module: str, lecture: str, cards: list[dict
             card = {"q": q, "a": a, "evidence": (c.get("evidence") or "").strip()}
             gate = check(card, existing, cited)
             counts[gate["verdict"]] += 1
-            items.append({"id": pid, "status": "pending", "q": q, "a": a, "type": c.get("type", "basic"),
+            items.append(item := {"id": pid, "status": "pending", "q": q, "a": a, "type": c.get("type", "basic"),
                           "note": rel, "concept": note.stem, "module": module, "lecture": lecture,
                           "evidence": card["evidence"], "source": c.get("source", ""), "scope": source_scope,
                           "gate": gate, "created": f"{dt.datetime.now():%Y-%m-%d %H:%M}"})
+            if auto_ok(gate) and (vault / rel).exists():
+                _approve(vault, item, auto=True)
+                counts["approved"] = counts.get("approved", 0) + 1
             existing.append(q)
         save(vault, items)
         return counts
@@ -84,21 +111,26 @@ def decide(vault: Path, pid: str, action: str, q: str | None = None, a: str | No
         elif action == "approve":
             if item["status"] == "approved":
                 return item
-            item["q"], item["a"] = (q or item["q"]).replace("\n", " ").strip(), (a or item["a"]).replace("\n", " ").strip()
-            item["edited"] = q is not None or a is not None
-            sep = ":::" if item.get("type") == "reverse" else "::"
-            note = vault / item["note"]
-            t = note.read_text(encoding="utf-8")
-            line = f"{item['q']}{sep}{item['a']}"
-            if line not in t:
-                if "#flashcards" not in t:
-                    t = t.rstrip() + "\n\n## Flashcards\n#flashcards\n"
-                t = t.rstrip("\n") + "\n" + line + "\n"   # the #flashcards section is the last section of a concept note
-                note.write_text(t, encoding="utf-8")
-            item["status"] = "approved"
-            item["approved"] = f"{dt.datetime.now():%Y-%m-%d %H:%M}"
+            _approve(vault, item, q, a)
         save(vault, items)
         return item
+
+
+def approve_backlog(vault: Path) -> dict:
+    """Auto-approve every waiting card that passes auto_ok (for cards queued before auto-approval existed)."""
+    with _lock:
+        items = load(vault)
+        n = {"approved": 0, "held": 0}
+        for i in items:
+            if i["status"] != "pending":
+                continue
+            if auto_ok(i["gate"]) and (vault / i["note"]).exists():
+                _approve(vault, i, auto=True)
+                n["approved"] += 1
+            else:
+                n["held"] += 1
+        save(vault, items)
+        return n
 
 
 def pending(vault: Path, module: str = "") -> list[dict]:

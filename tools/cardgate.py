@@ -23,7 +23,7 @@ def similar(a: str, b: str) -> float:
 
 
 def grounded(evidence: str, cited: list[str]) -> bool:
-    """Is the card's evidence quote really in what NotebookLM cited from the lecture files?"""
+    """Is the card's evidence quote really in the lecture text that was read (indexed pages or NotebookLM citations)?"""
     ev = set(words(evidence))
     if len(ev) < 3:
         return False
@@ -62,6 +62,6 @@ def check(card: dict, existing: list[str], cited: list[str]) -> dict:
     if not ev:
         warn.append("no evidence quote from the lecture files")
     elif cited and not grounded(ev, cited):
-        warn.append("evidence quote doesn't match what NotebookLM cited, so check it against the slides")
+        warn.append("evidence quote doesn't match the lecture pages, so check it against the slides")
     verdict = "reject" if reject else "warn" if warn else "ok"
     return {"verdict": verdict, "reasons": reject + warn}
