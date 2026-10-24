@@ -188,7 +188,9 @@ function jobCard(el, id, { onDone, compact } = {}) {
       if (j.result) {
         renderMd(j.result, $(".result", el));
         $(".result", el).insertAdjacentHTML("afterbegin", checkBadge(j));
-        $(".links", el).insertAdjacentHTML("afterbegin", changedLinks(j.changed) + (j.status === "done" ? `<button class="ghost save">Save to Obsidian</button>` : ""));
+        $(".links", el).insertAdjacentHTML("afterbegin", changedLinks(j.changed) + (j.saved_to
+          ? `<a class="btn ghost" href="${obsidianLink(j.saved_to)}" title="${esc(j.saved_to)}">${icon("check", 14)} Saved in Obsidian</a>`
+          : j.status === "done" && j.kind !== "chat" ? `<button class="ghost save">Save to Obsidian</button>` : ""));
         if ($(".save", el)) $(".save", el).onclick = () => saveToVault(j.result, "claude", j.title);
         addUndo(el, j);
       }
@@ -362,7 +364,7 @@ async function pageTopic() {
   const n = await api(`/api/note?path=${encodeURIComponent(qs().get("path"))}`);
   const c = CONCEPTS.find((x) => x.path === n.path) || { gaps: [] };
   view.innerHTML = `<div class="head"><div><div class="small faint">${esc(c.module)}${c.lecture ? " · " + esc(c.lecture) : ""}</div><h1>${esc(n.name)}</h1></div>
-      <a class="btn" href="${obsidianLink(n.path)}">Open in Obsidian</a></div>
+      <div class="row"><button class="ghost" data-push="${esc(n.path)}">Send to NotebookLM</button><a class="btn" href="${obsidianLink(n.path)}">Open in Obsidian</a></div></div>
     <div class="row" style="margin-bottom:16px"><span class="tag ${c.band}">${esc(c.band)}</span><span class="pill">theory ${pct(c.mastery)}</span><span class="pill">code ${pct(c.code)}</span>
       <span class="pill">tested ${c.tested || 0}×</span>${c.last_tested ? `<span class="pill">last ${esc(c.last_tested)}</span>` : ""}</div>
     <div class="row" style="margin-bottom:16px">
@@ -392,7 +394,7 @@ async function pageTopic() {
 
 async function pageNote() {
   const n = await api(`/api/note?path=${encodeURIComponent(qs().get("path"))}`);
-  view.innerHTML = `<div class="head"><h1>${esc(n.name)}</h1><a class="btn" href="${obsidianLink(n.path)}">Open in Obsidian</a></div><div class="card"><div id="note"></div></div>`;
+  view.innerHTML = `<div class="head"><h1>${esc(n.name)}</h1><div class="row"><button class="ghost" data-push="${esc(n.path)}">Send to NotebookLM</button><a class="btn" href="${obsidianLink(n.path)}">Open in Obsidian</a></div></div><div class="card"><div id="note"></div></div>`;
   renderMd(n.content, $("#note"));
 }
 
@@ -937,5 +939,14 @@ async function route() {
   } catch (e) { view.innerHTML = `<div class="card"><b>Something went wrong.</b><pre>${esc(e.message)}</pre></div>`; }
   window.scrollTo(0, 0);
 }
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-push]");
+  if (!b) return;
+  b.disabled = true; const label = b.textContent; b.textContent = "Sending…";
+  try {
+    const r = await api("/api/nlm/push", { path: b.dataset.push });
+    b.outerHTML = `<a class="btn ghost" href="${r.url}" target="_blank" rel="noopener">${icon("check", 14)} In "My notes: ${esc(r.module)}" ${icon("external", 12)}</a>`;
+  } catch (err) { b.disabled = false; b.textContent = label; toast(err.message.replace(/^\d+ /, "").slice(0, 160), 6000); }
+});
 window.addEventListener("hashchange", route);
 route();

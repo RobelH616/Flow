@@ -294,6 +294,11 @@ def finish(job: dict):
     job["after"] = HISTORY.checkpoint(f"After: {job['title']}")
     job["changed"] = [p for p in HISTORY.changed(job.get("before"), job.get("after")) if p.endswith(".md")][:30]
     job["finished"] = time.time()
+    if job["status"] == "done" and job.get("kind") not in ("chat", "sync") and len(job.get("result", "")) > 120:
+        try:
+            save_result(job)
+        except Exception as e:
+            job["log"].append(f"(couldn't save the result to Obsidian: {e})")
     if job.get("on_done") and job["status"] == "done":
         try:
             globals()[job["on_done"]](job)
@@ -385,6 +390,18 @@ def restore_jobs():
             threading.Thread(target=follow, args=(j["id"],), daemon=True).start()
         elif j["status"] == "interrupted" and not j.get("result"):
             j["result"] = INTERRUPTED
+
+
+def save_result(job: dict):
+    """Every finished job's write-up goes into Obsidian automatically (Saved/Results/), linked to its topics."""
+    d = VAULT / "Saved" / "Results"
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / f"{dt.datetime.fromtimestamp(job['started']):%Y-%m-%d %H%M} {slug(job['title'], 70)}.md"
+    made = "".join(f"- [[{Path(p).stem}]]\n" for p in job.get("changed", []) if not p.startswith(("Chats/", "Saved/")))
+    f.write_text(f"---\ntags: [saved, result]\nkind: {job.get('kind', '')}\ncontext: \"{job.get('context', '')}\"\n"
+                 f"saved: {dt.datetime.now():%Y-%m-%d %H:%M}\n---\n# {job['title']}\n\n{autolink(job['result'].strip())}\n"
+                 + (f"\n## Files this made or changed\n{made}" if made else ""), encoding="utf-8")
+    job["saved_to"] = rel(f)
 
 
 def append_chat_transcript(job: dict):
@@ -1102,6 +1119,42 @@ def api_sync():
 
     threading.Thread(target=go, daemon=True).start()
     return jsonify({"job": jid})
+
+
+# ---------------------------------------------------------------- your own notes → a separate "My notes" notebook
+MY_NOTES = STATE / "my_notes.json"   # {module: {"notebook": id, "sources": {note path: source id}}}
+
+
+@app.post("/api/nlm/push")
+def api_nlm_push():
+    """Send one of the student's notes to NotebookLM, into a per-module "My notes" notebook. It is kept apart from
+    the lecturers' notebook so course-fact checks only ever cite lecturer material. Re-sending replaces the old copy."""
+    p = safe_path(request.get_json()["path"])
+    if p.suffix != ".md" or not p.exists():
+        abort(400, "only notes can be sent")
+    parts = p.relative_to(VAULT).parts
+    module = parts[1] if parts[0] == "Modules" else (load(p).get("module") or "General")
+    reg = json.loads(MY_NOTES.read_text(encoding="utf-8")) if MY_NOTES.exists() else {}
+    m = reg.setdefault(module, {"notebook": None, "sources": {}})
+    if not m["notebook"]:
+        r = subprocess.run([NOTEBOOKLM, "create", f"My notes: {module}", "--json"], capture_output=True, text=True, encoding="utf-8")
+        found = re.search(r'"id":\s*"([^"]+)"', r.stdout)
+        if not found:
+            abort(502, "Couldn't create the notebook. Is NotebookLM signed in?")
+        m["notebook"] = found.group(1)
+    nb, key = m["notebook"], rel(p)
+    if m["sources"].get(key):   # replace the previous copy so edits don't use up the 100-source limit
+        subprocess.run([NOTEBOOKLM, "source", "delete", m["sources"][key], "-n", nb, "--yes"], capture_output=True, text=True)
+    if len(m["sources"]) >= 98 and key not in m["sources"]:
+        abort(409, "This module's My notes notebook is full (100 sources).")
+    r = subprocess.run([NOTEBOOKLM, "source", "add", str(p), "-n", nb, "--json"], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=180)
+    sid = re.search(r'"(?:source_id|id)":\s*"([^"]+)"', r.stdout)
+    if r.returncode != 0 or not sid:
+        abort(502, "NotebookLM didn't accept it: " + (r.stdout + r.stderr).strip()[-200:])
+    m["sources"][key] = sid.group(1)
+    MY_NOTES.write_text(json.dumps(reg, indent=1), encoding="utf-8")
+    return jsonify({"notebook": nb, "url": f"https://notebooklm.google.com/notebook/{nb}", "module": module})
 
 
 @app.get("/api/nlm/status")
