@@ -60,6 +60,8 @@ ALLOWED_TOOLS = [
     "Bash(gcc:*)", "Bash(ghc:*)", "Bash(runghc:*)", "Bash(javac:*)", "Bash(java:*)", "Bash(bash:*)",
     "Bash(wsl:*)", "Bash(ls:*)", "Bash(mkdir:*)", "Bash(mv:*)", "Bash(cp:*)", "Bash(cat:*)", "Bash(date:*)",
 ]
+# on Windows, headless Claude often reaches for its PowerShell tool instead of Bash: allow the same commands there
+ALLOWED_TOOLS += [t.replace("Bash(", "PowerShell(", 1) for t in ALLOWED_TOOLS if t.startswith("Bash(")]
 
 TUTOR_PROMPT = """You are the student's study tutor, working inside their Obsidian vault (read CLAUDE.md for the layout and mastery rules).
 Workflow for every message, keeping it fast:
@@ -207,7 +209,7 @@ def save_jobs():
 
 
 def describe_tool(name: str, inp: dict) -> str:
-    if name == "Bash":
+    if name in ("Bash", "PowerShell"):
         cmd = inp.get("command", "")
         if "ask_course.py" in cmd or cmd.startswith("notebooklm ask"):
             return "📚 Checking your lecture notes…"
