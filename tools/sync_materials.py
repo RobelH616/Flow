@@ -348,6 +348,8 @@ def main():
     say(f"  {s['indexed']} new/changed file(s), {s['pages']} pages")
     for u in s["unreadable"]:
         state["notes"].append("Couldn't read " + u)
+    if s["indexed"]:   # meaning-based search vectors for the new pages (keyword search works without them)
+        subprocess.run(["uv", "run", "-q", str(VAULT / "tools" / "embed.py"), "build"], capture_output=True, cwd=VAULT)
     if state["pending_units"]:
         say(f"Writing notes for {len(state['pending_units'])} new teaching unit(s)…")
         run_pending_units()
