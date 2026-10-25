@@ -14,7 +14,9 @@ description: Set a programming problem with a starter file and automated tests, 
   3. **Implement**: one well-specified function (e.g. `insert` for a BST)
   4. **Apply**: an unfamiliar problem where they must choose the technique/data structure
   5. **Optimise**: working slow solution, so make it meet a complexity/time bound
-- **"teach me X"**: write a short lesson in the concept note (`## Lesson`: idea, a minimal example, common mistakes), then set levels 1 → 3 one at a time, moving on only after `check-code` passes.
+  - **Reorder (Faded Parsons)**, a variant of level 2–3 for a technique the student hasn't written yet: the starter holds every line of a correct solution in **shuffled order**, with 2–4 key expressions blanked as `___` (a condition, a recursive call, a pointer update). They put the lines in order (fix the indentation) and fill the blanks, and the tests check it. Add one decoy line only at level 3. Evidence: Weinman et al., CHI 2021 (237 students) found these teach programming patterns better than writing or tracing exercises, and improve code writing as much as writing practice. Frontmatter: `kind: parsons`.
+- **"teach me X"**: write a short lesson in the concept note (`## Lesson`: idea, a minimal example, common mistakes), then set level 1 (predict) → Reorder → level 3 (write it from scratch), one at a time, moving on only after `check-code` passes.
+- **Skill problems**: when the request names a skill from `Progress/Skills.md` (e.g. "a debugging problem", "practise git"), pitch it at that skill's level there and add `skills: [<skill id>]` to the frontmatter. These can go beyond the syllabus, but must stay in the course languages and tools.
 
 Check the lecture pages (`python tools/course_index.py "<terms>" --module "<Module>"`) or the concept note so the problem uses the course's terminology, conventions and allowed features. For example, if the course hasn't taught classes yet, don't require them.
 

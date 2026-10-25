@@ -348,3 +348,14 @@ a.ts { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric
   .um-pill::before { content: "Claude "; font-weight: 500; }
   .usage-mini.shaky .um-pill { color: var(--shaky); } .usage-mini.weak .um-pill { color: var(--weak); }
 }
+
+/* ---------------------------------------------------------------- skills */
+.sk-area { margin: var(--s5) 0 var(--s3); font-size: .95em; color: var(--muted); font-weight: 600; }
+.sk { display: flex; flex-direction: column; gap: 6px; }
+.sk p { margin: 2px 0; color: var(--ink-2); }
+.sk .row { margin-top: auto; padding-top: var(--s2); }
+.sk-top { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s2); }
+.sk-pips { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.sk-pips span { height: 5px; border-radius: 99px; background: var(--line); }
+.sk-pips .on { background: var(--strong); }
+.sk-ev { margin: 0; padding-left: 16px; color: var(--muted); }

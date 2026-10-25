@@ -38,6 +38,7 @@ const ICON_PATHS = {
   cards: '<path d="m12 2 10 5-10 5L2 7z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/>',
   mistakes: '<circle cx="12" cy="12" r="9.5"/><path d="M12 7.5v5M12 16h.01"/>',
   chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
   pencil: '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/>',
   activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
@@ -819,7 +820,7 @@ async function pageCode() {
       <datalist id="cn"></datalist>
       <label>Anything else?</label><input id="c-notes" placeholder="e.g. harder, use pointers" style="width:100%">
       <div class="row" style="margin-top:14px"><button class="primary" id="c-go">Set problem</button><button id="c-teach">Teach me this topic</button></div>
-      <p class="small faint" style="margin-bottom:0">Levels: 1 predict · 2 fix the bug · 3 implement · 4 apply · 5 optimise.</p></div>
+      <p class="small faint" style="margin-bottom:0">Levels: 1 predict · 2 fix the bug · 3 implement · 4 apply · 5 optimise. New techniques start with a <b>reorder</b> problem: put a correct solution's shuffled lines in order and fill the blanks.</p></div>
       <div id="code-job"></div></div></div>`;
   linkTopicList($("#c-mod"), $("#c-topic"), $("#cn"));
   restoreJob("code", $("#code-job"), { compact: true });
@@ -919,7 +920,7 @@ async function pageTutor() {
   const mod = sessionStorage.getItem("tutor-module") ?? store.get("tutor-module", "");
   sessionStorage.removeItem("tutor-module");
   const MODES = [["auto", "Any (just ask)"], ["teach", "Teach me"], ["deep", "Deep understanding"], ["socratic", "Socratic (don't tell me)"],
-    ["worked", "Worked example"], ["exam", "Exam practice (marked)"], ["code", "Programming help"], ["misconception", "Find my misconception"], ["revise", "Revise my weak spots"]];
+    ["worked", "Worked example"], ["exam", "Exam practice (marked)"], ["code", "Programming help"], ["misconception", "Find my misconception"], ["revise", "Revise my weak spots"], ["project", "Project mentor"]];
   const mode = store.get("tutor-mode", "auto");
   view.innerHTML = `<div class="head"><h1>Tutor</h1><div class="row"><select id="t-mode" aria-label="Tutor mode">${MODES.map(([k, l]) => `<option value="${k}" ${k === mode ? "selected" : ""}>${l}</option>`).join("")}</select><select id="t-module">${moduleOptions(mod)}</select><button id="newchat">New chat</button></div></div>
     <p class="small muted" style="margin-top:-6px">Checks your Obsidian notes and past mistakes first, checks exact course content against your lecture files (with page numbers), then teaches and quizzes you. Every chat is saved in <em>Chats/</em> in Obsidian.</p>
@@ -1133,6 +1134,34 @@ async function pageActivity() {
 }
 
 // ---------------------------------------------------------------- router
+// ---------------------------------------------------------------- Skills (beyond the marks; tools/skills.py)
+async function pageSkills() {
+  const { skills, levels, level_help } = await api("/api/skills");
+  const areas = [...new Set(skills.map((s) => s.area))];
+  const codeMods = MODULES.filter((m) => m.language).map((m) => m.name);
+  view.innerHTML = `<div class="head"><h1>Skills</h1></div>
+    <p class="small muted" style="margin-top:-12px;max-width:760px">Marks show what you can do in an exam; these show what you can do as an engineer. Each level needs evidence of something you did yourself: Claude records it when it reviews your work. Levels: ${levels.slice(1).map((l, i) => `<b>${i + 1} ${esc(l)}</b> (${esc(level_help[i + 1])})`).join(", ")}.</p>
+    ${areas.map((a) => `<h2 class="sk-area">${esc(a)}</h2><div class="grid">${skills.filter((s) => s.area === a).map((s) => `
+      <div class="card sk">
+        <div class="sk-top"><b>${esc(s.name)}</b><span class="small faint">${s.level ? `level ${s.level}` : ""}</span></div>
+        <div class="sk-pips" aria-label="level ${s.level} of 4">${[1, 2, 3, 4].map((i) => `<span class="${i <= s.level ? "on" : ""}"></span>`).join("")}</div>
+        <div class="small muted">${s.level ? `${esc(s.level_name)}${s.next ? ` · next: ${esc(s.next)}` : ""}` : "Not started"}</div>
+        <p class="small">${esc(s.why)}</p>
+        ${s.evidence.length ? `<ul class="sk-ev small">${s.evidence.slice(0, 2).map((e) => `<li>${esc(e.date)}: ${esc(e.what)}</li>`).join("")}</ul>` : ""}
+        <div class="row">${codeMods.includes(s.unit) || s.unit === "Software Tools" ? `<button data-practise="${esc(s.id)}">Practise</button>` : `<button data-ask="${esc(s.id)}">Practise</button>`}<button class="ghost" data-project="${esc(s.id)}">Start a project</button></div>
+      </div>`).join("")}</div>`).join("")}
+    <div id="sk-job" style="margin-top:16px"></div>`;
+  const byId = Object.fromEntries(skills.map((s) => [s.id, s]));
+  const toTutor = (msg, mode, module = "") => { sessionStorage.setItem("tutor-prefill", msg); sessionStorage.setItem("tutor-module", module); store.set("tutor-mode", mode); store.set("chat-id", null); location.hash = "#/tutor"; };
+  $$("[data-practise]").forEach((b) => (b.onclick = () => { const s = byId[b.dataset.practise];
+    startAction({ action: "problem", module: s.unit, topic: "", notes: `This is a skill problem for '${s.name}' (skill id ${s.id}, currently level ${s.level}): pitch it one step above that level, per the code-problem skill's Skill problems rule.`, context: "skills" }, $("#sk-job"));
+    $("#sk-job").scrollIntoView({ behavior: "smooth" }); }));
+  $$("[data-ask]").forEach((b) => (b.onclick = () => { const s = byId[b.dataset.ask];
+    toTutor(`Give me a practice exercise for the skill '${s.name}' (skill id ${s.id}, my level ${s.level}), using code or ideas from my modules. Let me attempt it first, then review what I did and record evidence.`, "code"); }));
+  $$("[data-project]").forEach((b) => (b.onclick = () => { const s = byId[b.dataset.project];
+    toTutor(`I want to build a small portfolio project that develops '${s.name}' (my level ${s.level}). Suggest 2-3 project ideas that fit what I've learned so far, then help me plan the one I pick.`, "project", s.unit || ""); }));
+}
+
 // ---------------------------------------------------------------- Claude usage (Pro plan limits, read from each job's rate_limit_event)
 const KIND_NAMES = { chat: "Tutor message", hint: "Hint", check: "Review my code", mark: "Mark a paper", problem: "New coding problem", teach: "Teach me",
   paper_quick: "Quick paper", paper_targeted: "Targeted paper", paper_topic: "Topic paper", paper_full: "Full paper", weekly: "Weekly review",
@@ -1191,7 +1220,7 @@ async function pageUsage() {
 }
 loadUsage(); setInterval(loadUsage, 60000);
 
-const routes = { usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
+const routes = { skills: pageSkills, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
   code: pageCode, problem: pageProblem, tutor: pageTutor, cards: pageCards, activity: pageActivity };
 const tabOf = { topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
 async function route() {
