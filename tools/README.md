@@ -12,6 +12,7 @@
 | Lecture page index | `tools/course_index.py` (pypdf → SQLite FTS5, one row per page), fused with meaning-based search from `tools/embed.py` (fastembed, local) | `.hub/course_index.sqlite` |
 | Lecture release order + Previous/Next | `tools/lecture_order.py` (unit-site schedules) → `week:`/`released:`/`order:` frontmatter; `/api/sequence` | lecture notes |
 | Notes from lectures | `tools/gen_notes.py` (indexed pages → Claude → JSON → notes; NotebookLM fallback) | `Modules/*/Lectures`, `Modules/*/Concepts` |
+| In-depth topic notes | `tools/deepen_notes.py` (rewrites short concept notes from the lecture pages) | `Modules/*/Concepts` |
 | New material sync (8am/6pm + "Check for new slides") | `tools/sync_materials.py` | `.hub/sync.json`, `Progress/Material log.md` |
 | Course facts, always checked | `tools/ask_course.py` | `Saved/Lecture checks/` (older: `Saved/NotebookLM/`), `Progress/To verify.md` |
 | Papers / marking / coding problems | `.claude/skills/*` run by the hub | `Papers/`, `Practice/` |
