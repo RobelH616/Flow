@@ -19,6 +19,9 @@ function toast(msg, ms = 2800) {
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add("hidden"), ms);
 }
 const obsidianLink = (path) => `obsidian://open?vault=${encodeURIComponent(VAULT_NAME)}&file=${encodeURIComponent(path.replace(/\.md$/, ""))}`;
+// obsidian:// and vscode:// links only work on this PC (with the app installed), never on the phone
+const ON_PC = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
+const hubLink = (path) => (path.endsWith(".md") ? `#/note?path=${encodeURIComponent(path)}` : obsidianLink(path));
 const pct = (v) => (v === null || v === undefined ? "–" : Math.round(v) + "%");
 const qs = () => new URLSearchParams(location.hash.split("?")[1] || "");
 const store = { get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
@@ -129,7 +132,7 @@ async function saveToVault(content, source, title) {
 function changedLinks(changed) {
   return (changed || []).filter((p) => !p.startsWith("Chats/")).slice(0, 6).map((p) => {
     const name = p.split("/").pop().replace(/\.md$/, "");
-    let href = obsidianLink(p);
+    let href = hubLink(p);
     if (p.startsWith("Papers/") && !p.includes("/.schemes/")) href = p.endsWith(" - Marked.md") ? `#/note?path=${encodeURIComponent(p)}` : `#/paper?path=${encodeURIComponent(p)}`;
     else if (p.startsWith("Practice/") && p.endsWith("README.md")) href = `#/problem?dir=${encodeURIComponent(p.replace(/\/README\.md$/, ""))}`;
     else if (p.includes("/Concepts/")) href = `#/topic?path=${encodeURIComponent(p)}`;
@@ -181,6 +184,7 @@ function jobCard(el, id, { onDone, compact } = {}) {
         return setTimeout(tick, 900);
       }
       running.delete(id); updateBadge();
+      if (j.status === "done") $(".steps", el).remove();  // the step trail is only progress; once done, show just the answer
       $(".spinner", el).outerHTML = j.status === "done" ? `<span class="ok">${icon("check")}</span>` : `<span class="bad">${icon("alert")}</span>`;
       $(".live", el).innerHTML = "";
       if (j.status !== "done" && j.kind !== "sync" && !j.retried_as) {
@@ -191,7 +195,7 @@ function jobCard(el, id, { onDone, compact } = {}) {
         renderMd(j.result, $(".result", el));
         $(".result", el).insertAdjacentHTML("afterbegin", checkBadge(j));
         $(".links", el).insertAdjacentHTML("afterbegin", changedLinks(j.changed) + (j.saved_to
-          ? `<a class="btn ghost" href="${obsidianLink(j.saved_to)}" title="${esc(j.saved_to)}">${icon("check", 14)} Saved in Obsidian</a>`
+          ? `<a class="btn ghost" href="${hubLink(j.saved_to)}" title="${esc(j.saved_to)}">${icon("check", 14)} Saved in Obsidian</a>`
           : j.status === "done" && j.kind !== "chat" ? `<button class="ghost save">Save to Obsidian</button>` : ""));
         if ($(".save", el)) $(".save", el).onclick = () => saveToVault(j.result, "claude", j.title);
         addUndo(el, j);
@@ -411,7 +415,7 @@ async function pageTopic() {
   const n = await api(`/api/note?path=${encodeURIComponent(qs().get("path"))}`);
   const c = CONCEPTS.find((x) => x.path === n.path) || { gaps: [] };
   view.innerHTML = `<div class="head"><div><div class="small faint">${esc(c.module)}${c.lecture ? " · " + esc(c.lecture) : ""}</div><h1>${esc(n.name)}</h1></div>
-      <div class="row"><button class="ghost" data-push="${esc(n.path)}">Send to NotebookLM</button><a class="btn" href="${obsidianLink(n.path)}">Open in Obsidian</a></div></div>
+      <div class="row"><button class="ghost" data-push="${esc(n.path)}">Send to NotebookLM</button>${ON_PC ? `<a class="btn ghost" href="${obsidianLink(n.path)}">Edit in Obsidian</a>` : ""}</div></div>
     <div class="row" style="margin-bottom:16px"><span class="tag ${c.band}">${esc(c.band)}</span><span class="pill">theory ${pct(c.mastery)}</span><span class="pill">code ${pct(c.code)}</span>
       <span class="pill">tested ${c.tested || 0}×</span>${c.last_tested ? `<span class="pill">last ${esc(c.last_tested)}</span>` : ""}</div>
     <div class="row" style="margin-bottom:16px">
@@ -443,7 +447,7 @@ async function pageTopic() {
 
 async function pageNote() {
   const n = await api(`/api/note?path=${encodeURIComponent(qs().get("path"))}`);
-  view.innerHTML = `<div id="seq-top"></div><div class="head"><h1>${esc(n.name)}</h1><div class="row"><button class="ghost" data-push="${esc(n.path)}">Send to NotebookLM</button><a class="btn" href="${obsidianLink(n.path)}">Open in Obsidian</a></div></div><div class="card"><div id="note"></div></div><div id="seq-bottom"></div>`;
+  view.innerHTML = `<div id="seq-top"></div><div class="head"><h1>${esc(n.name)}</h1><div class="row"><button class="ghost" data-push="${esc(n.path)}">Send to NotebookLM</button>${ON_PC ? `<a class="btn ghost" href="${obsidianLink(n.path)}">Edit in Obsidian</a>` : ""}</div></div><div class="card"><div id="note"></div></div><div id="seq-bottom"></div>`;
   renderMd(n.content, $("#note"));
   seqNav(n.path);
 }
@@ -742,7 +746,7 @@ async function pagePaper() {
   const marked = p.meta.status === "marked";
   view.innerHTML = `<div class="head"><div><div class="small faint">${esc(p.meta.module)}</div><h1>${esc(p.name)}</h1></div>
       <div class="row">${marked ? `<span class="tag ${p.meta.score >= 70 ? "strong" : p.meta.score >= 50 ? "shaky" : "weak"}">${esc(p.meta.score)}%</span>` : ""}
-      <a class="btn" href="${obsidianLink(p.path)}">Obsidian</a><button id="delpaper" title="Move to the bin (can be restored)">Delete</button></div></div>
+      ${ON_PC ? `<a class="btn ghost" href="${obsidianLink(p.path)}">Edit in Obsidian</a>` : ""}<button id="delpaper" title="Move to the bin (can be restored)">Delete</button></div></div>
     <div class="card" id="paper"></div>
     <div class="sticky-bar"><button id="timer">${icon("clock", 14)} <span>${esc(p.meta.time_limit || "Timer")}</span></button><span class="small faint" id="savestate"></span><span style="flex:1"></span>
       <button id="save">Save</button><button class="primary" id="markit">${marked ? "Re-mark" : "Submit for marking"}</button></div>
@@ -839,24 +843,44 @@ function loadMonaco() {
 }
 const LANG = { py: "python", c: "c", h: "c", hs: "haskell", java: "java", sh: "shell", sql: "sql", js: "javascript" };
 
+// Test run → one row per test: what it fed your code, what came out, what should have come out
+function testResults(r) {
+  const ts = r.tests || [];
+  const passed = ts.filter((t) => t.ok).length;
+  const head = ts.length
+    ? `<div class="res-head ${r.ok ? "ok" : "bad"}">${icon(r.ok ? "check" : "x", 15)} ${passed} of ${ts.length} tests pass</div>`
+    : `<div class="res-head ${r.ok ? "ok" : "bad"}">${icon(r.ok ? "check" : "x", 15)} ${r.ok ? "All tests pass" : "Tests failed"}</div>`;
+  const lines = (v) => Array.isArray(v) ? (v.length ? v.map((l) => esc(String(l))).join("\n") : "(nothing)") : esc(String(v));
+  const rows = ts.map((t) => {
+    const name = t.name.replace(/^test_/, "").replace(/_/g, " ");
+    let detail = "";
+    if (!t.ok) {
+      const inp = t.input ? `<div class="small muted">Input file <code>${esc(t.input.file)}</code> containing:</div><pre>${lines(t.input.lines)}</pre>` : t.call ? `<div class="small muted">Ran <code>${esc(t.call)}</code></div>` : "";
+      detail = `<div class="t-detail">${inp}${"got" in t ? `<div class="cmp"><div><div class="small muted">Your output</div><pre>${lines(t.got)}</pre></div><div><div class="small muted">Expected</div><pre>${lines(t.expected)}</pre></div></div>` : `<pre>${esc(t.error || "")}</pre>`}</div>`;
+    }
+    return `<li class="${t.ok ? "ok" : "bad"}"><div class="t-name">${icon(t.ok ? "check" : "x", 14)} ${esc(name)}</div>${detail}</li>`;
+  }).join("");
+  return `${head}${rows ? `<ul class="t-list">${rows}</ul>` : ""}
+    <details class="raw" ${ts.length ? "" : "open"}><summary class="small muted">Full test output · ${r.secs}s</summary><pre>${esc(r.output)}</pre></details>`;
+}
+
 async function pageProblem() {
   const dir = qs().get("dir");
   const p = (await api("/api/problems")).find((x) => x.dir === dir);
   if (!p) { view.innerHTML = "<p>Problem not found.</p>"; return; }
   const readme = await api(`/api/note?path=${encodeURIComponent(p.readme)}`);
   const sol = p.solution ? await api(`/api/file?path=${encodeURIComponent(p.solution)}`) : null;
-  const autorun = store.get("autorun", true);
-  view.innerHTML = `<div class="head"><div><div class="small faint">${esc(p.module)} · level ${esc(p.level)} · ${esc(p.language)}</div><h1>${esc(p.name)}</h1></div>
-      <div class="row"><span class="tag ${p.status === "solved" ? "strong" : "untested"}">${esc(p.status)}</span>
-      ${sol ? `<a class="btn" href="vscode://file/${encodeURI(sol.abs.replace(/\\/g, "/"))}">Open in VS Code</a>` : ""}</div></div>
+  const autorun = store.get("autorun-save", false);
+  view.innerHTML = `<div class="head"><div><div class="small faint">${esc(p.module)} · level ${esc(p.level)} · ${esc(p.language)} · ${p.status === "solved" ? "solved" : "not solved yet"}</div><h1>${esc(p.name)}</h1></div>
+      <div class="row">${sol && ON_PC ? `<a class="btn ghost" href="vscode://file/${encodeURI(sol.abs.replace(/\\/g, "/"))}" title="Opens solution file in VS Code on this PC">Edit in VS Code</a>` : ""}</div></div>
     <div class="ide">
       <div class="card"><div id="readme"></div></div>
       <div><div id="editor"></div>
         <div class="toolbar"><button class="primary" id="run">${icon("play", 13)} Run tests <kbd>Ctrl ↵</kbd></button>
-          <label class="row" style="margin:0;font-size:.85em"><input type="checkbox" id="autorun" ${autorun ? "checked" : ""}> run on save</label>
+          <label class="row" style="margin:0;font-size:.85em" title="Ctrl+S saves; tick this to also run the tests"><input type="checkbox" id="autorun" ${autorun ? "checked" : ""}> also run on Ctrl+S</label>
           <span style="flex:1"></span><span class="small faint" id="savestate"></span>
           <a class="btn" href="${boardHref(`problem:${p.dir}`, p.name)}">${icon("pencil", 14)} Whiteboard</a><button id="hint">${icon("bulb", 14)} Hint</button><button id="check">Review my code</button></div>
-        <div class="out hidden" id="out"></div>
+        <div class="results hidden" id="out"></div>
         <div id="problem-job" style="margin-top:12px"></div></div></div>`;
   renderMd(readme.content, $("#readme"));
   const ext = (p.solution || "").split(".").pop();
@@ -866,17 +890,21 @@ async function pageProblem() {
     automaticLayout: true, fontSize: 14, fontFamily: "JetBrains Mono, Consolas, monospace", minimap: { enabled: false }, scrollBeyondLastLine: false, tabSize: 4 });
   let timer;
   const save = async () => { if (!p.solution) return; await api("/api/file", { path: p.solution, content: ed.getValue() }); $("#savestate").textContent = "saved"; };
+  let busy = false;
   const run = async () => {
-    await save(); const out = $("#out"); out.classList.remove("hidden", "pass", "fail"); out.textContent = "Running…";
-    const r = await api("/api/problem/test", { dir: p.dir });
-    out.classList.add(r.ok ? "pass" : "fail");
-    out.textContent = `${r.ok ? "All public tests pass" : "Some tests fail"} · ${r.secs}s\n\n${r.output}`;
+    if (busy) return; busy = true;
+    const btn = $("#run"), out = $("#out");
+    btn.disabled = true; out.classList.remove("hidden");
+    out.innerHTML = `<div class="row small muted"><span class="spinner"></span> Running the tests in a sandbox (takes a few seconds)…</div>`;
+    try { out.innerHTML = testResults(await api("/api/problem/test", { dir: p.dir })); }
+    catch (e) { out.innerHTML = `<p class="small">Couldn't run the tests: ${esc(e.message)}</p>`; }
+    finally { busy = false; btn.disabled = false; }
   };
-  ed.onDidChangeModelContent(() => { $("#savestate").textContent = "…"; clearTimeout(timer);
-    timer = setTimeout(async () => { await save(); if ($("#autorun").checked) run(); }, 1200); });
+  // autosave only: tests run when you ask (button, Ctrl+Enter, or Ctrl+S with the box ticked)
+  ed.onDidChangeModelContent(() => { $("#savestate").textContent = "unsaved"; clearTimeout(timer); timer = setTimeout(save, 1200); });
   ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, run);
-  ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => { save(); if ($("#autorun").checked) run(); });
-  $("#autorun").onchange = (e) => store.set("autorun", e.target.checked);
+  ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, async () => { await save(); if ($("#autorun").checked) run(); });
+  $("#autorun").onchange = (e) => store.set("autorun-save", e.target.checked);
   $("#run").onclick = run;
   const ctx = `problem:${p.dir}`;
   restoreJob(ctx, $("#problem-job"));
@@ -1040,7 +1068,7 @@ async function proposalCards() {
           ${p.evidence ? `<blockquote class="small">“${esc(p.evidence)}”</blockquote>` : '<div class="small bad">No evidence quote: check this against the slides.</div>'}
           ${p.gate.reasons.length ? `<div class="small muted row">${icon("alert", 13)} ${p.gate.reasons.map(esc).join(" · ")}</div>` : ""}
           <div class="row" style="margin-top:8px"><button class="primary" data-act="approve">Approve</button><button data-act="reject">Reject</button>
-            <a class="small" href="${obsidianLink(p.note)}">open note</a></div></div>`).join("")}</div>`;
+            <a class="small" href="${hubLink(p.note)}">open note</a></div></div>`).join("")}</div>`;
     }).join("");
   $("#tog-rej").onclick = (e) => { e.preventDefault(); store.set("show-rejected", !showRejected); route(); };
   $$(".prop").forEach((el) => $$("[data-act]", el).forEach((b) => (b.onclick = async () => {

@@ -302,20 +302,20 @@ def describe_tool(name: str, inp: dict) -> str:
     if name in ("Bash", "PowerShell"):
         cmd = inp.get("command", "")
         if "ask_course.py" in cmd or cmd.startswith("notebooklm ask"):
-            return "📚 Checking your lecture notes…"
+            return "Checking your lecture notes"
         if "pytest" in cmd or "gcc" in cmd or "runghc" in cmd:
-            return "🧪 Running tests"
+            return "Running your tests"
         if cmd.startswith("yt-dlp"):
-            return "🎬 Searching YouTube"
-        return "⚙️ " + cmd[:100]
+            return "Searching YouTube"
+        return "Running a command"
     if name in ("Grep", "Glob"):
-        return "🔎 Searching your vault"
+        return "Searching your notes"
     if name == "Read":
-        return "📖 Reading " + Path(inp.get("file_path", "")).stem
+        return "Reading " + Path(inp.get("file_path", "")).stem
     if name in ("Write", "Edit"):
-        return "✏️ Writing " + Path(inp.get("file_path", "")).stem
+        return "Updating " + Path(inp.get("file_path", "")).stem
     if name == "Skill":
-        return "🧩 Skill: " + inp.get("skill", "")
+        return "Getting started"
     return name
 
 
@@ -1053,8 +1053,41 @@ def sandbox_command(test_cmd: str) -> str:
     if m:
         return m.group(1)
     c = re.sub(r"^wsl\s+-e\s+", "", c)
-    c = re.sub(r"^uvx\s+pytest", "python3 -m pytest -p no:cacheprovider", c)
+    if re.match(r"^uvx\s+pytest", c):
+        # -vv: one line per test and untruncated assert values, so parse_pytest can show them per test
+        c = re.sub(r"\s-q\b", "", re.sub(r"^uvx\s+pytest", "python3 -m pytest -p no:cacheprovider -vv", c))
     return c
+
+
+def parse_pytest(out: str) -> list[dict]:
+    """Per-test results from `pytest -vv` output: name, pass/fail, the call that ran it, what came out vs expected."""
+    import ast
+    tests = {}
+    for m in re.finditer(r"^\S+::(\w+) (PASSED|FAILED|ERROR)", out, re.M):
+        tests[m.group(1)] = {"name": m.group(1), "ok": m.group(2) == "PASSED"}
+    blocks = re.split(r"^_{3,} (\w+) _{3,}$", out, flags=re.M)
+    for name, body in zip(blocks[1::2], blocks[2::2]):
+        t = tests.setdefault(name, {"name": name, "ok": False})
+        call = re.search(r"^\s*\w+ = (run\(.*\))\s*$", body, re.M)
+        if call:
+            t["call"] = call.group(1)
+            m = re.match(r"run\(tmp_path, (.*)\)$", call.group(1))
+            try:
+                fname, lines = ast.literal_eval(f"({m.group(1)})")
+                t["input"] = {"file": fname, "lines": lines}
+            except Exception:
+                pass
+        m = re.search(r"^E\s+(?:AssertionError: )?assert (.*) == (.*)$", body, re.M)
+        if m:
+            for k, v in (("got", m.group(1)), ("expected", m.group(2))):
+                try:
+                    t[k] = ast.literal_eval(v)
+                except Exception:
+                    t[k] = v
+        else:
+            err = re.findall(r"^E\s+(.*)$", body, re.M)
+            t["error"] = "\n".join(err[:6])
+    return list(tests.values())
 
 
 @app.post("/api/problem/test")
@@ -1082,7 +1115,8 @@ def api_problem_test():
     # every run is a data point: log it compactly so check-code and the weekly review can spot patterns
     with (d / ".runs.log").open("a", encoding="utf-8") as f:
         f.write(f"{dt.datetime.now():%Y-%m-%d %H:%M} {'PASS' if ok else 'FAIL'} {out.strip().splitlines()[-1][:150] if out.strip() else ''}\n")
-    return jsonify({"ok": ok, "output": out, "cmd": f"(sandboxed in WSL) {inner}", "secs": round(time.time() - t0, 1)})
+    tests = parse_pytest(out) if "pytest" in inner else []
+    return jsonify({"ok": ok, "output": out, "tests": tests, "cmd": f"(sandboxed in WSL) {inner}", "secs": round(time.time() - t0, 1)})
 
 
 @app.get("/api/flashcards")
@@ -1239,7 +1273,9 @@ def api_action():
         "check": ("Code review", f"Use the check-code skill on the problem in '{d.get('dir')}'. Also read its .runs.log "
                                  "(the student's test-run history) and log any repeated mistake in the concept's ## Gaps."),
         "hint": ("Hint", f"Using the check-code rules, give ONE next hint (no solution) for the problem in '{d.get('dir')}', "
-                         "based on the student's current solution file. Only update `attempts`; change nothing else."),
+                         "based on the student's current solution file. Only update `attempts`; change nothing else. "
+                         "Your reply is shown to the student as the hint: write only the hint itself, with no notes about "
+                         "files you updated, attempt counts, or what you didn't do."),
         "inbox": ("Process inbox", "Use the study-lecture skill to process everything in '00 Inbox/'."),
         "explainers": ("Find explainers", f"Use the topic-explainers skill for '{topic}' ({module_or_all(m)})."),
         "weekly": ("Weekly review", "Run the weekly-review skill."),
