@@ -253,6 +253,84 @@ JOBS_FILE = STATE / "jobs.json"
 JOB_LOGS = STATE / "jobs"
 JOB_LOGS.mkdir(exist_ok=True)
 LOCK = threading.Lock()
+
+# ---------------------------------------------------------------- Claude plan usage
+# Every `claude -p` run streams rate_limit_event lines with the Pro plan's 5-hour and weekly utilisation (0–1).
+# Readings are kept in .hub/usage.jsonl so the hub can show them and estimate when the limit will be hit.
+USAGE_LOG = STATE / "usage.jsonl"
+WINDOWS = ("five_hour", "seven_day")
+
+
+def note_usage(job: dict | None, info: dict, t: float | None = None):
+    w = info.get("unifiedWindows") or {}
+    row = {"t": round(t or time.time()), "status": info.get("status", "")}
+    for k in WINDOWS:
+        if isinstance(w.get(k), dict) and w[k].get("utilization") is not None:
+            row[k] = {"u": w[k]["utilization"], "reset": w[k].get("resetsAt")}
+    if not any(k in row for k in WINDOWS):
+        return
+    if job is not None:
+        job.setdefault("usage_start", row.get("five_hour", {}).get("u"))
+        job["usage_end"] = row.get("five_hour", {}).get("u")
+    with LOCK, USAGE_LOG.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(row) + "\n")
+
+
+def usage_rows() -> list[dict]:
+    if not USAGE_LOG.exists():
+        return []
+    rows = []
+    for line in USAGE_LOG.read_text(encoding="utf-8").splitlines()[-3000:]:
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            pass
+    return rows
+
+
+def usage_summary() -> dict:
+    rows = usage_rows()
+    if not rows:
+        return {"known": False}
+    now, last = time.time(), rows[-1]
+    out = {"known": True, "at": last["t"], "status": last.get("status", "")}
+    for k in WINDOWS:
+        cur = last.get(k)
+        if not cur:
+            continue
+        reset = cur.get("reset") or 0
+        u = cur["u"] if reset > now else 0.0           # the window has reset since the last reading
+        w = {"used": u, "reset": reset if reset > now else None}
+        # pace: readings from this same window (same reset time), first vs last
+        same = [r[k] for r in rows if r.get(k) and r[k].get("reset") == reset]
+        span = last["t"] - next(r["t"] for r in rows if r.get(k) and r[k].get("reset") == reset)
+        if reset > now and len(same) > 1 and span > 600 and same[-1]["u"] > same[0]["u"]:
+            rate = (same[-1]["u"] - same[0]["u"]) / span       # fraction per second, while studying
+            eta = last["t"] + (1 - u) / rate
+            w["full_at"] = round(eta) if eta < reset else None
+            w["pace_known"] = True
+        out[k] = w
+    # what each kind of job typically costs, as % of the 5-hour window
+    per = {}
+    for j in JOBS.values():
+        a, b = j.get("usage_start"), j.get("usage_end")
+        if a is not None and b is not None and b >= a:
+            per.setdefault(j.get("kind", "?"), []).append(b - a)
+    out["per_kind"] = {k: round(100 * sum(v) / len(v), 1) for k, v in per.items() if v}
+    return out
+
+
+def seed_usage_from_logs():
+    """First run: fill usage.jsonl from the newest job logs, so the meter has a reading straight away."""
+    if USAGE_LOG.exists():
+        return
+    for f in sorted(JOB_LOGS.glob("*.jsonl"), key=lambda p: p.stat().st_mtime)[-10:]:
+        for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+            if '"rate_limit_event"' in line:
+                try:
+                    note_usage(None, json.loads(line).get("rate_limit_info") or {}, f.stat().st_mtime)
+                except json.JSONDecodeError:
+                    pass
 SYSTEM_PROMPTS = {"tutor": TUTOR_PROMPT}
 
 # Tutor modes: how to teach this message. All of them keep the tutor workflow (memory first, facts via ask_course.py).
@@ -348,6 +426,8 @@ def handle_event(job: dict, ev: dict):
             job["stream"] = ""          # new assistant turn: show only the latest text live
     elif t == "system" and ev.get("session_id"):
         job["session_id"] = ev["session_id"]
+    elif t == "rate_limit_event":
+        note_usage(job, ev.get("rate_limit_info") or {})
     elif t == "assistant":
         for part in ev.get("message", {}).get("content", []):
             if part.get("type") == "tool_use":
@@ -700,6 +780,27 @@ def recent_lectures() -> set[str]:
             if this_week or (rel_date and 0 <= (dt.date.today() - dt.date.fromisoformat(rel_date)).days <= 14):
                 out.add(l["name"])
     return out
+
+
+@app.get("/api/usage")
+def api_usage():
+    return jsonify(usage_summary())
+
+
+@app.post("/api/usage/refresh")
+def api_usage_refresh():
+    """Fresh reading: a one-word Haiku request (a tiny fraction of the limit), since readings otherwise only
+    arrive with hub jobs and chats with Claude Code elsewhere use the same allowance."""
+    try:
+        r = subprocess.run([CLAUDE, "-p", "Reply with the single word OK.", "--model", "haiku", "--output-format",
+                            "stream-json", "--verbose", "--tools", "", "--strict-mcp-config"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=90, cwd=STATE)
+        for line in r.stdout.splitlines():
+            if '"rate_limit_event"' in line:
+                note_usage(None, json.loads(line).get("rate_limit_info") or {})
+    except (subprocess.TimeoutExpired, OSError, json.JSONDecodeError):
+        pass
+    return jsonify(usage_summary())
 
 
 @app.get("/api/plan")
@@ -1509,5 +1610,6 @@ if __name__ == "__main__":
         TOKEN = tok_file.read_text().strip()
         host = "0.0.0.0"
         print(f"On your phone (same Wi-Fi): http://{lan_ip()}:{args.port}/?token={TOKEN}", flush=True)
+    seed_usage_from_logs()
     from waitress import serve
     serve(app, host=host, port=args.port, threads=8)

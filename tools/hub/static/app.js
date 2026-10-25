@@ -183,7 +183,7 @@ function jobCard(el, id, { onDone, compact } = {}) {
         if (!compact && j.stream && j.stream !== shownStream) { shownStream = j.stream; renderMd(j.stream, $(".live", el)); }
         return setTimeout(tick, 900);
       }
-      running.delete(id); updateBadge();
+      running.delete(id); updateBadge(); loadUsage();
       if (j.status === "done") $(".steps", el).remove();  // the step trail is only progress; once done, show just the answer
       $(".spinner", el).outerHTML = j.status === "done" ? `<span class="ok">${icon("check")}</span>` : `<span class="bad">${icon("alert")}</span>`;
       $(".live", el).innerHTML = "";
@@ -1133,7 +1133,65 @@ async function pageActivity() {
 }
 
 // ---------------------------------------------------------------- router
-const routes = { board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
+// ---------------------------------------------------------------- Claude usage (Pro plan limits, read from each job's rate_limit_event)
+const KIND_NAMES = { chat: "Tutor message", hint: "Hint", check: "Review my code", mark: "Mark a paper", problem: "New coding problem", teach: "Teach me",
+  paper_quick: "Quick paper", paper_targeted: "Targeted paper", paper_topic: "Topic paper", paper_full: "Full paper", weekly: "Weekly review",
+  explainers: "Find explainers", inbox: "Process inbox", sync: "Notes for new slides" };
+const usageLevel = (u) => (u >= 0.95 ? "weak" : u >= 0.8 ? "shaky" : "ok");
+function whenText(ts) {
+  const d = new Date(ts * 1000), now = new Date();
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === now.toDateString() ? time : `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
+}
+function inText(ts) {
+  const m = Math.max(0, Math.round((ts * 1000 - Date.now()) / 60000));
+  return m < 60 ? `${m} min` : m < 48 * 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${Math.round(m / 1440)} days`;
+}
+const agoText = (ts) => { const m = Math.round((Date.now() / 1000 - ts) / 60); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
+async function loadUsage() {
+  let u; try { u = await api("/api/usage"); } catch { return; }
+  const el = $("#usage-mini");
+  if (!u.known) { el.innerHTML = `${icon("chart", 17)}Claude usage`; return u; }
+  const bar = (k, label) => { const w = u[k]; if (!w) return "";
+    return `<span class="um-row"><span>${label}</span><span class="um-bar"><span class="${usageLevel(w.used)}" style="width:${Math.round(w.used * 100)}%"></span></span><b>${Math.round(w.used * 100)}%</b></span>`; };
+  const worst = Math.max(u.five_hour?.used ?? 0, u.seven_day?.used ?? 0);
+  el.className = `usage-mini ${usageLevel(worst)}`;
+  el.innerHTML = `<span class="um-title">Claude limit</span>${bar("five_hour", "5 h")}${bar("seven_day", "Week")}<span class="um-pill">${Math.round(worst * 100)}%</span>`;
+  return u;
+}
+async function pageUsage() {
+  view.innerHTML = `<div class="head"><h1>Claude usage</h1><div class="row"><span class="small faint" id="u-at"></span><button id="u-refresh">${icon("refresh", 14)} Refresh</button></div></div>
+    <p class="small muted" style="margin-top:-12px">Your Claude Pro plan has a limit per 5-hour window and a weekly limit. The hub and Claude Code on this PC use the same allowance.</p>
+    <div id="u-body"></div>`;
+  const show = (u) => {
+    if (!u || !u.known) { $("#u-body").innerHTML = `<div class="card empty">No reading yet. Press Refresh.</div>`; return; }
+    $("#u-at").textContent = `updated ${agoText(u.at)}`;
+    const win = (k, title) => {
+      const w = u[k]; if (!w) return "";
+      const pctUsed = Math.round(w.used * 100);
+      const pace = !w.reset ? "It has reset since the last reading, so you have the full allowance."
+        : w.full_at ? `At your pace this session you'd reach the limit around <b>${whenText(w.full_at)}</b> (in ${inText(w.full_at)}).`
+        : w.used >= 1 ? "Limit reached." : w.pace_known ? "At your current pace you won't reach it before it resets." : "";
+      return `<div class="card"><div class="u-top"><h2>${title}</h2><span class="u-pct ${usageLevel(w.used)}">${pctUsed}% used</span></div>
+        <div class="u-bar"><span class="${usageLevel(w.used)}" style="width:${pctUsed}%"></span></div>
+        <p class="small">${w.reset ? `Resets <b>${whenText(w.reset)}</b> (in ${inText(w.reset)}).` : ""} ${pace}</p></div>`;
+    };
+    const kinds = Object.entries(u.per_kind || {}).sort((a, b) => b[1] - a[1]);
+    $("#u-body").innerHTML = `<div class="grid">${win("five_hour", "5-hour window")}${win("seven_day", "This week")}</div>
+      <div class="card"><h2>What things use</h2>${kinds.length ? `<p class="small muted" style="margin-top:0">Average share of the 5-hour limit per action, measured on your own jobs.</p>
+        <ul class="list">${kinds.map(([k, v]) => `<li><span>${esc(KIND_NAMES[k] || k)}</span><span class="small">${v < 1 ? "under 1" : v}%</span></li>`).join("")}</ul>`
+        : '<p class="small muted" style="margin:0">This fills in as you use the hub: each action records how much of the limit it used.</p>'}
+        <p class="small faint" style="margin-bottom:0">Flashcards, running tests, reading notes and slides don't use Claude at all.</p></div>`;
+  };
+  show(await loadUsage());
+  $("#u-refresh").onclick = async (e) => {
+    const b = e.target.closest("button"); b.disabled = true; b.innerHTML = `<span class="spinner"></span> Checking…`;
+    try { show(await api("/api/usage/refresh", {})); loadUsage(); } finally { b.disabled = false; b.innerHTML = `${icon("refresh", 14)} Refresh`; }
+  };
+}
+loadUsage(); setInterval(loadUsage, 60000);
+
+const routes = { usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
   code: pageCode, problem: pageProblem, tutor: pageTutor, cards: pageCards, activity: pageActivity };
 const tabOf = { topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
 async function route() {

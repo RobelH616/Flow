@@ -323,3 +323,28 @@ a.ts { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric
 .bar-fill { height: 100%; background: var(--accent); border-radius: 0 4px 4px 0; }
 .bar-val { white-space: nowrap; font-variant-numeric: tabular-nums; }
 @media (max-width: 600px) { .bar-row { grid-template-columns: 1fr auto; } .bar-track { grid-column: 1 / -1; grid-row: 2; } }
+
+/* ---------------------------------------------------------------- Claude usage */
+/* after the brand in the HTML (so it sits first in the phone top bar); moved to the bottom of the sidebar on desktop */
+.usage-mini { order: 5; display: grid; gap: 5px; padding: var(--s2); border-radius: var(--r-sm); color: var(--muted); font-size: .8em; }
+.usage-mini:hover { background: var(--hover); text-decoration: none; }
+.um-title { font-weight: 500; color: var(--ink-2); }
+.um-row { display: grid; grid-template-columns: 34px 1fr 32px; gap: 6px; align-items: center; }
+.um-row b { font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; }
+.um-bar, .u-bar { height: 4px; border-radius: 99px; background: var(--line); overflow: hidden; display: block; }
+.um-bar span, .u-bar span { display: block; height: 100%; border-radius: inherit; background: var(--ink-2); }
+.um-bar .shaky, .u-bar .shaky { background: var(--shaky); } .um-bar .weak, .u-bar .weak { background: var(--weak); }
+.um-pill { display: none; }
+.u-bar { height: 8px; margin: var(--s3) 0; }
+.u-top { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s3); }
+.u-top h2 { margin: 0; }
+.u-pct { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); }
+#u-body > .grid { margin-bottom: var(--s4); }
+.u-pct.shaky { color: var(--shaky); } .u-pct.weak { color: var(--weak); }
+@media (max-width: 900px) {
+  .usage-mini { order: 0; display: flex; padding: 7px 9px; flex: none; font-size: .85em; }
+  .um-title, .um-row { display: none; }
+  .um-pill { display: inline; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .um-pill::before { content: "Claude "; font-weight: 500; }
+  .usage-mini.shaky .um-pill { color: var(--shaky); } .usage-mini.weak .um-pill { color: var(--weak); }
+}
