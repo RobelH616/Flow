@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -200,5 +200,6 @@ if __name__ == "__main__":
     jobs = todo(a.module, a.lecture)
     print(f"{sum(len(v) for v in jobs.values())} notes in {len(jobs)} batches", flush=True)
     with ThreadPoolExecutor(a.jobs) as ex:
-        for msg in ex.map(lambda kv: run(kv[0][0], kv[0][1], kv[1]), jobs.items()):
-            print(msg, flush=True)
+        futures = [ex.submit(run, m, lec, notes) for (m, lec, _), notes in jobs.items()]
+        for i, f in enumerate(as_completed(futures), 1):   # report each batch as it finishes, not in queue order
+            print(f"[{i}/{len(futures)}] {f.result()}", flush=True)
