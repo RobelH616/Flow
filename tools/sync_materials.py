@@ -351,7 +351,9 @@ def retry_failed_uploads():
         if nlm_add(a["module"], str(f)):
             a["notebooklm"] = True
         else:
-            state["notes"].append("NotebookLM refused uploads (sign-in expired or rate-limited): run 'notebooklm login' if this persists.")
+            # NotebookLM is optional (audio overviews only), so this goes in the sync log, not on the Today page
+            say("  NotebookLM refused the upload (signed out or rate-limited); run 'notebooklm login' only if you want audio overviews.")
+            break
             return
     with LOG_MD.open("a", encoding="utf-8") as fh:
         fh.write(f"| {dt.datetime.now():%Y-%m-%d %H:%M} | (retry) | {len(failed)} earlier uploads re-sent to NotebookLM | ✅ | |\n")
