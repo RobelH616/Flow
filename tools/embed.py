@@ -11,6 +11,11 @@ merges the result with keyword ranking; if this script can't run, keyword search
 
     uv run tools/embed.py build                       # embed new/changed pages (first run: a few minutes)
     uv run tools/embed.py query "<question>" --module "<Module>" -k 30     # JSON: [[path, page, score], ...]
+    uv run tools/embed.py search "<question>" --module "<Module>" -k 8 < keyword_hits.json   # fused + reranked
+
+`search` is what course_index.py uses: keyword hits (stdin, best first) and meaning-based hits are fused by
+reciprocal rank, then a cross-encoder (Xenova/ms-marco-MiniLM-L-6-v2, Apache-2.0) reads the question against each
+of the top candidates and puts them in final order. That last step is what fixes pages that merely share words.
 """
 from __future__ import annotations
 
@@ -65,25 +70,57 @@ def build():
         print(f"  {min(i + 256, len(todo))}/{len(todo)} pages", flush=True)
 
 
-def query(q: str, module: str, k: int):
-    c = connect()
+RERANKER = "Xenova/ms-marco-MiniLM-L-6-v2"
+RERANK_POOL = 24
+
+
+def semantic(c, q: str, module: str, k: int) -> list[tuple[str, int, float]]:
     rows = c.execute("SELECT path, page, vec FROM vectors" + (" WHERE module=?" if module else ""),
                      (module,) if module else ()).fetchall()
     if not rows:
-        print("[]")
-        return
-    # bge models expect this prefix on queries (not on passages)
+        return []
+    # bge models expect a prefix on queries (not on passages): query_embed adds it
     qv = np.asarray(next(iter(model().query_embed([q]))), dtype=np.float32)
     mat = np.frombuffer(b"".join(r[2] for r in rows), dtype=np.float32).reshape(len(rows), -1)
     scores = mat @ qv / (np.linalg.norm(mat, axis=1) * np.linalg.norm(qv) + 1e-9)
-    top = np.argsort(-scores)[:k]
-    print(json.dumps([[rows[i][0], rows[i][1], round(float(scores[i]), 4)] for i in top]))
+    return [(rows[i][0], int(rows[i][1]), float(scores[i])) for i in np.argsort(-scores)[:k]]
+
+
+def search(q: str, module: str, k: int, keyword: list[list]):
+    c = connect()
+    fused: dict[tuple[str, int], float] = {}
+    for ranked in ([(p, int(n)) for p, n, *_ in keyword], [(p, n) for p, n, _ in semantic(c, q, module, RERANK_POOL * 2)]):
+        for rank, key in enumerate(ranked):
+            fused[key] = fused.get(key, 0) + 1 / (60 + rank)
+    pool = [key for key, _ in sorted(fused.items(), key=lambda kv: -kv[1])[:RERANK_POOL]]
+    texts = {(p, int(n)): t for p, n, t in c.execute(
+        "SELECT path, page, text FROM pages WHERE " + " OR ".join(["(path=? AND page=?)"] * len(pool)),
+        [x for key in pool for x in key])} if pool else {}
+    pool = [key for key in pool if texts.get(key)]
+    if not pool:
+        print("[]")
+        return
+    from fastembed.rerank.cross_encoder import TextCrossEncoder
+    ce = TextCrossEncoder(RERANKER, cache_dir=str(CACHE))
+    scores = list(ce.rerank(q, [texts[key][:MAX_CHARS] for key in pool]))
+    order = sorted(range(len(pool)), key=lambda i: -scores[i])[:k * 3]
+    print(json.dumps([[pool[i][0], pool[i][1], round(float(scores[i]), 3)] for i in order]))
+
+
+def query(q: str, module: str, k: int):
+    print(json.dumps([[p, n, round(sc, 4)] for p, n, sc in semantic(connect(), q, module, k)]))
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("build")
-    p = sub.add_parser("query"); p.add_argument("q"); p.add_argument("--module", default=""); p.add_argument("-k", type=int, default=30)
+    for name in ("query", "search"):
+        p = sub.add_parser(name); p.add_argument("q"); p.add_argument("--module", default=""); p.add_argument("-k", type=int, default=30)
     a = ap.parse_args()
-    build() if a.cmd == "build" else query(a.q, a.module, a.k)
+    if a.cmd == "build":
+        build()
+    elif a.cmd == "search":
+        search(a.q, a.module, a.k, json.loads(sys.stdin.read() or "[]"))
+    else:
+        query(a.q, a.module, a.k)

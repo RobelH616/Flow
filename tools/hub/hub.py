@@ -38,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import proposals  # noqa: E402  (AI-proposed cards waiting for approval)
 import mistakes as mistake_log  # noqa: E402  (structured mistake records + retests)
 import results  # noqa: E402  (per-question results for analytics)
+import learner_profile  # noqa: E402  (where the student stands, sent to the tutor with each message)
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -74,6 +75,8 @@ Workflow for every message, keeping it fast:
    Run it EVERY time, even if the vault already has an answer: it reads the matching pages of the lecturers' files, checks every quote word-for-word, cross-references the stored answer and saves the verified one to Saved/Lecture checks/. Use the lecture's notation exactly and cite the file and page it quotes (e.g. lec-03-2_n.pdf p.21). Ignore any source it marks "quote NOT found". To browse the material yourself, `python tools/course_index.py "<terms>" --module "<Module>"` prints the best-matching pages. If its output starts with UNVERIFIED, start your reply with "⚠️ Not yet verified against your lecture notes". Then use the cached/extract material it points to and say the question has been queued for checking. Never present an unverified answer as the course's answer.
 3. TEACH: answer concisely and pitch it at their mastery. When explaining, finish by asking them to explain it back or by giving one quick check question. When quizzing, ask ONE question at a time.
 4. RECORD: when they answer a check/quiz question, update that concept's mastery per the Mastery rules. When they get something wrong or reveal a misconception, record it with `python tools/mistakes.py add ...` (see `--help`; it writes the dated `## Gaps` line and flags repeats). When a retest message gives a mistake id, record the outcome with `python tools/mistakes.py result <id> correct|wrong`. Do not create other files: the hub saves the chat transcript itself.
+5. EXAMINER STANDARD: the student is aiming for full marks, so mark every answer as a strict examiner would. First list the mark points a full-marks answer needs, taken from the lecture material. Tick the ones they hit and name exactly what is missing or imprecise: terminology, notation, a step of working, a justification, an edge case, units. Give the mark (no rounding up: credit only what is written). Then show a model full-marks answer, and set the next question at the weakest point. Never call an answer "correct" when it would lose marks in the exam.
+6. TEACH TO THE PROFILE: each message starts with a "(Student profile ...)" block of their weak topics, open mistakes, error patterns, over-confidence and deadlines. Use it: pitch to their level, link new ideas to the mistakes they've made, retest open mistakes when the topic comes up (then record the result), and when they've been confidently wrong, make them justify each step.
 Keep replies short and skimmable (markdown, LaTeX in $...$)."""
 
 app = Flask(__name__, static_folder=None)
@@ -904,6 +907,80 @@ def api_paper_answers():
     return jsonify({"ok": True})
 
 
+# ---------------------------------------------------------------- paper bin
+# A deleted paper (with its marked feedback, attached working and attempt timings) moves to Papers/.bin/<id>/,
+# with a manifest of where each file came from, so it can be put back. Nothing is removed until "Delete forever".
+BIN = VAULT / "Papers" / ".bin"
+
+
+def paper_files(p: Path) -> list[Path]:
+    marked = p.with_name(p.stem + " - Marked.md")
+    out = [p] + ([marked] if marked.exists() else [])
+    for f in list(out):
+        for img in re.findall(r"!\[\[([^\]]+\.png)\]\]", f.read_text(encoding="utf-8", errors="replace")):
+            w = p.parent / "working" / img
+            if w.exists() and w not in out:
+                out.append(w)
+    side = p.parent / ".attempts" / (p.stem + ".json")
+    return out + ([side] if side.exists() else [])
+
+
+@app.post("/api/paper/delete")
+def api_paper_delete():
+    p = safe_path(request.get_json()["path"])
+    if not p.exists() or p.parent.parent != VAULT / "Papers" or p.stem.endswith(" - Marked"):
+        abort(400, "not a paper")
+    bid = f"{dt.datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:4]}"
+    dest = BIN / bid
+    dest.mkdir(parents=True)
+    moved = []
+    for i, f in enumerate(paper_files(p)):
+        target = dest / f"{i:02d}-{f.name}"
+        moved.append({"from": rel(f), "to": target.name})
+        shutil.move(str(f), target)
+    (dest / "manifest.json").write_text(json.dumps({"name": p.stem, "module": p.parent.name, "deleted": time.time(),
+                                                    "files": moved}, indent=1), encoding="utf-8")
+    return jsonify({"ok": True, "id": bid})
+
+
+@app.get("/api/bin")
+def api_bin():
+    out = []
+    for m in sorted(BIN.glob("*/manifest.json"), reverse=True):
+        d = json.loads(m.read_text(encoding="utf-8"))
+        out.append({"id": m.parent.name, "name": d["name"], "module": d["module"], "deleted": d["deleted"],
+                    "files": len(d["files"])})
+    return jsonify(out)
+
+
+def bin_entry(bid: str) -> Path:
+    d = (BIN / bid).resolve()
+    if d.parent != BIN.resolve() or not (d / "manifest.json").exists():
+        abort(404)
+    return d
+
+
+@app.post("/api/bin/restore")
+def api_bin_restore():
+    d = bin_entry(request.get_json()["id"])
+    man = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+    clash = [f["from"] for f in man["files"] if (VAULT / f["from"]).exists()]
+    if clash:
+        abort(409, f"A file with the same name exists again: {clash[0]}")
+    for f in man["files"]:
+        target = VAULT / f["from"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(d / f["to"]), target)
+    shutil.rmtree(d)
+    return jsonify({"ok": True, "path": man["files"][0]["from"]})
+
+
+@app.post("/api/bin/purge")
+def api_bin_purge():
+    shutil.rmtree(bin_entry(request.get_json()["id"]))
+    return jsonify({"ok": True})
+
+
 @app.get("/api/anki")
 def api_anki():
     """Every flashcard as an Anki package, for reviewing on the phone away from the hub."""
@@ -1179,7 +1256,14 @@ def api_chat():
     msg = d["message"].strip()
     focus = d.get("module")
     mode = TUTOR_MODES.get(d.get("mode") or "auto", "")
-    prompt = (f"({mode})\n" if mode else "") + (f"(Module in focus: {focus}.) " if focus else "") + msg
+    soon = [f"{d['module']}: {d['name']} in {d['days']} days" for d in upcoming_deadlines(modules())
+            if not focus or d["module"] == focus]
+    try:
+        who = learner_profile.profile(VAULT, focus or "", soon)
+    except Exception:
+        who = ""
+    prompt = (f"(Student profile{' for ' + focus if focus else ''}:\n{who})\n" if who else "") \
+        + (f"({mode})\n" if mode else "") + (f"(Module in focus: {focus}.) " if focus else "") + msg
     jid = start_job(msg[:60], prompt, kind="chat", context=f"chat:{chat_id}", resume=resume,
                     system="tutor", chat_id=chat_id, on_done="append_chat_transcript",
                     extra={"user_message": msg})

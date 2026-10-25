@@ -123,13 +123,14 @@ def terms(q: str) -> list[str]:
     return list(dict.fromkeys(w for w in words if w not in STOP and (len(w) > 1 or w.isdigit())))
 
 
-def semantic(module: str, q: str, k: int = 30) -> list[tuple[str, int]]:
-    """Pages ranked by meaning (tools/embed.py, a local embedding model). Empty if it can't run."""
-    import json
+def reranked(module: str, q: str, keyword: list, k: int) -> list[tuple[str, int]]:
+    """Keyword hits fused with meaning-based hits, then put in final order by a cross-encoder that reads the
+    question against each candidate page (tools/embed.py search). Empty if it can't run."""
     import subprocess
     try:
-        r = subprocess.run(["uv", "run", "-q", str(VAULT / "tools" / "embed.py"), "query", q, "--module", module, "-k", str(k)],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90, cwd=VAULT)
+        r = subprocess.run(["uv", "run", "-q", str(VAULT / "tools" / "embed.py"), "search", q, "--module", module, "-k", str(k)],
+                           input=json.dumps([[p, int(n)] for p, n, *_ in keyword]), capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=120, cwd=VAULT)
         return [(p, int(n)) for p, n, _ in json.loads(r.stdout.strip().splitlines()[-1])]
     except Exception:
         return []
@@ -137,7 +138,8 @@ def semantic(module: str, q: str, k: int = 30) -> list[tuple[str, int]]:
 
 def search(module: str, q: str, k: int = 8, hybrid: bool = True) -> list[dict]:
     """Best-matching pages for a question: keyword ranking (BM25, any-term match so long questions still find
-    pages) fused with meaning-based ranking, so a question worded differently from the slides still finds them."""
+    pages), fused with meaning-based ranking and reranked, so a question worded differently from the slides still
+    finds them and pages that only share words drop down. Falls back to keyword order alone."""
     c = connect()
     ts = terms(q)
     if not ts:
@@ -146,24 +148,14 @@ def search(module: str, q: str, k: int = 8, hybrid: bool = True) -> list[dict]:
     sql = ("SELECT path, page, text, bm25(pages) AS score FROM pages WHERE pages MATCH ? "
            + ("AND module=? " if module else "") + "ORDER BY score LIMIT ?")
     rows = c.execute(sql, (match, module, k * 4) if module else (match, k * 4)).fetchall()
-    sem = semantic(module, q, k * 4) if hybrid else []
-    if sem:
-        # reciprocal rank fusion: a page high in either list ranks high; the score stays "lower is better" like BM25
-        fused: dict[tuple[str, int], float] = {}
-        for rank, (path, page, *_rest) in enumerate(rows):
-            fused[(path, int(page))] = fused.get((path, int(page)), 0) + 1 / (60 + rank)
-        for rank, key in enumerate(sem):
-            fused[key] = fused.get(key, 0) + 1 / (60 + rank)
+    order = reranked(module, q, rows, k) if hybrid else []
+    if order:
         text_of = {(p, int(n)): t for p, n, t, _ in rows}
-        rows = []
-        for (path, page), f in sorted(fused.items(), key=lambda kv: -kv[1])[:k * 4]:
-            text = text_of.get((path, page)) or page_text(path, page)
-            if text:
-                rows.append((path, page, text, -f * 1000))
+        rows = [(p, n, text_of.get((p, n)) or page_text(p, n), -rank) for rank, (p, n) in enumerate(order)]
     out, per_file = [], {}
     for path, page, text, score in rows:
         # cap pages per file so one long PDF doesn't crowd out the rest of the course
-        if per_file.get(path, 0) >= 3:
+        if not text or per_file.get(path, 0) >= 3:
             continue
         per_file[path] = per_file.get(path, 0) + 1
         out.append({"path": path, "file": Path(path).name, "page": page, "text": text, "score": score})

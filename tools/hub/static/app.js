@@ -704,12 +704,16 @@ async function pageProgress() {
 
 // ---------------------------------------------------------------- Papers
 async function pagePapers() {
-  const ps = await api("/api/papers");
+  const [ps, bin] = await Promise.all([api("/api/papers"), api("/api/bin")]);
   view.innerHTML = `<div class="head"><h1>Papers</h1></div><div class="cols">
-    <div class="card"><ul class="list">${ps.map((p) => `
+    <div class="stack"><div class="card"><ul class="list">${ps.map((p) => `
       <li><div><a href="#/paper?path=${encodeURIComponent(p.path)}">${esc(p.name)}</a><div class="small faint">${esc(p.module)} · ${esc(p.type)} · ${esc(p.marks ?? "?")} marks · ${esc(p.time ?? "?")}</div></div>
       <div class="row">${p.status === "marked" ? `<span class="tag ${p.score >= 70 ? "strong" : p.score >= 50 ? "shaky" : "weak"}">${esc(p.score)}%</span>` : `<span class="pill">${esc(p.status || "to do")}</span>`}
-      ${p.marked ? `<a class="small" href="#/note?path=${encodeURIComponent(p.marked)}">feedback</a>` : ""}</div></li>`).join("") || '<li class="empty">No papers yet.</li>'}</ul></div>
+      ${p.marked ? `<a class="small" href="#/note?path=${encodeURIComponent(p.marked)}">feedback</a>` : ""}
+      <button class="small" data-del="${esc(p.path)}" title="Move to the bin (can be restored)">Delete</button></div></li>`).join("") || '<li class="empty">No papers yet.</li>'}</ul></div>
+    ${bin.length ? `<div class="card"><h2>Bin</h2><p class="small faint">Deleted papers, with their feedback and working. Restore puts them back exactly where they were.</p>
+      <ul class="list">${bin.map((b) => `<li><div>${esc(b.name)}<div class="small faint">${esc(b.module)} · deleted ${esc(new Date(b.deleted * 1000).toLocaleString())}</div></div>
+        <div class="row"><button class="small" data-restore="${esc(b.id)}">Restore</button><button class="small" data-purge="${esc(b.id)}">Delete forever</button></div></li>`).join("")}</ul></div>` : ""}</div>
     <div class="stack"><div class="card"><h2>New paper</h2>
       <label>Module</label><select id="p-mod" style="width:100%">${moduleOptions("", true)}</select>
       <label>Type</label><select id="p-type" style="width:100%"><option value="paper_targeted">Targeted: weak and overdue topics</option><option value="paper_full">Full coverage: mock exam</option><option value="paper_topic">One topic</option><option value="paper_quick">Quick quiz (15 min)</option></select>
@@ -719,6 +723,14 @@ async function pagePapers() {
       <button class="primary" id="p-go" style="margin-top:14px;width:100%;justify-content:center">Generate paper</button></div>
       <div id="papers-job"></div></div></div>`;
   linkTopicList($("#p-mod"), $("#p-topic"), $("#concept-names"));
+  $$("[data-del]").forEach((b) => (b.onclick = async () => { await api("/api/paper/delete", { path: b.dataset.del }); toast("Moved to the bin: restore it from there"); route(); }));
+  $$("[data-restore]").forEach((b) => (b.onclick = async () => {
+    try { await api("/api/bin/restore", { id: b.dataset.restore }); toast("Paper restored"); route(); }
+    catch { toast("Couldn't restore: a paper with the same name exists again. Rename or delete that one first.", 5000); } }));
+  $$("[data-purge]").forEach((b) => (b.onclick = async () => {
+    // two clicks instead of a confirm() dialog: the first arms the button
+    if (b.dataset.armed) { await api("/api/bin/purge", { id: b.dataset.purge }); toast("Deleted permanently"); route(); }
+    else { b.dataset.armed = 1; b.textContent = "Click again to delete forever"; } }));
   restoreJob("papers", $("#papers-job"));
   const refreshList = () => setTimeout(() => { if (location.hash.startsWith("#/papers")) route(); }, 600);
   $("#p-go").onclick = () => startAction({ action: $("#p-type").value, module: $("#p-mod").value, topic: $("#p-topic").value, notes: $("#p-notes").value, context: "papers" },
@@ -730,11 +742,12 @@ async function pagePaper() {
   const marked = p.meta.status === "marked";
   view.innerHTML = `<div class="head"><div><div class="small faint">${esc(p.meta.module)}</div><h1>${esc(p.name)}</h1></div>
       <div class="row">${marked ? `<span class="tag ${p.meta.score >= 70 ? "strong" : p.meta.score >= 50 ? "shaky" : "weak"}">${esc(p.meta.score)}%</span>` : ""}
-      <a class="btn" href="${obsidianLink(p.path)}">Obsidian</a></div></div>
+      <a class="btn" href="${obsidianLink(p.path)}">Obsidian</a><button id="delpaper" title="Move to the bin (can be restored)">Delete</button></div></div>
     <div class="card" id="paper"></div>
     <div class="sticky-bar"><button id="timer">${icon("clock", 14)} <span>${esc(p.meta.time_limit || "Timer")}</span></button><span class="small faint" id="savestate"></span><span style="flex:1"></span>
       <button id="save">Save</button><button class="primary" id="markit">${marked ? "Re-mark" : "Submit for marking"}</button></div>
     <div id="paper-job" style="margin-top:16px"></div>`;
+  $("#delpaper").onclick = async () => { await api("/api/paper/delete", { path: p.path }); toast("Moved to the bin: restore it from Papers"); location.hash = "#/papers"; };
   const box = $("#paper");
   p.parts.forEach((part) => {
     const d = document.createElement("div");
