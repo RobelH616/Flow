@@ -184,6 +184,11 @@ def sync_ca():
 
 
 # ---------------------------------------------------------------- Software Tools (public GitHub repo)
+def lab_sections(text: str) -> dict:
+    """{file: content} of a combined lab file, so a change in file order alone doesn't count as an update."""
+    return dict(part.partition("\n\n")[::2] for part in text.split("\n---\n## File: ")[1:])
+
+
 def sync_st():
     module = "Software Tools"
     repo = CACHE / "software-tools"
@@ -194,7 +199,10 @@ def sync_st():
         subprocess.run(["git", "-C", str(repo), "sparse-checkout", "set", "--no-cone", "/*", "!/covid-era-videos/"], check=False)
         subprocess.run(["git", "-C", str(repo), "checkout", "-q"], check=False)
     else:
-        subprocess.run(["git", "-C", str(repo), "pull", "-q", "--depth", "1"], check=False)
+        # a shallow `pull` fails with "refusing to merge unrelated histories" once upstream moves on;
+        # this is a read-only cache, so jump straight to the latest commit instead
+        subprocess.run(["git", "-C", str(repo), "fetch", "-q", "--depth", "1", "origin", "HEAD"], check=False)
+        subprocess.run(["git", "-C", str(repo), "reset", "-q", "--hard", "FETCH_HEAD"], check=False)
     src = VAULT / "Modules" / module / "Sources"
     for d in sorted(repo.glob("[0-9][0-9]-*/")):
         w = d.name
@@ -220,6 +228,10 @@ def sync_st():
                 dest.write_text(body, encoding="utf-8")
                 record(module, f"Labs/{w} lab.md", nlm_add(module, str(dest)))
                 new = True
+            elif lab_sections(dest.read_text(encoding="utf-8", errors="replace")) != lab_sections(body):
+                # the lecturers revise labs during term: keep the local copy current (the index rebuild re-reads it)
+                dest.write_text(body, encoding="utf-8")
+                record(module, f"Labs/{w} lab.md (updated)", nlm_add(module, str(dest)))
         if new and not baseline:
             queue_unit(module, f"W{w[:2]} {{auto}}", f"sources whose names start with '{w}'",
                        sorted((src / "Slides").glob(f"{w} *.pdf")) + sorted((src / "Labs").glob(f"{w} lab.md")))
@@ -271,6 +283,7 @@ def sync_uni():
         for module, lst in urls.items():
             src = VAULT / "Modules" / module / "Sources"
             authed = None
+            have = [u for u in lst if (src / subfolder(module, u) / unquote(u.rsplit("/", 1)[-1])).exists()]
             for u in lst:
                 name = unquote(u.rsplit("/", 1)[-1])
                 dest = src / subfolder(module, u) / name
@@ -278,7 +291,13 @@ def sync_uni():
                     continue
                 r = ctx.request.get(u, timeout=60000)
                 if not r.ok or "html" in r.headers.get("content-type", ""):
-                    authed = False if authed is None else authed
+                    # Blackboard also answers 401 for files linked from the unit site but not released to students yet,
+                    # so only call the sign-in expired if a file we already downloaded is refused too
+                    if authed is None and have:
+                        probe = ctx.request.get(have[0], timeout=60000)
+                        authed = probe.ok and "html" not in probe.headers.get("content-type", "")
+                    elif authed is None:
+                        authed = False
                     continue
                 authed = True
                 dest.parent.mkdir(parents=True, exist_ok=True)
