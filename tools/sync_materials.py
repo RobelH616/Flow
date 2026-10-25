@@ -247,8 +247,14 @@ def refresh_uni_urls() -> dict:
         urls["Mathematics A"] = [u.replace("/:b:/r/", "/") for u in re.findall(r"https://uob\.sharepoint\.com/:b:/r/[^\"'<> ?]+\.pdf", t)]
     except Exception:
         pass
-    urls = {k: sorted(set(v)) for k, v in urls.items()}
-    (VAULT / "tools" / "uni_urls.json").write_text(json.dumps(urls, indent=1), encoding="utf-8")
+    # Keep every URL seen before: a failed fetch (offline, site down) must not wipe the download list.
+    f = VAULT / "tools" / "uni_urls.json"
+    try:
+        old = json.loads(f.read_text(encoding="utf-8"))
+    except Exception:
+        old = {}
+    urls = {k: sorted(set(v) | set(old.get(k, []))) for k, v in urls.items()}
+    f.write_text(json.dumps(urls, indent=1), encoding="utf-8")
     return urls
 
 

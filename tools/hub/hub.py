@@ -98,6 +98,13 @@ def safe_path(relpath: str) -> Path:
     return p
 
 
+def write_same_eol(p: Path, text: str, eol: str | None = None) -> None:
+    """Write text keeping the file's line endings (plain write_text on Windows turns every \\n into CRLF)."""
+    if eol is None:
+        eol = "\r\n" if p.exists() and b"\r\n" in p.read_bytes() else "\n"
+    p.write_text(text.replace("\r\n", "\n"), encoding="utf-8", newline=eol)
+
+
 def load(p: Path) -> frontmatter.Post:
     try:
         return frontmatter.load(p)
@@ -608,7 +615,7 @@ def api_board_attach():
     t = paper.read_text(encoding="utf-8")
     t = re.sub(rf"(<!-- answer:{re.escape(d['qid'])} -->\n)(.*?)(<!-- /answer -->)",
                lambda m: m.group(0) if embed in m.group(2) else f"{m.group(1)}{m.group(2).rstrip()}\n{embed}\n{m.group(3)}", t, count=1, flags=re.S)
-    paper.write_text(t, encoding="utf-8")
+    write_same_eol(paper, t)
     return jsonify({"ok": True, "image": rel(out)})
 
 
@@ -890,7 +897,7 @@ def api_paper_answers():
         keep = "".join(f"{e}\n" for e in re.findall(r"!\[\[[^\]]+\.png\]\]", m.group("body")))  # attached working
         return f"<!-- answer:{m.group('id')} -->\n{a.strip()}\n{keep}<!-- /answer -->"
 
-    p.write_text(ANSWER.sub(repl, p.read_text(encoding="utf-8")), encoding="utf-8")
+    write_same_eol(p, ANSWER.sub(repl, p.read_text(encoding="utf-8")))
     if data.get("meta"):
         # confidence + time per answer, for analytics (kept beside the paper, not in it)
         side = p.parent / ".attempts" / (p.stem + ".json")
@@ -1030,7 +1037,7 @@ def api_file_save():
     if not (p.suffix in (".py", ".c", ".h", ".hs", ".java", ".sh", ".sql", ".js", ".txt")
             and "Practice" in p.parts and ".tests" not in p.parts):
         abort(403, "only solution files in Practice/ can be edited here")
-    p.write_text(data["content"], encoding="utf-8")
+    write_same_eol(p, data["content"], eol="\n")  # always LF: bash reads a CRLF script's $1 as "$1\r"
     return jsonify({"ok": True})
 
 
