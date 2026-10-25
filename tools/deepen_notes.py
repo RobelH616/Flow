@@ -76,14 +76,15 @@ def lecture_files(module: str, lecture: Path | None) -> list[str]:
         return []
     fm, _ = frontmatter(lecture.read_text(encoding="utf-8"))
     src = (re.search(r"^source:\s*(.*)$", fm, re.M) or [None, ""])[1]
-    names = re.findall(r"[\w.\-]+\.(?:pdf|md|hs|c|h|sh|sql|v|py)\b", src) + re.findall(r"'([^']+)'", src)
-    paths = [r[0] for r in course_index.connect().execute("SELECT path FROM files WHERE module=?", (module,))]
+    src = src.lower()
     out = []
-    for n in names:
-        stem = re.sub(r"\s+(slides|lab|notes)$", "", Path(n).stem.strip())
-        hits = [p for p in paths if Path(p).name == n] or \
-               [p for p in paths if Path(p).stem.startswith(stem) and "solution" not in p.lower()]
-        out += [p for p in hits[:4] if p not in out]
+    # "lec-07-1_s/_n", "COMS10016_02.pdf", "'03-regex slides'": a file counts when its name, or its name without a
+    # short _n/_q/_s suffix, appears in the source line
+    for (p,) in course_index.connect().execute("SELECT path FROM files WHERE module=? ORDER BY path", (module,)):
+        stem = Path(p).stem.lower()
+        if any(len(s) >= 5 and re.search(rf"(?<![\w-]){re.escape(s)}(?![\w-]*\d)", src)
+               for s in {stem, re.sub(r"_[a-z]{1,2}$", "", stem)}) and "solution" not in p.lower():
+            out.append(p)
     return out
 
 
