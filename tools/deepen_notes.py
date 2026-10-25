@@ -82,7 +82,7 @@ def lecture_files(module: str, lecture: Path | None) -> list[str]:
     # short _n/_q/_s suffix, appears in the source line
     for (p,) in course_index.connect().execute("SELECT path FROM files WHERE module=? ORDER BY path", (module,)):
         stem = Path(p).stem.lower()
-        if any(len(s) >= 5 and re.search(rf"(?<![\w-]){re.escape(s)}(?![\w-]*\d)", src)
+        if any(len(s) >= 5 and re.search(rf"(?<![\w-]){re.escape(s)}(?![a-z0-9])", src)
                for s in {stem, re.sub(r"_[a-z]{1,2}$", "", stem)}) and "solution" not in p.lower():
             out.append(p)
     return out
