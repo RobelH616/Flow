@@ -44,6 +44,7 @@ import skills as skill_map  # noqa: E402  (skills beyond the marks, levelled by 
 import vault_index  # noqa: E402  (search over the Obsidian vault itself, put in front of every job)
 import topic_history  # noqa: E402  (what they've already done on a topic: answers, mistakes, misses)
 import coursework_guard  # noqa: E402  (never help with assessed coursework)
+import mock  # noqa: E402  (instant marking of multiple-choice mocks)
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -1059,6 +1060,71 @@ def papers() -> list[dict]:
 @app.get("/api/papers")
 def api_papers():
     return jsonify(papers())
+
+
+# ---------------------------------------------------------------- Mock exams (real format, instant marking for MCQ)
+MOCK_MODULES = ("Computer Architecture", "Software Tools", "Mathematics A")   # IFP: exam format not confirmed yet
+MOCK_PROMPT = ("Use the make-paper skill to make a MOCK exam for {m}. Follow `Modules/{m}/Exam blueprint.md` exactly: "
+               "question count, multiple-choice options (including any 'I do not want any marks' option), marks, time, "
+               "topic shares (only topics this year's lectures have covered so far), question styles and traps. Frontmatter: "
+               "`type: mock`, `status: ready`, `time_limit` from the blueprint. For every question also write the "
+               "machine-readable key `Papers/{m}/.schemes/<paper> - key.json` as described in tools/mock.py (answer letters, "
+               "concepts, marks, a one-line cited explanation; scoring from the blueprint, with `abstain_letter` and "
+               "`penalty_if_confirmed: 1` if it has an 'I do not want any marks' option). Verify every answer per make-paper "
+               "step 3b. Never use questions from the real formative before its deadline. Don't tell the student the answers.")
+
+
+def ready_mock(module: str) -> dict | None:
+    return next((p for p in reversed(papers()) if p["module"] == module and p["type"] == "mock" and p["status"] == "ready"
+                 and mock.key_path(VAULT / p["path"]).exists()), None)
+
+
+def mock_generating(module: str) -> str | None:
+    return next((j["id"] for j in JOBS.values() if j.get("kind") == "mock" and j.get("module") == module
+                 and j["status"] == "running"), None)
+
+
+def ensure_mock(module: str) -> str | None:
+    """Keep one unseen mock ready per module, so starting one is instant."""
+    if ready_mock(module) or mock_generating(module):
+        return mock_generating(module)
+    return start_job(f"Mock exam: {module}", MOCK_PROMPT.format(m=module), kind="mock", context=f"mock:{module}",
+                     extra={"module": module})
+
+
+@app.get("/api/mocks")
+def api_mocks():
+    return jsonify([{"module": m, "ready": ready_mock(m), "generating": mock_generating(m)} for m in MOCK_MODULES])
+
+
+@app.post("/api/mock/start")
+def api_mock_start():
+    """Open the ready mock (status → in progress, start time recorded) and prepare the next one in the background."""
+    module = request.get_json()["module"]
+    if module not in MOCK_MODULES:
+        abort(400, "no confirmed exam format for this module yet")
+    p = ready_mock(module)
+    if not p:
+        return jsonify({"job": ensure_mock(module)})
+    f = VAULT / p["path"]
+    t = f.read_text(encoding="utf-8")
+    write_same_eol(f, re.sub(r"^status:.*$", "status: in progress", t, count=1, flags=re.M)
+                   .replace("\n---", f"\nstarted: {dt.datetime.now():%Y-%m-%d %H:%M}\n---", 1))
+    threading.Thread(target=ensure_mock, args=(module,), daemon=True).start()
+    return jsonify({"path": p["path"]})
+
+
+@app.post("/api/mock/submit")
+def api_mock_submit():
+    """Mark a multiple-choice mock instantly (tools/mock.py): no Claude, logged as unseen first attempts."""
+    p = safe_path(request.get_json()["path"])
+    if not mock.key_path(p).exists():
+        abort(400, "this paper has no answer key; use Submit for marking")
+    if load(p).get("status") == "marked":
+        abort(409, "already marked: mocks are first attempts only")
+    out = mock.mark(VAULT, p)
+    HISTORY.checkpoint(f"Mock marked: {p.stem}")
+    return jsonify({k: v for k, v in out.items() if k != "rows"} | {"marked": rel(p.with_name(p.stem + ' - Marked.md'))})
 
 
 @app.get("/api/paper")

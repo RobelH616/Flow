@@ -390,3 +390,8 @@ a.ts { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric
 .fu-row input { flex: 1; }
 .fu-thread { margin-top: var(--s3); }
 .fu-q { margin-bottom: var(--s2); }
+
+/* ---------------------------------------------------------------- mock exams */
+.mock-banner { margin: -8px 0 var(--s4); padding: 10px var(--s4); border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); }
+.mock-row { display: flex; gap: var(--s2); flex-wrap: wrap; }
+.mock-row button { flex: 1 1 140px; justify-content: space-between; }

@@ -275,6 +275,22 @@ const PLAN_PROMPTS = {
   practise: (s) => `Exam practice on ${s.concept}: set me exam-style questions one at a time and mark them strictly.`,
   recall: (s) => `Quick retrieval practice on ${s.concept}: 3 short questions of different types, one at a time, no notes.`,
 };
+// Mock exams: one tap per module; a fresh unseen mock is kept ready in the background
+async function drawMocks() {
+  const el = $("#mocks"); if (!el) return;
+  const ms = await api("/api/mocks").catch(() => []);
+  el.innerHTML = `<div class="head"><h2>Mock exam</h2><span class="small muted">real format, timed, marked instantly</span></div>
+    <div class="mock-row">${ms.map((m) => `<button data-mock="${esc(m.module)}" ${m.ready ? 'class="primary"' : ""}>${esc(m.module)}<span class="small">${m.ready ? "Start" : m.generating ? "preparing…" : "prepare"}</span></button>`).join("")}</div>
+    <div id="mock-job" class="small muted" style="margin-top:8px"></div>`;
+  $$("[data-mock]", el).forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    const r = await api("/api/mock/start", { module: b.dataset.mock }).catch((e) => ({ error: e.message }));
+    if (r.path) { location.hash = `#/paper?path=${encodeURIComponent(r.path)}`; return; }
+    if (r.error) { toast(r.error.slice(0, 140)); b.disabled = false; return; }
+    $("#mock-job").textContent = `Writing your first ${b.dataset.mock} mock from the exam blueprint: about 10 minutes. It'll say Start here when it's ready.`;
+    jobCard($("#mock-job"), r.job, { compact: true, onDone: () => drawMocks() });
+  }));
+}
 async function drawPlan() {
   const el = $("#plan"); if (!el) return;
   const p = await api("/api/plan").catch(() => null);
@@ -313,6 +329,7 @@ async function pageHome() {
   ${o.sync_notes.length ? `<div class="notice">${o.sync_notes.map((n) => `<div class="row">${icon("alert", 15)} <span>${esc(n)}</span></div>`).join("")}</div>` : ""}
   <div class="cols">
     <div class="stack">
+      <div class="card" id="mocks"><h2>Mock exam</h2><div class="small faint">Checking…</div></div>
       <div class="card" id="plan"><h2>Today's plan</h2><div class="small faint">Working out what to do…</div></div>
       <div class="grid">${o.modules.map((m) => `
         <a class="card module" href="#/topics?module=${encodeURIComponent(m.name)}">
@@ -342,6 +359,7 @@ async function pageHome() {
     </div>
   </div>`;
   restoreJob("home", $("#home-job"));
+  drawMocks();
   drawPlan();
   $("#b-quick").onclick = () => startAction({ action: "paper_quick", context: "home" }, $("#home-job"));
   $("#b-sync").onclick = async () => {
@@ -816,6 +834,7 @@ async function examWrapper(path) {
 async function pagePaper() {
   const p = await api(`/api/paper?path=${encodeURIComponent(qs().get("path"))}`);
   const marked = p.meta.status === "marked";
+  const isMock = p.meta.type === "mock";
   view.innerHTML = `<div class="head"><div><div class="small faint">${esc(p.meta.module)}</div><h1>${esc(p.name)}</h1></div>
       <div class="row">${marked ? `<span class="tag ${p.meta.score >= 70 ? "strong" : p.meta.score >= 50 ? "shaky" : "weak"}">${esc(p.meta.score)}%</span>` : ""}
       ${ON_PC ? `<a class="btn ghost" href="${obsidianLink(p.path)}">Edit in Obsidian</a>` : ""}<button id="delpaper" title="Move to the bin (can be restored)">Delete</button></div></div>
@@ -872,9 +891,45 @@ async function pagePaper() {
   $("#markit").onclick = async () => { await save(); startAction({ action: "mark", path: p.path, context: ctx }, $("#paper-job"), { onDone: done });
     $("#paper-job").scrollIntoView({ behavior: "smooth" }); };
   $("#timer").onclick = (e) => {
-    const mins = parseInt(p.meta.time_limit) || 60; let left = mins * 60; const b = e.target; b.disabled = true;
+    const mins = parseInt(p.meta.time_limit) || 60; let left = mins * 60; const b = e.target.closest("button"); b.disabled = true;
+    // a mock's clock runs from when it was opened, so leaving the page doesn't pause it
+    if (isMock && p.meta.started) left = Math.max(0, Math.round(mins * 60 - (Date.now() - new Date(String(p.meta.started).replace(" ", "T"))) / 1000));
     const t = setInterval(() => { if (!document.body.contains(b)) return clearInterval(t); left--; $("span", b).textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
-      if (left <= 0) { clearInterval(t); $("span", b).textContent = "Time's up"; toast("Time's up", 6000); } }, 1000);
+      if (left <= 0) { clearInterval(t); $("span", b).textContent = "Time's up"; toast(isMock ? "Time's up: submit now (real exam conditions)" : "Time's up", 8000); } }, 1000);
+  };
+  // ---- Mock exam mode: real conditions, no hints, answers locked once submitted, marked instantly by the hub
+  if (!isMock) return;
+  $(".head", view).insertAdjacentHTML("afterend", `<div class="mock-banner small"><b>Mock exam, real conditions.</b> ${esc(p.meta.time_limit || "")} · closed book (no notes, no Tutor, no Find) · no hints · say how sure you are for each answer · answers lock when you submit. This counts as an unseen first attempt.</div>`);
+  if (marked) {
+    $$("textarea, input", box).forEach((x) => (x.disabled = true));
+    $(".sticky-bar").innerHTML = `<a class="btn primary" href="#/note?path=${encodeURIComponent(p.path.replace(/\.md$/, " - Marked.md"))}">See the marked mock</a>`;
+    return;
+  }
+  $("#timer").click();
+  $("#markit").textContent = "Submit mock (marks instantly)";
+  let warned = false;
+  $("#markit").onclick = async () => {
+    await save();
+    const a = collect();
+    const missing = Object.keys(a).filter((q) => a[q].trim() && !$(`.conf[data-q="${q}"] input:checked`, box));
+    const blank = Object.keys(a).filter((q) => !a[q].trim());
+    if (!warned && (missing.length || blank.length)) {
+      warned = true;
+      toast(`${blank.length ? blank.length + " unanswered (they count as no answer). " : ""}${missing.length ? missing.length + " answers have no 'how sure'. " : ""}Press Submit again to finish.`, 8000);
+      return;
+    }
+    $("#markit").disabled = true;
+    try {
+      const r = await api("/api/mock/submit", { path: p.path });
+      $("#paper-job").innerHTML = `<div class="card"><h2>${r.got}/${r.total} (${r.pct}%)</h2>
+        ${r.penalised !== null && r.penalised !== undefined ? `<p class="small">If wrong answers lose a mark (not confirmed yet): <b>${r.penalised}/${r.total}</b>.</p>` : ""}
+        ${(r.coaching || []).length ? `<h3>When to choose E</h3><ul class="small">${r.coaching.map((c) => `<li>${window.marked.parseInline(esc(c))}</li>`).join("")}</ul>` : ""}
+        ${(r.mastery || []).length ? `<p class="small muted">Mastery updated on ${r.mastery.length} topic${r.mastery.length > 1 ? "s" : ""}; ${r.wrong} mistake${r.wrong === 1 ? "" : "s"} logged for retesting.</p>` : ""}
+        <a class="btn primary" href="#/note?path=${encodeURIComponent(r.marked)}">Question by question</a></div>`;
+      $$("textarea, input", box).forEach((x) => (x.disabled = true));
+      $("#paper-job").scrollIntoView({ behavior: "smooth" });
+      loadUsage();
+    } catch (e) { $("#markit").disabled = false; toast(e.message.replace(/^\d+ /, "").slice(0, 160), 8000); }
   };
 }
 
