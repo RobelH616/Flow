@@ -19,6 +19,10 @@ def make_paper(vault: Path):
     (d / "working" / "q1.png").write_bytes(b"png")
     (d / "working" / "other.png").write_bytes(b"png")   # belongs to another paper: must stay
     (d / ".attempts" / "Quiz 1.json").write_text("{}", encoding="utf-8")
+    (d / ".schemes").mkdir()
+    (d / ".schemes" / "Quiz 1 - Mark Scheme.md").write_text("scheme", encoding="utf-8")
+    (d / ".schemes" / "Quiz 1 - sources.md").write_text("sources", encoding="utf-8")
+    (d / ".schemes" / "Quiz 10 - Mark Scheme.md").write_text("another paper's", encoding="utf-8")   # must stay
     return d
 
 
@@ -30,13 +34,14 @@ def test_delete_and_restore(tmp_path, monkeypatch):
     assert r["ok"]
     assert not (d / "Quiz 1.md").exists() and not (d / "Quiz 1 - Marked.md").exists()
     assert not (d / "working" / "q1.png").exists() and not (d / ".attempts" / "Quiz 1.json").exists()
-    assert (d / "working" / "other.png").exists()
+    assert (d / "working" / "other.png").exists() and (d / ".schemes" / "Quiz 10 - Mark Scheme.md").exists()
+    assert not (d / ".schemes" / "Quiz 1 - Mark Scheme.md").exists()
     assert [p["name"] for p in hub.papers()] == []
     b = client.get("/api/bin").get_json()
-    assert [x["name"] for x in b] == ["Quiz 1"] and b[0]["files"] == 4
+    assert [x["name"] for x in b] == ["Quiz 1"] and b[0]["files"] == 6
 
     assert client.post("/api/bin/restore", json={"id": b[0]["id"]}).get_json()["ok"]
-    for f in ("Quiz 1.md", "Quiz 1 - Marked.md", "working/q1.png", ".attempts/Quiz 1.json"):
+    for f in ("Quiz 1.md", "Quiz 1 - Marked.md", "working/q1.png", ".attempts/Quiz 1.json", ".schemes/Quiz 1 - Mark Scheme.md", ".schemes/Quiz 1 - sources.md"):
         assert (d / f).exists(), f
     assert client.get("/api/bin").get_json() == []
 

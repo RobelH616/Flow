@@ -826,7 +826,8 @@ def api_plan():
     q = deck().queue("", {c["name"]: priority(c) for c in concepts()})
     plan = planner.build(concepts(), upcoming_deadlines(modules()), q["due"] + q["new"],
                          mistake_log.load(VAULT), recent_lectures(), int(st["settings"]["minutes"]),
-                         set(day["done"]), set(day["skipped"]), dt.date.today(), results.load(VAULT))
+                         set(day["done"]), set(day["skipped"]), dt.date.today(), results.load(VAULT),
+                         skill_map.summary(VAULT))
     return jsonify(plan)
 
 
@@ -1000,6 +1001,27 @@ def api_paper():
                     "parts": parts})
 
 
+WRAPPERS = VAULT / "Progress" / "wrappers.jsonl"
+
+
+@app.route("/api/paper/wrapper", methods=["GET", "POST"])
+def api_paper_wrapper():
+    """Exam wrapper: three questions after a marked paper (how you prepared, what cost marks, what you'll change).
+    Reflection after feedback is what turns a mark into a better next mark; the tutor sees the latest plans."""
+    rows = [json.loads(l) for l in WRAPPERS.read_text(encoding="utf-8").splitlines() if l.strip()] if WRAPPERS.exists() else []
+    if request.method == "GET":
+        path = request.args.get("path", "")
+        return jsonify(next((r for r in reversed(rows) if r["paper"] == path), {}))
+    d = request.get_json()
+    p = safe_path(d["path"])
+    meta = load(p).metadata
+    row = {"date": str(dt.date.today()), "paper": rel(p), "module": meta.get("module", ""), "score": meta.get("score"),
+           **{k: (d.get(k) or "").strip()[:1000] for k in ("prepare", "lost", "change")}}
+    with WRAPPERS.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    return jsonify(row)
+
+
 @app.post("/api/paper/answers")
 def api_paper_answers():
     data = request.get_json()
@@ -1045,7 +1067,13 @@ def paper_files(p: Path) -> list[Path]:
             if w.exists() and w not in out:
                 out.append(w)
     side = p.parent / ".attempts" / (p.stem + ".json")
-    return out + ([side] if side.exists() else [])
+    # its mark scheme, sources and plan go with it (and come back on restore), so none are left orphaned
+    schemes = sorted((p.parent / ".schemes").glob(f"{glob_escape(p.stem)} - *"))
+    return out + ([side] if side.exists() else []) + schemes
+
+
+def glob_escape(s: str) -> str:
+    return re.sub(r"([\[\]*?])", r"[\1]", s)
 
 
 @app.post("/api/paper/delete")

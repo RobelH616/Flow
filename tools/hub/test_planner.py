@@ -66,3 +66,20 @@ def test_confident_but_wrong_topic_is_prioritised():
     r = [{"confidence": "sure", "marks": 0, "of": 2, "concepts": ["Trap"]}]
     first = [s for s in planner.build(cs, [], 0, [], set(), 25, set(), set(), TODAY, r)["sessions"] if s["kind"] == "learn"][0]
     assert first["concept"] == "Trap" and "sure" in first["why"]
+
+
+def test_skill_session_on_spaced_days_only():
+    sk = [{"id": "git", "name": "Git", "level": 0, "level_name": "Not started", "why": "x.", "unit": "", "evidence": []},
+          {"id": "sql", "name": "SQL", "level": 1, "level_name": "Guided", "why": "y.", "unit": "", "evidence": []}]
+    monday, tuesday = dt.date(2026, 10, 26), dt.date(2026, 10, 27)
+    on = planner.build([], [], 0, [], set(), 120, set(), set(), monday, (), sk)
+    off = planner.build([], [], 0, [], set(), 120, set(), set(), tuesday, (), sk)
+    assert [s["title"] for s in on["sessions"]] == ["Skill: Git"]   # lowest level first
+    assert off["sessions"] == []
+
+
+def test_no_skill_session_right_before_an_assessment():
+    sk = [{"id": "git", "name": "Git", "level": 0, "level_name": "Not started", "why": "x.", "unit": "", "evidence": []}]
+    exam = [{"module": "CA", "name": "Formative", "days": 2, "weight": "0%"}]
+    p = planner.build([], exam, 0, [], set(), 120, set(), set(), dt.date(2026, 10, 26), (), sk)
+    assert not any(s["kind"] == "skill" for s in p["sessions"])

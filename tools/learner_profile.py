@@ -96,6 +96,13 @@ def profile(vault: Path = VAULT, module: str = "", deadlines: list[str] = ()) ->
             lines.append(f"Pace: {s['seconds_per_mark']}s per mark.")
     else:
         lines.append("No marked exam answers yet.")
+    wf = vault / "Progress" / "wrappers.jsonl"
+    if wf.exists():
+        ws = [json.loads(l) for l in wf.read_text(encoding="utf-8").splitlines() if l.strip()]
+        ws = [w for w in ws if w.get("change") and (not module or w.get("module") in (module, "Mixed"))][-3:]
+        if ws:
+            lines.append("Their own plans after recent papers (hold them to these): " + "; ".join(
+                f"{Path(w['paper']).stem} ({w.get('score')}%): {w['change'][:160]}" for w in ws) + ".")
     if deadlines:
         lines.append("Coming up: " + "; ".join(deadlines[:4]) + ".")
     return "\n".join(lines)

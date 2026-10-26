@@ -14,9 +14,12 @@ May run unattended (`claude -p`), so don't ask questions. Make sensible choices 
    - a **targeted** paper with `make-paper` (about 30–40 marks)
    - 2 problems with `code-problem` on the weakest `code` concepts (skip if the module has no programming)
    - every 4th week, or within 3 weeks of an `exam:` date: a **full** paper instead of a targeted one
+   - **one skills problem** (`code-problem`, Skill problems rule) for the weakest skill in `python tools/skills.py list` that has no evidence in the last 2 weeks. Skip this in a week with an assessment.
 5. **Write `Weekly/<YYYY-MM-DD>.md`:**
    - **This week**: lectures, with a 5-line summary per module (read this week's lecture pages from `Modules/<Module>/Sources/` via `tools/course_index.py`)
    - **Progress**: concepts whose mastery moved (from the log), the current weakest 5, and still-unmarked papers or open problems
+   - **Skills**: level changes this week (from `Progress/skills.json`), the skill with no recent practice, and the current project milestone if a Project mentor chat exists in `Chats/`
+   - **Last week's plans**: the "what I'll change" answers from `Progress/wrappers.jsonl`, and whether this week's results show they did it
    - **To do**: links to the new paper and problems, plus "review flashcards daily"
 6. **Self-improve.** Review this week's notes, the student's edits to them, marked papers, and how many hints and attempts coding problems took. Then rewrite only `## Learned preferences` in `CLAUDE.md`: explanation style, question types they handle well or badly, which difficulty level keeps them challenged but not stuck, note length and format, and topics they keep returning to. Keep it under 25 bullets, replacing stale ones. Never edit other sections.
 7. Append to `Weekly/log.md`: date, notes processed, lecture files read, papers/problems set, failures.

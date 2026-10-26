@@ -742,6 +742,21 @@ async function pagePapers() {
     $("#papers-job"), { compact: true, onDone: refreshList });
 }
 
+// Exam wrapper: three short questions after a paper is marked (metacognition); the tutor sees your plan
+async function examWrapper(path) {
+  const w = await api(`/api/paper/wrapper?path=${encodeURIComponent(path)}`);
+  const qs3 = [["prepare", "How did you prepare for this?"], ["lost", "Where did most of your lost marks come from (a topic, a type of question, time, misreading)?"],
+    ["change", "What will you do differently next time?"]];
+  $("#wrapper").innerHTML = `<h2>After the marks: 2 minutes</h2><p class="small muted" style="margin-top:0">Answering these turns feedback into a better next mark. The tutor sees your plan and holds you to it.</p>
+    ${qs3.map(([k, q]) => `<label>${q}</label><textarea data-w="${k}" rows="2" style="min-height:60px">${esc(w[k] || "")}</textarea>`).join("")}
+    <div class="row" style="margin-top:10px"><button class="primary" id="w-save">${w.date ? "Update" : "Save"}</button><span class="small faint" id="w-state">${w.date ? "saved " + esc(w.date) : ""}</span></div>`;
+  $("#w-save").onclick = async () => {
+    const body = { path }; $$("[data-w]").forEach((t) => (body[t.dataset.w] = t.value));
+    if (!body.change.trim()) return toast("Say what you'll do differently: that's the part that matters");
+    await api("/api/paper/wrapper", body); $("#w-state").textContent = "saved"; toast("Saved: the tutor will hold you to it");
+  };
+}
+
 async function pagePaper() {
   const p = await api(`/api/paper?path=${encodeURIComponent(qs().get("path"))}`);
   const marked = p.meta.status === "marked";
@@ -751,7 +766,8 @@ async function pagePaper() {
     <div class="card" id="paper"></div>
     <div class="sticky-bar"><button id="timer">${icon("clock", 14)} <span>${esc(p.meta.time_limit || "Timer")}</span></button><span class="small faint" id="savestate"></span><span style="flex:1"></span>
       <button id="save">Save</button><button class="primary" id="markit">${marked ? "Re-mark" : "Submit for marking"}</button></div>
-    <div id="paper-job" style="margin-top:16px"></div>`;
+    <div id="paper-job" style="margin-top:16px"></div>${marked ? '<div class="card" id="wrapper"></div>' : ""}`;
+  if (marked) examWrapper(p.path);
   $("#delpaper").onclick = async () => { await api("/api/paper/delete", { path: p.path }); toast("Moved to the bin: restore it from Papers"); location.hash = "#/papers"; };
   const box = $("#paper");
   p.parts.forEach((part) => {
