@@ -43,6 +43,7 @@ import learner_profile  # noqa: E402  (where the student stands, sent to the tut
 import skills as skill_map  # noqa: E402  (skills beyond the marks, levelled by evidence)
 import vault_index  # noqa: E402  (search over the Obsidian vault itself, put in front of every job)
 import topic_history  # noqa: E402  (what they've already done on a topic: answers, mistakes, misses)
+import coursework_guard  # noqa: E402  (never help with assessed coursework)
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -164,7 +165,8 @@ def modules() -> list[dict]:
         meta = load(ov).metadata if ov.exists() else {}
         out.append({"name": d.name, "code": meta.get("code", ""), "notebooklm": meta.get("notebooklm", ""),
                     "language": meta.get("language", "") or "", "exam": meta.get("exam", ""),
-                    "deadlines": meta.get("deadlines", []) or [], "overview": rel(ov) if ov.exists() else None})
+                    "deadlines": meta.get("deadlines", []) or [], "assessed": meta.get("assessed", []) or [],
+                    "overview": rel(ov) if ov.exists() else None})
     return out
 
 
@@ -567,6 +569,23 @@ def launch(job_id: str):
     except FileNotFoundError:
         job["error"] = "Couldn't find the `claude` command."
         finish(job)
+
+
+def guard(text: str, paths: list[str] = ()) -> dict | None:
+    """Assessed coursework this request touches (from every module's `assessed:`), or None."""
+    entries = [{**a, "module": m["name"]} for m in modules() for a in m.get("assessed", []) if isinstance(a, dict)]
+    return coursework_guard.check(text, paths, entries)
+
+
+def finished_job(title: str, result: str, kind: str, context: str = "", extra: dict | None = None) -> str:
+    """A job answered by the hub itself, without Claude (e.g. a declined coursework request)."""
+    jid = uuid.uuid4().hex[:10]
+    now = time.time()
+    JOBS[jid] = {"id": jid, "title": title, "prompt": "", "kind": kind, "context": context, "status": "done",
+                 "started": now, "finished": now, "log": [], "stream": "", "result": result, "changed": [],
+                 "checks": [], "session_id": None, "resume": None, "system": None, "chat_id": None, "on_done": None} | (extra or {})
+    save_jobs()
+    return jid
 
 
 def start_job(title: str, prompt: str, kind: str, context: str = "", resume: str | None = None,
@@ -1490,6 +1509,17 @@ def module_or_all(m: str | None) -> str:
 def api_action():
     d = request.get_json()
     a, m, topic = d.get("action"), d.get("module") or None, (d.get("topic") or "").strip()
+    # never help with assessed coursework: check the request text, and for hints/reviews the problem's own files
+    paths, text = [], f"{topic} {d.get('notes') or ''}"
+    if a in ("hint", "check") and d.get("dir"):
+        folder = safe_path(d["dir"])
+        paths = [rel(f) for f in folder.rglob("*") if f.is_file() and ".tests" not in f.parts]
+        text += " ".join(f.read_text(encoding="utf-8", errors="replace")[:20000] for f in folder.iterdir()
+                         if f.is_file() and f.suffix in (".md", ".c", ".h", ".hs", ".v", ".sh", ".sql", ".py", ".java"))
+    hit = guard(text, paths) if a in ("hint", "check", "problem", "teach", "paper_topic", "explainers") else None
+    if hit:
+        return jsonify({"job": finished_job(f"Declined: {hit['name']}", coursework_guard.decline(hit), kind=a,
+                                            context=d.get("context", ""), extra={"declined": hit["name"]})})
     extra = (d.get("notes") or "").strip()
     extra = f" Extra instructions from the student: {extra}" if extra else ""
     prompts = {
@@ -1563,6 +1593,11 @@ def api_chat():
     resume = next((j["session_id"] for j in reversed(prev) if j.get("session_id")), None)
     msg = d["message"].strip()
     focus = d.get("module")
+    hit = guard(msg)
+    if hit:
+        jid = finished_job(msg[:60], coursework_guard.decline(hit), kind="chat", context=f"chat:{chat_id}",
+                           extra={"chat_id": chat_id, "user_message": msg, "declined": hit["name"]})
+        return jsonify({"job": jid, "chat_id": chat_id})
     mode = TUTOR_MODES.get(d.get("mode") or "auto", "")
     soon = [f"{d['module']}: {d['name']} in {d['days']} days" for d in upcoming_deadlines(modules())
             if not focus or d["module"] == focus]
@@ -1600,6 +1635,10 @@ def api_job_followup(jid):
     q = (request.get_json().get("question") or "").strip()
     if not q:
         abort(400, "empty question")
+    hit = guard(q)
+    if hit:
+        return jsonify({"job": finished_job(f"Declined: {hit['name']}", coursework_guard.decline(hit), kind="followup",
+                                            context=j.get("context", ""), extra={"declined": hit["name"], "parent": jid})})
     rules = ("(Follow-up from the student on the feedback above. Answer it directly and briefly. Same rules as before: "
              "this is their practice code, so explain and give hints in increasing order; don't write the solution or "
              "edit their files unless they've attempted it and say 'show solution'. If they show they've understood or "
