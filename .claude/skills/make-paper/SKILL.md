@@ -12,6 +12,9 @@ Run `python tools/snapshot.py --module "<Module>"` (no `--module` for "everythin
 - **Centrality**: count how often each concept appears as a prerequisite in the snapshot; central topics get more marks.
 - Read `_Overview.md` for the exam format, and `Past Papers/<Module>/` (or search them: `python tools/course_index.py "<topic>" --module "<Module>"` also finds past-paper pages) for the question style, command words (state / explain / compare / trace / prove / write code) and mark allocation. With no past papers, default to a mix: 30% recall, 40% apply/trace, 30% analyse/design.
 
+## 1b. Follow the exam blueprint
+Read `Modules/<Module>/Exam blueprint.md` (built from the real papers) before planning: question count, format, options (e.g. Software Tools' "E. I do not want any marks"), marks, time, topic shares and traps. Full papers and mocks match it; targeted and topic papers keep its question *style* even when the topics are narrower. Never set questions from the real formative before its deadline.
+
 ## 2. Choose the topics (write the plan down before writing questions)
 - **full**: every concept gets at least 1 question part. Use graph edges to write **synoptic** questions that combine two or three linked concepts (e.g. [[Heaps]] + [[Priority Queues]] + [[Dijkstra's Algorithm]]), so the paper stays exam-length. Weight marks by centrality. Even though the paper covers everything, make roughly half the marks fall on topics that are weak, shaky or due.
 - **targeted**: rank concepts by `(100 − mastery)` (untested = 60), +20 if due, +10 per Gaps entry. Take the top 4–6. For each weak one, add one short question on its weakest prerequisite, to find the root cause. Re-test the exact mistakes in `## Gaps` using new numbers or a new context, never the same question.
