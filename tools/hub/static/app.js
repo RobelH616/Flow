@@ -39,6 +39,7 @@ const ICON_PATHS = {
   mistakes: '<circle cx="12" cy="12" r="9.5"/><path d="M12 7.5v5M12 16h.01"/>',
   chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
   target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
   pencil: '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/>',
   activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
@@ -455,25 +456,51 @@ async function pageNote() {
 // Reading order: every lecture in the order it was released, then the topics it introduced. ← / → keys move along it.
 // a topic can belong to several modules, so links carry the module being read (seq=) to stay in its order
 let SEQ_MODULE = "";
-const seqHref = (s) => `#/${s.kind === "lecture" ? "note" : "topic"}?path=${encodeURIComponent(s.path)}${SEQ_MODULE ? "&seq=" + encodeURIComponent(SEQ_MODULE) : ""}`;
+const seqHref = (s) => `#/${s.kind === "lecture" ? "note" : s.kind === "worksheet" ? "worksheet" : "topic"}?path=${encodeURIComponent(s.path)}${SEQ_MODULE ? "&seq=" + encodeURIComponent(SEQ_MODULE) : ""}`;
 async function seqNav(path) {
   const want = qs().get("seq") || "";
   const s = await api(`/api/sequence?path=${encodeURIComponent(path)}${want ? "&module=" + encodeURIComponent(want) : ""}`).catch(() => ({}));
   SEQ_MODULE = s.module || "";
   if (!s.item || !$("#seq-top")) return;
   const when = [s.lecture.week !== null && s.lecture.week !== undefined ? `week ${s.lecture.week}` : "", s.lecture.released].filter(Boolean).join(" · ");
-  const btn = (x, dir) => x ? `<a class="btn ${dir === "next" ? "primary" : ""} seq-${dir}" href="${seqHref(x)}">${dir === "prev" ? "← " : ""}<span><span class="small faint">${dir === "prev" ? "Previous" : "Next"} ${x.kind === "lecture" ? "lecture" : "topic"}</span><br>${esc(x.name)}</span>${dir === "next" ? " →" : ""}</a>` : "<span></span>";
+  const btn = (x, dir) => x ? `<a class="btn ${dir === "next" ? "primary" : ""} seq-${dir}" href="${seqHref(x)}">${dir === "prev" ? "← " : ""}<span><span class="small faint">${dir === "prev" ? "Previous" : "Next"} ${x.kind}</span><br>${esc(x.name)}</span>${dir === "next" ? " →" : ""}</a>` : "<span></span>";
+  // the lecture's worksheet, visible from the lecture and every topic in it (not just at the end of the sequence)
+  const ws = s.item.kind !== "worksheet" ? (s.worksheets || []) : [];
   $("#seq-top").innerHTML = `<div class="seqbar small"><a href="#/topics?module=${encodeURIComponent(s.module)}">${esc(s.module)}</a>
-    <span class="faint">· Lecture ${s.lecture_no} of ${s.lecture_total}${when ? " · " + esc(when) : ""}${s.item.kind === "topic" ? " · topic from " + esc(s.lecture.name) : ""}</span>
-    <span class="seqbar-btns">${s.prev ? `<a class="btn ghost" href="${seqHref(s.prev)}" title="Previous (←)">←</a>` : ""}${s.next ? `<a class="btn ghost" href="${seqHref(s.next)}" title="Next (→)">→</a>` : ""}</span></div>`;
+    <span class="faint">· Lecture ${s.lecture_no} of ${s.lecture_total}${when ? " · " + esc(when) : ""}${s.item.kind !== "lecture" ? ` · ${s.item.kind} for ` + esc(s.lecture.name) : ""}</span>
+    <span class="seqbar-btns">${s.prev ? `<a class="btn ghost" href="${seqHref(s.prev)}" title="Previous (←)">←</a>` : ""}${s.next ? `<a class="btn ghost" href="${seqHref(s.next)}" title="Next (→)">→</a>` : ""}</span></div>
+    ${ws.map((w) => `<a class="ws-callout" href="${seqHref(w)}">${icon("papers", 16)}<span><b>${esc(w.name)}</b><span class="small muted"> · the lecturers' worksheet for this lecture: do it once you've read the topics</span></span><span class="ws-go">Open →</span></a>`).join("")}`;
   $("#seq-bottom").innerHTML = `<div class="seqnav">${btn(s.prev, "prev")}${btn(s.next, "next")}</div>
     ${s.next_lecture && s.next && s.next.kind !== "lecture" ? `<div class="small faint" style="text-align:right;margin-top:6px">or skip to the next lecture: <a href="${seqHref(s.next_lecture)}">${esc(s.next_lecture.name)}</a></div>` : ""}`;
   document.onkeydown = (e) => {
     if (e.target.closest("input, textarea, select, [contenteditable], .monaco-editor") || e.altKey || e.ctrlKey || e.metaKey) return;
-    if (!location.hash.startsWith("#/note") && !location.hash.startsWith("#/topic?")) return;
+    if (!location.hash.startsWith("#/note") && !location.hash.startsWith("#/topic?") && !location.hash.startsWith("#/worksheet")) return;
     if (e.key === "ArrowRight" && s.next) location.hash = seqHref(s.next).slice(1);
     if (e.key === "ArrowLeft" && s.prev) location.hash = seqHref(s.prev).slice(1);
   };
+}
+
+// A lecturers' worksheet in the reading sequence: the PDF in the page, solutions held back until you've tried it
+async function pageWorksheet() {
+  const path = qs().get("path");
+  const s = await api(`/api/sequence?path=${encodeURIComponent(path)}`).catch(() => ({}));
+  const w = s.item || { name: path.split("/").pop(), path };
+  view.innerHTML = `<div id="seq-top"></div><div class="head"><h1>${esc(w.name)}</h1><div class="row">
+      <a class="btn ghost" id="ws-open" href="${fileUrl(path)}" target="_blank" rel="noopener">${icon("external", 14)} Open PDF</a>
+      ${w.solutions ? `<button id="ws-sol">Show solutions</button>` : ""}</div></div>
+    <p class="small muted" style="margin-top:-8px">Do the questions on paper or the <a href="${boardHref(`worksheet:${path}`, w.name)}">whiteboard</a> before looking at the solutions: retrieving it yourself is what makes it stick. Stuck? Ask the Tutor for one hint at a time.</p>
+    <iframe class="ws-frame" id="ws-frame" src="${fileUrl(path)}" title="${esc(w.name)}"></iframe><div id="seq-bottom"></div>`;
+  if (w.solutions) {
+    let showing = false;
+    $("#ws-sol").onclick = () => {
+      if (!showing && !$("#ws-sol").dataset.armed) { $("#ws-sol").dataset.armed = 1; $("#ws-sol").textContent = "Tried them all? Click again"; return; }
+      showing = !showing;
+      $("#ws-frame").src = fileUrl(showing ? w.solutions : path);
+      $("#ws-open").href = fileUrl(showing ? w.solutions : path);
+      $("#ws-sol").textContent = showing ? "Back to questions" : "Show solutions";
+    };
+  }
+  seqNav(path);
 }
 
 // ---------------------------------------------------------------- Slides (the lecturers' original files)
@@ -1150,6 +1177,32 @@ async function pageActivity() {
 }
 
 // ---------------------------------------------------------------- router
+// ---------------------------------------------------------------- Find (Ctrl+K): notes, lecture pages, papers, problems, saved answers
+function openFind() {
+  if ($("#find")) { $("#find input").focus(); return; }
+  document.body.insertAdjacentHTML("beforeend", `<div id="find" class="find-wrap" role="dialog" aria-label="Find"><div class="find">
+    <div class="find-bar">${icon("search", 16)}<input placeholder="Find notes, lecture pages, papers… e.g. k-map, malloc, natural deduction" aria-label="Find"><kbd>Esc</kbd></div>
+    <div class="find-body small muted">Searches every topic and lecture note, every page of the lecturers' files, your papers, problems and saved answers.</div></div></div>`);
+  const wrap = $("#find"), input = $("#find input"), body = $("#find .find-body");
+  const close = () => wrap.remove();
+  wrap.addEventListener("click", (e) => { if (e.target === wrap || e.target.closest("a")) close(); });
+  wrap.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+  let t;
+  input.addEventListener("input", () => { clearTimeout(t); t = setTimeout(async () => {
+    const q = input.value.trim(); if (q.length < 2) return;
+    const r = await api(`/api/find?q=${encodeURIComponent(q)}`);
+    const href = { topic: (x) => `#/topic?path=${encodeURIComponent(x.path)}`, lecture: (x) => `#/note?path=${encodeURIComponent(x.path)}`,
+      paper: (x) => `#/paper?path=${encodeURIComponent(x.path)}`, problem: (x) => `#/problem?dir=${encodeURIComponent(x.path)}`, saved: (x) => `#/note?path=${encodeURIComponent(x.path)}` };
+    const sec = (title, items) => items.length ? `<div class="find-sec">${title}</div>${items.join("")}` : "";
+    body.innerHTML = sec("Notes", r.notes.map((n) => `<a class="find-hit" href="${href[n.kind](n)}"><b>${esc(n.name)}</b> <span class="faint">${n.kind} · ${esc(n.module)}</span>${n.snippet ? `<div class="faint">${esc(n.snippet)}</div>` : ""}</a>`))
+      + sec("Lecture files (opens at the page)", r.pages.map((p) => `<a class="find-hit" href="${fileUrl(p.path)}#page=${p.page}" target="_blank" rel="noopener"><b>${esc(p.file)}</b> <span class="faint">p.${p.page} · ${esc(p.module)}</span><div class="faint">${esc(p.snippet)}</div></a>`))
+      + sec("Your work", r.work.map((w) => `<a class="find-hit" href="${href[w.kind](w)}"><b>${esc(w.name)}</b> <span class="faint">${w.kind}</span></a>`))
+      || '<div class="faint">Nothing found. Try fewer or different words, or ask the Tutor.</div>';
+  }, 180); });
+  input.focus();
+}
+document.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openFind(); } });
+
 // ---------------------------------------------------------------- Skills (beyond the marks; tools/skills.py)
 async function pageSkills() {
   const { skills, levels, level_help } = await api("/api/skills");
@@ -1236,9 +1289,9 @@ async function pageUsage() {
 }
 loadUsage(); setInterval(loadUsage, 60000);
 
-const routes = { skills: pageSkills, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
+const routes = { worksheet: pageWorksheet, skills: pageSkills, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
   code: pageCode, problem: pageProblem, tutor: pageTutor, cards: pageCards, activity: pageActivity };
-const tabOf = { topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
+const tabOf = { worksheet: "topics", topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
 async function route() {
   alive++;
   const name = (location.hash.replace(/^#\//, "").split("?")[0]) || "home";

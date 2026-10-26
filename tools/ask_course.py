@@ -25,6 +25,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -199,7 +201,15 @@ key: {k}
     return f
 
 
+_queue_lock = threading.Lock()
+
+
 def queue(module: str, q: str, reason: str):
+    with _queue_lock:   # --many runs checks in parallel
+        _queue(module, q, reason)
+
+
+def _queue(module: str, q: str, reason: str):
     PENDING.parent.mkdir(exist_ok=True)
     if not PENDING.exists():
         PENDING.write_text("# To verify against the lecture notes\n\nQuestions answered while they couldn't be checked. "
@@ -223,6 +233,14 @@ def check(module: str, q: str, backend: str) -> tuple[bool, str, list[dict], str
 
 
 def answer(module: str, q: str, backend: str = "local") -> int:
+    code, text = answer_text(module, q, backend)
+    print(text)
+    return code
+
+
+def answer_text(module: str, q: str, backend: str = "local") -> tuple[int, str]:
+    out: list[str] = []
+    print = lambda *a: out.append(" ".join(str(x) for x in a))  # noqa: E731  (collected, so checks can run in parallel)
     cached = find_cached(module, q)
     ok, text, refs, used, failures = check(module, q, backend)
     if ok:
@@ -238,7 +256,7 @@ def answer(module: str, q: str, backend: str = "local") -> int:
         print("\n" + text + "\n\nSOURCES:")
         for r in refs[:12]:
             print(f"[{r['n']}] {r['source']}{'' if r.get('ok') else ' (quote NOT found, ignore it)'}: {r['quote'][:200]}")
-        return 0
+        return 0, "\n".join(out)
     queue(module, q, text)
     print(f"UNVERIFIED: couldn't check against the lecture notes ({text[:200]}). The question is queued in Progress/To verify.md.")
     if cached:
@@ -248,7 +266,17 @@ def answer(module: str, q: str, backend: str = "local") -> int:
     else:
         print("No cached answer. Search the pages yourself with `python tools/course_index.py \"<terms>\" --module \"<Module>\"` "
               "and the concept notes, and tell the student clearly that the answer is NOT yet verified against the lecture notes.")
-    return 2
+    return 2, "\n".join(out)
+
+
+def answer_many(module: str, qs: list[str], backend: str = "local") -> int:
+    """Several fact checks at once (up to 4 in parallel), each verified exactly like a single one.
+    A paper needs 4-8 of these; run one after another they were most of its run time."""
+    with ThreadPoolExecutor(max_workers=min(4, len(qs))) as ex:
+        done = list(ex.map(lambda q: answer_text(module, q, backend), qs))
+    for i, (q, (code, text)) in enumerate(zip(qs, done), 1):
+        print(f"\n{'=' * 70}\nQUESTION {i}: {q}\n{'=' * 70}\n{text}")
+    return max(code for code, _ in done)
 
 
 def verify_pending() -> None:
@@ -272,8 +300,12 @@ if __name__ == "__main__":
     ap.add_argument("--module", default="")
     ap.add_argument("--backend", choices=["local", "nlm"], default=os.environ.get("STUDY_FACT_BACKEND", "local"))
     ap.add_argument("--verify-pending", action="store_true")
+    ap.add_argument("--many", action="append", metavar="QUESTION",
+                    help='check several questions in one call, in parallel (repeat --many "..." for each)')
     a = ap.parse_args()
     if a.verify_pending:
         verify_pending()
+    elif a.many:
+        sys.exit(answer_many(a.module, ([a.question] if a.question else []) + a.many, a.backend))
     else:
         sys.exit(answer(a.module, a.question, a.backend))

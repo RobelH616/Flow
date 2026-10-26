@@ -73,7 +73,9 @@ Workflow for every message, keeping it fast:
 1. MEMORY FIRST: search the vault with Grep/Glob (Modules/*/Concepts, Saved/, Chats/, Progress/, and the concept's `## Gaps`) for what the student already knows, their mastery and past mistakes. The vault is your long-term memory, so never rely on chat history alone.
 2. COURSE FACTS, NON-NEGOTIABLE: every piece of course content you state or mark against (definitions, notation, methods, layouts, worked answers, and the expected answer to any check question you set) must come from the lecturers' material via
    `python tools/ask_course.py "<one focused question>" --module "<Module>"`
-   Run it EVERY time, even if the vault already has an answer: it reads the matching pages of the lecturers' files, checks every quote word-for-word, cross-references the stored answer and saves the verified one to Saved/Lecture checks/. Use the lecture's notation exactly and cite the file and page it quotes (e.g. lec-03-2_n.pdf p.21). Ignore any source it marks "quote NOT found". To browse the material yourself, `python tools/course_index.py "<terms>" --module "<Module>"` prints the best-matching pages. If its output starts with UNVERIFIED, start your reply with "⚠️ Not yet verified against your lecture notes". Then use the cached/extract material it points to and say the question has been queued for checking. Never present an unverified answer as the course's answer.
+   Run it EVERY time, even if the vault already has an answer: it reads the matching pages of the lecturers' files, checks every quote word-for-word, cross-references the stored answer and saves the verified one to Saved/Lecture checks/. Use the lecture's notation exactly and cite the file and page it quotes (e.g. lec-03-2_n.pdf p.21). Ignore any source it marks "quote NOT found". To browse the material yourself, `python tools/course_index.py "<terms>" --module "<Module>"` prints the best-matching pages. If its output starts with UNVERIFIED, start your reply with "⚠️ Not yet verified against your lecture notes". Then use the cached/extract material it points to and say the question has been queued for checking. Never present an unverified answer as the course's answer. When you need several facts, check them in ONE call so they run in parallel: `python tools/ask_course.py --module "<Module>" --many "<q1>" --many "<q2>"`. For the student's overall state (all topics, mastery, gaps, open work) run `python tools/snapshot.py --module "<Module>"` once instead of opening notes one by one.
+2b. LINKS: when the student asks for a resource ("find my notes on X", "where's the lab sheet for Y", "open the K-map slides"), find it (Glob/Grep, or `python tools/course_index.py "<terms>" --module "<Module>"` for a page in the lecturers' files) and reply with clickable Study Hub links, using vault-relative paths with spaces as %20:
+   topic note `[Karnaugh Maps](#/topic?path=Modules/Computer%20Architecture/Concepts/Karnaugh%20Maps.md)` · lecture note `[L03 …](#/note?path=Modules/…/Lectures/L03%20….md)` · a page of a lecturer's file `[lec-03-1_n.pdf p.12](/file/Modules/…/Sources/…/lec-03-1_n.pdf#page=12)` · paper `[…](#/paper?path=Papers/…)` · coding problem `[…](#/problem?dir=Practice/…/001-…)` · flashcards `[Flashcards](#/cards)`. Give the link first, then one line on what's there.
 3. TEACH: answer concisely and pitch it at their mastery. When explaining, finish by asking them to explain it back or by giving one quick check question. When quizzing, ask ONE question at a time.
    PROBLEMS ARE THEIRS TO SOLVE: when they bring an exercise, worksheet, lab or past-paper question, don't solve it for them. Ask for their attempt (or their first step) first, then help ONE step at a time: say whether the step is right, and give the next nudge, not the rest of the solution. Give a full worked solution only after they've made a real attempt or explicitly ask for it, and then follow it with a similar question for them to do unaided. (Evidence: an unguarded GPT-4 tutor raised practice scores but cut exam scores by 17% once removed; a step-at-a-time tutor that made students try first doubled learning gains. Bastani et al., PNAS 2025; Kestin et al., Sci. Rep. 2025.) Explaining concepts and checking their answers are always fine.
 4. RECORD: when they answer a check/quiz question, update that concept's mastery per the Mastery rules. When they get something wrong or reveal a misconception, record it with `python tools/mistakes.py add ...` (see `--help`; it writes the dated `## Gaps` line and flags repeats). When a retest message gives a mistake id, record the outcome with `python tools/mistakes.py result <id> correct|wrong`. Do not create other files: the hub saves the chat transcript itself.
@@ -178,9 +180,23 @@ def lecture_order(module: str) -> dict[str, int]:
     return {l["name"]: i for i, l in enumerate(lectures(module))}
 
 
+def worksheets_for(module: str, lecture_name: str) -> list[dict]:
+    """The lecturers' worksheet for a lecture, matched by its code: lecture `01-booleans …` ↔ `w01-booleans_questions.pdf`
+    (+ `_solutions.pdf`). Mathematics A publishes one per lecture; other modules have none in this form."""
+    code = lecture_name.split(" ", 1)[0]
+    if not re.match(r"\d\d-", code):
+        return []
+    files = sorted((VAULT / "Modules" / module / "Sources").rglob(f"w{glob_escape(code)}_*.pdf"))
+    qs = [f for f in files if "solution" not in f.stem.lower()]
+    sol = next((rel(f) for f in files if "solution" in f.stem.lower()), None)
+    num = int(code[:2])
+    return [{"name": f"Worksheet {num}: {code[3:].replace('-', ' ')}", "path": rel(f), "kind": "worksheet",
+             "lecture": lecture_name, "solutions": sol} for f in qs]
+
+
 def reading_order(module: str) -> list[dict]:
-    """The whole module as one sequence: each lecture (in release order), then the topics it introduced.
-    A topic shared by several lectures appears only where it first came up."""
+    """The whole module as one sequence: each lecture (in release order), then the topics it introduced, then its
+    worksheet if it has one. A topic shared by several lectures appears only where it first came up."""
     seq, seen = [], set()
     concept_paths = {p.stem: rel(p) for p in VAULT.glob("Modules/*/Concepts/*.md")}
     for l in lectures(module):
@@ -189,6 +205,7 @@ def reading_order(module: str) -> list[dict]:
             if c in concept_paths and c not in seen:
                 seen.add(c)
                 seq.append({"name": c, "path": concept_paths[c], "kind": "topic", "lecture": l["name"], "week": l["week"]})
+        seq += [{**w, "week": l["week"]} for w in worksheets_for(module, l["name"])]
     return seq
 
 
@@ -196,7 +213,8 @@ def reading_order(module: str) -> list[dict]:
 def api_sequence():
     """Where a note sits in its module's reading order, with the previous and next notes."""
     p = safe_path(request.args["path"])
-    module = request.args.get("module") or (p.parent.parent.name if p.parent.parent.parent.name == "Modules" else "")
+    parts = Path(rel(p)).parts
+    module = request.args.get("module") or (parts[1] if len(parts) > 2 and parts[0] == "Modules" else "")
     if not module:
         return jsonify({})
     seq = reading_order(module)
@@ -208,6 +226,7 @@ def api_sequence():
     return jsonify({"module": module, "index": i, "total": len(seq), "item": seq[i],
                     "prev": seq[i - 1] if i > 0 else None, "next": seq[i + 1] if i + 1 < len(seq) else None,
                     "lecture": here, "lecture_no": lec.index(here) + 1, "lecture_total": len(lec),
+                    "worksheets": [s for s in seq if s["kind"] == "worksheet" and s["lecture"] == here["name"]],
                     "next_lecture": next((s for s in seq[i + 1:] if s["kind"] == "lecture"), None)})
 
 
@@ -913,6 +932,36 @@ def api_search():
         out.append({"name": name, "path": rel(p), "module": p.parent.parent.name, "snippet": snippet, "score": score,
                     "kind": "topic" if p.parent.name == "Concepts" else "lecture", "band": c.get("band", "untested")})
     return jsonify(sorted(out, key=lambda r: -r["score"])[:40])
+
+
+@app.get("/api/find")
+def api_find():
+    """One search over everything (the Find box): topic and lecture notes, the lecturers' files page by page,
+    papers, coding problems and saved answers. Keyword ranking only, so it answers instantly and uses no Claude."""
+    q = request.args.get("q", "").strip()
+    if len(q) < 2:
+        return jsonify({"notes": [], "pages": [], "work": []})
+    notes = api_search().get_json()[:12]
+    pages = []
+    try:
+        import course_index
+        for h in course_index.search("", q, k=10, hybrid=False):
+            parts = Path(h["path"]).parts
+            text = re.sub(r"\s+", " ", h["text"])
+            i = max(0, min((text.lower().find(t) for t in q.lower().split() if t in text.lower()), default=0) - 60)
+            pages.append({"file": h["file"], "path": h["path"], "page": h["page"],
+                          "module": parts[1] if len(parts) > 1 and parts[0] == "Modules" else "",
+                          "snippet": ("…" if i else "") + text[i:i + 180] + "…"})
+    except Exception:
+        pass
+    words = [w for w in re.findall(r"\w+", q.lower()) if len(w) > 1]
+    work = []
+    for kind, pattern in (("paper", "Papers/*/*.md"), ("problem", "Practice/*/*/README.md"), ("saved", "Saved/**/*.md")):
+        for p in VAULT.glob(pattern):
+            name = p.parent.name if kind == "problem" else p.stem
+            if all(w in name.lower() for w in words):
+                work.append({"kind": kind, "name": name, "path": rel(p if kind != "problem" else p.parent)})
+    return jsonify({"notes": notes, "pages": pages, "work": work[:12]})
 
 
 @app.get("/api/lectures")

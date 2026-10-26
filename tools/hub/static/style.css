@@ -359,3 +359,25 @@ a.ts { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric
 .sk-pips span { height: 5px; border-radius: 99px; background: var(--line); }
 .sk-pips .on { background: var(--strong); }
 .sk-ev { margin: 0; padding-left: 16px; color: var(--muted); }
+
+/* ---------------------------------------------------------------- Find (Ctrl+K) */
+.find-link kbd { margin-left: auto; font-size: .75em; }
+.find-wrap { position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,.28); display: flex; justify-content: center; align-items: flex-start; padding: 10vh 16px 16px; }
+.find { width: min(680px, 100%); max-height: 75vh; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line);
+  border-radius: var(--r-lg); box-shadow: 0 20px 60px rgba(0,0,0,.2); overflow: hidden; }
+.find-bar { display: flex; align-items: center; gap: var(--s2); padding: 12px 14px; border-bottom: 1px solid var(--line); color: var(--muted); }
+.find-bar input { flex: 1; border: none; background: transparent; box-shadow: none; font-size: 1rem; padding: 4px 0; color: var(--ink); }
+.find-bar input:focus { outline: none; }
+.find-body { overflow: auto; padding: var(--s2) var(--s3) var(--s3); }
+.find-sec { font-size: .78em; font-weight: 600; color: var(--muted); margin: var(--s3) 0 4px; text-transform: none; }
+.find-hit { display: block; padding: 7px 8px; border-radius: var(--r-sm); color: var(--ink); }
+.find-hit:hover, .find-hit:focus { background: var(--hover); text-decoration: none; outline: none; }
+.find-hit .faint { font-size: .9em; }
+@media (max-width: 900px) { .find-link kbd { display: none; } .find-wrap { padding-top: 64px; } }
+
+/* ---------------------------------------------------------------- worksheets in the reading sequence */
+.ws-callout { display: flex; align-items: center; gap: var(--s3); margin: 0 0 var(--s4); padding: 12px var(--s4); border: 1px solid var(--line);
+  border-radius: var(--r-lg); background: var(--panel); color: var(--ink); }
+.ws-callout:hover { background: var(--hover); text-decoration: none; }
+.ws-callout .ws-go { margin-left: auto; font-weight: 600; white-space: nowrap; }
+.ws-frame { width: 100%; height: 78vh; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--panel); }
