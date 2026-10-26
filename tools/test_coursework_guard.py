@@ -32,3 +32,11 @@ def test_decline_offers_practice_links_not_help():
     hit = g.check("encrypt coursework", entries=ENTRIES)
     text = g.decline(hit)
     assert "can't help with assessed work" in text and "#/topic?path=" in text and "Latches%20and%20Flip-Flops" in text
+
+
+def test_formative_is_guarded_until_its_deadline():
+    f = {"module": "Computer Architecture", "name": "Formative exam #1", "kind": "formative", "until": "2999-01-01",
+         "triggers": ["formative exam #1"], "globs": [], "practice": ["Truth Tables"]}
+    hit = g.check("what's the answer to Q5 on formative exam #1?", entries=[f])
+    assert hit and "do it on your own" in g.decline(hit)
+    assert g.check("formative exam #1 Q5", entries=[{**f, "until": "2000-01-01"}]) is None   # after the deadline: allowed
