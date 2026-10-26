@@ -1097,6 +1097,52 @@ def ensure_mock(module: str) -> str | None:
                      extra={"module": module})
 
 
+# ---------------------------------------------------------------- Daily session (cards → 5 interleaved questions → 1 problem)
+SESSION_PROMPT = ("Use the make-paper skill to make today's SESSION set: exactly 5 multiple-choice questions (options A-E), "
+                  "interleaved across the modules (never two from the same module in a row), weighted to weak, due and "
+                  "open-mistake topics from `python tools/snapshot.py` (retest open mistakes with fresh questions), "
+                  "only on topics the lectures have covered, in each module's exam style (Exam blueprint). Save as "
+                  "`Papers/Mixed/<YYYY-MM-DD> Session.md` with frontmatter `type: session`, `status: ready`, "
+                  "`time_limit: 10 min`, and write the key `Papers/Mixed/.schemes/<paper> - key.json` as in tools/mock.py "
+                  "(answer letters, concepts, a one-line cited explanation). Verify every answer per make-paper step 3b.")
+
+
+def session_set() -> dict | None:
+    today = str(dt.date.today())
+    return next((p for p in papers() if p["type"] == "session" and p["generated"].startswith(today)
+                 and mock.key_path(VAULT / p["path"]).exists()), None)
+
+
+def ensure_session_set() -> str | None:
+    running = next((j["id"] for j in JOBS.values() if j.get("kind") == "session_set" and j["status"] == "running"), None)
+    if session_set() or running:
+        return running
+    return start_job("Today's session questions", SESSION_PROMPT, kind="session_set", context="session")
+
+
+@app.get("/api/session")
+def api_session():
+    """Today's session: due cards, the interleaved question set (prepared in the background), the next problem,
+    and what changed today."""
+    q = deck().queue("", {c["name"]: priority(c) for c in concepts()})
+    s = session_set()
+    job = None if s else ensure_session_set()
+    probs = [p for p in problems() if p["status"] != "solved"]
+    today = str(dt.date.today())
+    rows = [r for r in results.load(VAULT) if r["date"].startswith(today)]
+    reviews = 0
+    log = VAULT / "Progress" / "flashcards" / "reviews.jsonl"
+    if log.exists():
+        reviews = sum(1 for l in log.read_text(encoding="utf-8").splitlines() if f'"ts": "{today}' in l and '"type": "review"' in l)
+    runs = sum((VAULT / p["dir"] / ".runs.log").read_text(encoding="utf-8").count(today)
+               for p in problems() if (VAULT / p["dir"] / ".runs.log").exists())
+    return jsonify({"cards_due": q["due"] + q["new"], "set": s, "set_job": job,
+                    "problem": probs[0] if probs else None,
+                    "today": {"cards": reviews, "questions": len(rows), "marks": sum(r["marks"] for r in rows),
+                              "of": sum(r["of"] for r in rows), "test_runs": runs,
+                              "topics": sorted({c for r in rows for c in r.get("concepts", [])})}})
+
+
 @app.get("/api/mocks")
 def api_mocks():
     return jsonify([{"module": m, "ready": ready_mock(m), "generating": mock_generating(m)} for m in MOCK_MODULES])

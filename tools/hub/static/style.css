@@ -395,3 +395,12 @@ a.ts { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric
 .mock-banner { margin: -8px 0 var(--s4); padding: 10px var(--s4); border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); }
 .mock-row { display: flex; gap: var(--s2); flex-wrap: wrap; }
 .mock-row button { flex: 1 1 140px; justify-content: space-between; }
+
+/* ---------------------------------------------------------------- daily session */
+.sess-step { display: flex; align-items: center; gap: var(--s3); }
+.sess-step.done { opacity: .7; }
+.sess-n { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 600; background: var(--sunk); flex: none; }
+.sess-step.done .sess-n { color: var(--strong); }
+.sess-bar { display: flex; align-items: center; gap: 6px; margin: -8px 0 var(--s4); padding: 8px 12px; border: 1px solid var(--line);
+  border-radius: var(--r); background: var(--panel); color: var(--ink); width: fit-content; }
+.sess-bar:hover { text-decoration: none; background: var(--hover); }

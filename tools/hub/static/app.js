@@ -275,6 +275,40 @@ const PLAN_PROMPTS = {
   practise: (s) => `Exam practice on ${s.concept}: set me exam-style questions one at a time and mark them strictly.`,
   recall: (s) => `Quick retrieval practice on ${s.concept}: 3 short questions of different types, one at a time, no notes.`,
 };
+// ---------------------------------------------------------------- Daily session: cards → 5 interleaved questions → 1 problem
+const todayKey = () => new Date().toISOString().slice(0, 10);
+const sessionState = () => store.get("session", {});
+function setSession(patch) { const s = sessionState(); store.set("session", { ...(s.date === todayKey() ? s : { date: todayKey() }), ...patch }); }
+async function pageSession() {
+  setSession({ active: true });
+  const s = await api("/api/session");
+  const st = sessionState();
+  const step = (n, title, sub, href, done, ready = true) => `<div class="card sess-step ${done ? "done" : ""}">
+    <div class="sess-n">${done ? icon("check", 16) : n}</div><div style="flex:1"><b>${title}</b><div class="small muted">${sub}</div></div>
+    ${ready ? `<a class="btn ${done ? "ghost" : "primary"}" href="${href}" data-step="${n}">${done ? "Again" : "Go"}</a>` : `<span class="small faint">preparing…</span>`}</div>`;
+  const t = s.today;
+  view.innerHTML = `<div class="head"><div><div class="eyebrow">About 30 minutes</div><h1>Today's session</h1></div></div>
+    ${step(1, `Flashcards (${s.cards_due} due)`, "Spaced repetition: a few minutes keeps everything you've learned.", "#/cards", st.cards || !s.cards_due)}
+    ${step(2, "5 mixed questions", s.set ? "Interleaved across modules, weighted to your weak and due topics. Marked instantly." : "Being written now from your weak and due topics (a couple of minutes); do the cards first.",
+      s.set ? `#/paper?path=${encodeURIComponent(s.set.path)}` : "#/session", st.questions || (s.set && s.set.status === "marked"), !!s.set)}
+    ${step(3, "One coding problem", s.problem ? `${esc(s.problem.name)} · ${esc(s.problem.module)} (write it yourself, then run the tests)` : "No open problem: set one on the Code page.",
+      s.problem ? `#/problem?dir=${encodeURIComponent(s.problem.dir)}` : "#/code", st.problem)}
+    <div class="card"><h2>What changed today</h2><ul class="list small">
+      <li><span>Flashcards reviewed</span><b>${t.cards}</b></li>
+      <li><span>Exam-style questions answered</span><b>${t.questions ? `${t.questions} (${t.marks}/${t.of})` : 0}</b></li>
+      <li><span>Coding test runs</span><b>${t.test_runs}</b></li>
+      ${t.topics.length ? `<li><span>Topics practised</span><span>${t.topics.slice(0, 8).map(esc).join(", ")}</span></li>` : ""}</ul>
+      <p class="small faint" style="margin-bottom:0">Mastery changes are on each topic and in Progress.</p></div>`;
+  $$("[data-step]").forEach((a) => a.addEventListener("click", () => setSession({ current: +a.dataset.step, [["", "cards", "questions", "problem"][+a.dataset.step]]: true })));
+  if (!s.set) setTimeout(() => { if (location.hash.startsWith("#/session")) pageSession(); }, 30000);
+}
+// a slim bar on the cards/paper/problem pages while a session is running, so it's one tap back
+function sessionBar() {
+  const s = sessionState();
+  if (!(s.active && s.date === todayKey()) || location.hash.startsWith("#/session") || location.hash.startsWith("#/home") || location.hash === "") return;
+  view.insertAdjacentHTML("afterbegin", `<a class="sess-bar small" href="#/session">${icon("arrow", 13)} Today's session · step ${s.current || 1} of 3 · back to the session</a>`);
+}
+
 // One assessment: days left, then readiness from unseen first attempts only (never fake precision)
 function readinessRow(d) {
   const r = d.readiness || {};
@@ -338,7 +372,7 @@ async function pageHome() {
   const today = new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
   view.innerHTML = `
   <div class="head page-head"><div><div class="eyebrow">${esc(today)}</div><h1>Today</h1></div>
-    <div class="row"><button id="b-sync">${icon("refresh", 14)} Check for new slides</button><button class="primary" id="b-quick">Quick quiz on weak spots</button></div></div>
+    <div class="row"><button id="b-sync">${icon("refresh", 14)} Check for new slides</button><a class="btn primary" href="#/session">${icon("play", 13)} Start session</a></div></div>
   <div id="home-job"></div>
   ${o.sync_notes.length ? `<div class="notice">${o.sync_notes.map((n) => `<div class="row">${icon("alert", 15)} <span>${esc(n)}</span></div>`).join("")}</div>` : ""}
   <div class="cols">
@@ -373,7 +407,6 @@ async function pageHome() {
   restoreJob("home", $("#home-job"));
   drawMocks();
   drawPlan();
-  $("#b-quick").onclick = () => startAction({ action: "paper_quick", context: "home" }, $("#home-job"));
   $("#b-sync").onclick = async () => {
     const r = await api("/api/sync", {});
     if (r.running) return toast("Already checking…");
@@ -1397,7 +1430,7 @@ async function pageUsage() {
 }
 loadUsage(); setInterval(loadUsage, 60000);
 
-const routes = { worksheet: pageWorksheet, skills: pageSkills, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
+const routes = { session: pageSession, worksheet: pageWorksheet, skills: pageSkills, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
   code: pageCode, problem: pageProblem, tutor: pageTutor, cards: pageCards, activity: pageActivity };
 const tabOf = { worksheet: "topics", topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
 async function route() {
@@ -1408,6 +1441,7 @@ async function route() {
     CONCEPTS = await api("/api/concepts");
     if (!MODULES.length) MODULES = (await api("/api/overview")).modules;
     await (routes[name] || pageHome)();
+    sessionBar();
   } catch (e) { view.innerHTML = `<div class="card"><b>Something went wrong.</b><pre>${esc(e.message)}</pre></div>`; }
   window.scrollTo(0, 0);
 }
