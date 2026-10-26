@@ -58,7 +58,9 @@ def checks_for(folder: Path) -> list[tuple[str, str]]:
                 f"cppcheck -q --enable=warning,style,performance,portability --std=c11 {' '.join(sol)}"),
                ("Bug patterns and readability (clang-tidy)",
                 need("clang-tidy", "clang-tidy --quiet --checks='-*,bugprone-*,clang-analyzer-*,cert-*,readability-*,"
-                     "-readability-magic-numbers,-readability-identifier-length,-cert-err33-c' "
+                     "-readability-magic-numbers,-readability-identifier-length,-cert-err33-c,"
+                     # the lecture code uses one-line ifs and plain fprintf; flagging those would teach the wrong thing
+                     "-readability-braces-around-statements,-clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling' "
                      f"{' '.join(sol)} -- -std=c11 2>/dev/null"))]
         if tests:
             out += [("Undefined behaviour (UBSan) while running the public tests",
@@ -91,7 +93,9 @@ def local_checks(folder: Path) -> list[tuple[str, list[str]]]:
     """Linters that only read the file, so they're safe outside the sandbox."""
     if (folder / "solution.sql").exists():
         return [("SQL style and errors (sqlfluff)", ["uvx", "sqlfluff", "lint", "--dialect", "sqlite", "--disable-progress-bar",
-                                                     "--nocolor", "solution.sql"])]
+                                                     "--nocolor",
+                                                     # skip pure layout/capitalisation rules; keep ambiguity, aliasing, structure
+                                                     "--exclude-rules", "LT,CP", "solution.sql"])]
     return []
 
 
@@ -114,11 +118,12 @@ def main():
     for title, cmd in checks:
         code, out = sandbox(folder, cmd)
         runs_tests = "./t_" in cmd or "vvp" in cmd or "sqlite3" in cmd   # their output is test output, not findings
+        linter = cmd.startswith("if command -v")   # ShellCheck/clang-tidy/Verilator exit non-zero when they find something
         if runs_tests:
             status = "OK" if code == 0 else f"PROBLEMS FOUND (exit {code})"
         else:
             status = ("NOT INSTALLED YET" if out.startswith("NOT INSTALLED") else
-                      "OK" if code == 0 and not out else ("FINDINGS" if code == 0 else f"FAILED (exit {code})"))
+                      "OK" if code == 0 and not out else ("FINDINGS" if code == 0 or (linter and out) else f"FAILED (exit {code})"))
         print(f"## {title}: {status}")
         if out:
             print(out[:3000])
