@@ -1223,7 +1223,7 @@ function openFind() {
     const href = { topic: (x) => `#/topic?path=${encodeURIComponent(x.path)}`, lecture: (x) => `#/note?path=${encodeURIComponent(x.path)}`,
       paper: (x) => `#/paper?path=${encodeURIComponent(x.path)}`, problem: (x) => `#/problem?dir=${encodeURIComponent(x.path)}`, saved: (x) => `#/note?path=${encodeURIComponent(x.path)}` };
     const sec = (title, items) => items.length ? `<div class="find-sec">${title}</div>${items.join("")}` : "";
-    body.innerHTML = sec("Notes", r.notes.map((n) => `<a class="find-hit" href="${href[n.kind](n)}"><b>${esc(n.name)}</b> <span class="faint">${n.kind} · ${esc(n.module)}</span>${n.snippet ? `<div class="faint">${esc(n.snippet)}</div>` : ""}</a>`))
+    body.innerHTML = sec("Your Obsidian vault", r.notes.map((n) => `<a class="find-hit" href="${n.href}"><b>${esc(n.name)}</b> <span class="faint">${esc(n.kind)}${n.module ? " · " + esc(n.module) : ""}${n.backlinks ? ` · ${n.backlinks} backlinks` : ""}</span>${n.snippet ? `<div class="faint">${esc(n.snippet)}</div>` : ""}</a>`))
       + sec("Lecture files (opens at the page)", r.pages.map((p) => `<a class="find-hit" href="${fileUrl(p.path)}#page=${p.page}" target="_blank" rel="noopener"><b>${esc(p.file)}</b> <span class="faint">p.${p.page} · ${esc(p.module)}</span><div class="faint">${esc(p.snippet)}</div></a>`))
       + sec("Your work", r.work.map((w) => `<a class="find-hit" href="${href[w.kind](w)}"><b>${esc(w.name)}</b> <span class="faint">${w.kind}</span></a>`))
       || '<div class="faint">Nothing found. Try fewer or different words, or ask the Tutor.</div>';

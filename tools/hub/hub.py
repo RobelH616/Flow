@@ -26,6 +26,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import quote
 
 import frontmatter
 from flask import Flask, abort, jsonify, request, send_from_directory
@@ -40,6 +41,7 @@ import mistakes as mistake_log  # noqa: E402  (structured mistake records + rete
 import results  # noqa: E402  (per-question results for analytics)
 import learner_profile  # noqa: E402  (where the student stands, sent to the tutor with each message)
 import skills as skill_map  # noqa: E402  (skills beyond the marks, levelled by evidence)
+import vault_index  # noqa: E402  (search over the Obsidian vault itself, put in front of every job)
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -70,7 +72,7 @@ ALLOWED_TOOLS += [t.replace("Bash(", "PowerShell(", 1) for t in ALLOWED_TOOLS if
 
 TUTOR_PROMPT = """You are the student's study tutor, working inside their Obsidian vault (read CLAUDE.md for the layout and mastery rules).
 Workflow for every message, keeping it fast:
-1. MEMORY FIRST: search the vault with Grep/Glob (Modules/*/Concepts, Saved/, Chats/, Progress/, and the concept's `## Gaps`) for what the student already knows, their mastery and past mistakes. The vault is your long-term memory, so never rely on chat history alone.
+1. OBSIDIAN FIRST: the vault is your long-term memory and the student's own work, so never rely on chat history alone. Each message arrives with a "(From the student's Obsidian vault …)" block: the most relevant notes, saved answers, past chats, lecture checks and marked feedback, ranked with Obsidian's backlinks. Read it before answering and build on it (their wording, their past mistakes, what they were told before; say when you're building on an earlier answer and link it as [[Note name]]). For more, `python tools/vault_index.py "<terms>" --module "<Module>"` searches the whole vault in one call (better than many Grep/Glob calls), and check the concept's `## Gaps`.
 2. COURSE FACTS, NON-NEGOTIABLE: every piece of course content you state or mark against (definitions, notation, methods, layouts, worked answers, and the expected answer to any check question you set) must come from the lecturers' material via
    `python tools/ask_course.py "<one focused question>" --module "<Module>"`
    Run it EVERY time, even if the vault already has an answer: it reads the matching pages of the lecturers' files, checks every quote word-for-word, cross-references the stored answer and saves the verified one to Saved/Lecture checks/. Use the lecture's notation exactly and cite the file and page it quotes (e.g. lec-03-2_n.pdf p.21). Ignore any source it marks "quote NOT found". To browse the material yourself, `python tools/course_index.py "<terms>" --module "<Module>"` prints the best-matching pages. If its output starts with UNVERIFIED, start your reply with "⚠️ Not yet verified against your lecture notes". Then use the cached/extract material it points to and say the question has been queued for checking. Never present an unverified answer as the course's answer. When you need several facts, check them in ONE call so they run in parallel: `python tools/ask_course.py --module "<Module>" --many "<q1>" --many "<q2>"`. For the student's overall state (all topics, mastery, gaps, open work) run `python tools/snapshot.py --module "<Module>"` once instead of opening notes one by one.
@@ -941,7 +943,15 @@ def api_find():
     q = request.args.get("q", "").strip()
     if len(q) < 2:
         return jsonify({"notes": [], "pages": [], "work": []})
-    notes = api_search().get_json()[:12]
+    def note_href(h):
+        if h["kind"] == "topic":
+            return f"#/topic?path={quote(h['path'])}"
+        if h["kind"] == "paper":
+            return f"#/paper?path={quote(h['path'])}"
+        if h["kind"] == "problem" and h["path"].endswith("/README.md"):
+            return f"#/problem?dir={quote(h['path'][:-len('/README.md')])}"
+        return f"#/note?path={quote(h['path'])}"
+    notes = [{**h, "href": note_href(h)} for h in vault_index.search(q, k=12)]
     pages = []
     try:
         import course_index
@@ -1480,7 +1490,26 @@ def api_action():
         title += f": {topic}"
     if m:
         title += f" · {m}"
-    return jsonify({"job": start_job(title, prompt + extra, kind=a, context=d.get("context", ""))})
+    return jsonify({"job": start_job(title, vault_context_for(d, a, topic, m) + prompt + extra, kind=a,
+                                     context=d.get("context", ""))})
+
+
+def vault_context_for(d: dict, action: str, topic: str, module: str | None) -> str:
+    """The most relevant notes from the Obsidian vault, put in front of the job so it always starts from them
+    (the student's notes, past answers, chats and mistakes on these topics)."""
+    if action in ("inbox", "weekly", "sync"):
+        return ""
+    terms = [topic, d.get("notes") or ""]
+    for key, name in (("dir", "README.md"), ("path", "")):
+        if d.get(key):
+            try:
+                f = safe_path(d[key]) / name if name else safe_path(d[key])
+                meta = load(f).metadata
+                terms += [" ".join(links_in(meta.get("concepts"))), f.parent.name if name else f.stem]
+            except Exception:
+                pass
+    q = " ".join(t for t in terms if t).strip() or (module or "")
+    return vault_index.context(q, module or "") if q else ""
 
 
 @app.post("/api/chat")
@@ -1499,6 +1528,7 @@ def api_chat():
     except Exception:
         who = ""
     prompt = (f"(Student profile{' for ' + focus if focus else ''}:\n{who})\n" if who else "") \
+        + vault_index.context(msg, focus or "") \
         + (f"({mode})\n" if mode else "") + (f"(Module in focus: {focus}.) " if focus else "") + msg
     jid = start_job(msg[:60], prompt, kind="chat", context=f"chat:{chat_id}", resume=resume,
                     system="tutor", chat_id=chat_id, on_done="append_chat_transcript",

@@ -5,6 +5,8 @@ description: Mark an attempted practice paper (or real past paper) against its m
 
 # mark-paper
 
+**Obsidian first:** the job prompt starts with the most relevant notes from the student's vault (their notes, past mistakes, saved answers, chats, marked feedback). Use them: retest what they got wrong before, use their wording, and link what you build on as `[[Note]]`. `python tools/vault_index.py "<terms>" --module "<Module>"` finds more in one call.
+
 0. **Attached working:** an answer block may contain `![[<paper> <Q>.png]]`, a picture of the student's whiteboard working in `Papers/<Module>/working/`. Read every attached image (it's the working for that part) and give method marks from it where the scheme allows. Whiteboards that weren't attached are private: never open `Whiteboards/` unless the student asks.
 0b. **Context in one call:** `python tools/snapshot.py --module "<Module>"` gives every concept's current mastery, tests, open Gaps and the student profile, which you need for step 5. Don't open concept notes one by one for this.
 1. **Find the attempt.** Use the paper the student names, or the most recent one in `Papers/` with `status: unattempted` that has answers filled in. Typed answers sit under `**Answer:**`. Handwritten answers are photos in `00 Inbox/`; read them, and if any of the handwriting can't be read, ask about those lines.

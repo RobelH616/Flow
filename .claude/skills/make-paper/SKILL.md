@@ -5,6 +5,8 @@ description: Generate an exam-style practice paper and a hidden mark scheme from
 
 # make-paper
 
+**Obsidian first:** the job prompt starts with the most relevant notes from the student's vault (their notes, past mistakes, saved answers, chats, marked feedback). Use them: retest what they got wrong before, use their wording, and link what you build on as `[[Note]]`. `python tools/vault_index.py "<terms>" --module "<Module>"` finds more in one call.
+
 ## 1. Build the topic graph (one command, not one file at a time)
 Run `python tools/snapshot.py --module "<Module>"` (no `--module` for "everything"). In under a second it prints the whole topic graph (prereqs, band, mastery, code, tests, days since, open Gaps), the student profile, lectures in release order and open work. **Don't open concept notes one by one to build this**: that used to be 20–50 tool calls and most of a paper's run time. Open a concept note only for the topics you actually write questions on.
 - **Centrality**: count how often each concept appears as a prerequisite in the snapshot; central topics get more marks.
