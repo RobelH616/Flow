@@ -1519,6 +1519,23 @@ def api_jobs():
                     | {"last": (j["log"][-1] if j["log"] else "")} for j in js][:40])
 
 
+@app.post("/api/job/<jid>/followup")
+def api_job_followup(jid):
+    """A follow-up question on a finished job (code review, hint, marking): it resumes that job's Claude session,
+    so the answer builds on the feedback already given instead of starting cold."""
+    j = JOBS.get(jid) or abort(404)
+    q = (request.get_json().get("question") or "").strip()
+    if not q:
+        abort(400, "empty question")
+    rules = ("(Follow-up from the student on the feedback above. Answer it directly and briefly. Same rules as before: "
+             "this is their practice code, so explain and give hints in increasing order; don't write the solution or "
+             "edit their files unless they've attempted it and say 'show solution'. If they show they've understood or "
+             "fixed something themselves, record skill evidence as before.)\n\n")
+    new = start_job(f"Follow-up: {q[:50]}", rules + q, kind="followup", context=j.get("context", ""),
+                    resume=j.get("session_id"), extra={"user_message": q, "parent": jid})
+    return jsonify({"job": new})
+
+
 @app.post("/api/job/<jid>/retry")
 def api_job_retry(jid):
     j = JOBS.get(jid) or abort(404)

@@ -201,12 +201,41 @@ function jobCard(el, id, { onDone, compact } = {}) {
           : j.status === "done" && j.kind !== "chat" ? `<button class="ghost save">Save to Obsidian</button>` : ""));
         if ($(".save", el)) $(".save", el).onclick = () => saveToVault(j.result, "claude", j.title);
         addUndo(el, j);
+        if (j.user_message && j.kind === "followup") $(".result", el).insertAdjacentHTML("afterbegin", `<div class="fu-q small muted">You asked: ${esc(j.user_message)}</div>`);
+        if (j.status === "done" && FOLLOWUPS[j.kind]) followUpBox(el, j, { onDone, compact });
       }
       resolve(j); onDone && onDone(j);
     };
     tick();
   });
 }
+// Follow-up questions on feedback: they resume the same Claude session, so it builds on what it already said
+const CODE_FU = ["Why is that wrong?", "Give me a smaller hint", "Explain that tool finding in plain words", "What edge case should I test?", "Is my approach right, just buggy?"];
+const FOLLOWUPS = { check: CODE_FU, hint: CODE_FU, followup: CODE_FU, problem: ["What should I read first?", "Explain the spec in simpler words"],
+  mark: ["Why did I lose those marks?", "Show a full-marks answer for the part I lost most on", "Give me a similar question to try"],
+  teach: ["Explain that differently", "Give me a question on it"] };
+function followUpBox(el, j, opts) {
+  const chips = FOLLOWUPS[j.kind === "followup" ? (JOBS_KIND[j.id] || "check") : j.kind] || CODE_FU;
+  const card = $(".job", el) || el;
+  card.insertAdjacentHTML("beforeend", `<div class="fu"><div class="fu-chips">${chips.map((c) => `<button class="ghost small" data-fu="${esc(c)}">${esc(c)}</button>`).join("")}</div>
+    <div class="fu-row"><input placeholder="Ask a follow-up about this feedback…" aria-label="Follow-up question"><button class="primary">Ask</button></div></div>`);
+  const box = card.lastElementChild, input = $("input", box);
+  const ask = async (q) => {
+    q = q.trim(); if (!q) return;
+    box.querySelectorAll("button, input").forEach((x) => (x.disabled = true));
+    try {
+      const { job } = await api(`/api/job/${j.id}/followup`, { question: q });
+      JOBS_KIND[job] = j.kind === "followup" ? JOBS_KIND[j.id] || "check" : j.kind;
+      box.remove();
+      const next = document.createElement("div"); next.className = "fu-thread"; el.after(next);
+      jobCard(next, job, opts);
+    } catch (e) { toast(e.message.slice(0, 140)); box.querySelectorAll("button, input").forEach((x) => (x.disabled = false)); }
+  };
+  $$("[data-fu]", box).forEach((b) => (b.onclick = () => ask(b.dataset.fu)));
+  $(".fu-row button", box).onclick = () => ask(input.value);
+  input.onkeydown = (e) => { if (e.key === "Enter") ask(input.value); };
+}
+const JOBS_KIND = {};   // follow-up job id → the kind of feedback it follows (for its suggested questions)
 async function startAction(payload, el, opts) {
   const { job } = await api("/api/action", payload);
   return jobCard(el, job, opts);

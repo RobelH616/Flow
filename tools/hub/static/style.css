@@ -381,3 +381,12 @@ a.ts { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric
 .ws-callout:hover { background: var(--hover); text-decoration: none; }
 .ws-callout .ws-go { margin-left: auto; font-weight: 600; white-space: nowrap; }
 .ws-frame { width: 100%; height: 78vh; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--panel); }
+
+/* ---------------------------------------------------------------- follow-up questions on feedback */
+.fu { margin-top: var(--s3); padding-top: var(--s3); border-top: 1px solid var(--line-soft); display: grid; gap: var(--s2); }
+.fu-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.fu-chips button { font-size: .82em; padding: 5px 10px; border: 1px solid var(--line); }
+.fu-row { display: flex; gap: var(--s2); }
+.fu-row input { flex: 1; }
+.fu-thread { margin-top: var(--s3); }
+.fu-q { margin-bottom: var(--s2); }

@@ -5,7 +5,10 @@
   (AddressSanitizer can't run under the sandbox's memory limit, so Valgrind does the memory checking.)
 - Haskell: compiles with -Wall, runs HLint (style and simplification hints). QuickCheck is installed for property tests.
 - Verilog: compiles with Icarus Verilog (-Wall) and runs the testbench.
-- SQL: runs the solution against the fixture with sqlite3.
+- SQL: runs the solution against the fixture with sqlite3, and lints it with sqlfluff (on Windows via uvx: it only
+  reads the SQL text, never runs it).
+- Shell: ShellCheck (quoting, word splitting, portability: the classic shell-script bugs).
+- C also gets clang-tidy (bugprone patterns, readability) and Verilog gets Verilator's strict lint, when installed.
 
     python tools/code_quality.py "Practice/Imperative and Functional Programming/003-linked-list"
 
@@ -38,6 +41,11 @@ def sandbox(folder: Path, cmd: str) -> tuple[int, str]:
     return r.returncode, (r.stdout + r.stderr).strip()
 
 
+def need(tool: str, cmd: str) -> str:
+    """Run cmd only if the tool is installed in WSL; otherwise say so (exit 0, so it isn't reported as a finding)."""
+    return f"if command -v {tool} >/dev/null 2>&1; then {cmd}; else echo 'NOT INSTALLED: {tool}'; fi"
+
+
 def checks_for(folder: Path) -> list[tuple[str, str]]:
     names = {p.name for p in folder.iterdir()}
     c_files = sorted(n for n in names if n.endswith(".c"))
@@ -47,7 +55,11 @@ def checks_for(folder: Path) -> list[tuple[str, str]]:
         build = " ".join(sol + tests)
         out = [("Compiler warnings (-Wall -Wextra)", f"gcc -Wall -Wextra -std=c11 -fsyntax-only {' '.join(sol)}"),
                ("Static analysis (cppcheck)",
-                f"cppcheck -q --enable=warning,style,performance,portability --std=c11 {' '.join(sol)}")]
+                f"cppcheck -q --enable=warning,style,performance,portability --std=c11 {' '.join(sol)}"),
+               ("Bug patterns and readability (clang-tidy)",
+                need("clang-tidy", "clang-tidy --quiet --checks='-*,bugprone-*,clang-analyzer-*,cert-*,readability-*,"
+                     "-readability-magic-numbers,-readability-identifier-length,-cert-err33-c' "
+                     f"{' '.join(sol)} -- -std=c11 2>/dev/null"))]
         if tests:
             out += [("Undefined behaviour (UBSan) while running the public tests",
                      f"gcc -g -std=c11 -fsanitize=undefined -fno-sanitize-recover=all -o t_ub {build} -lm && ./t_ub"),
@@ -62,7 +74,12 @@ def checks_for(folder: Path) -> list[tuple[str, str]]:
                 ("Style and simplification hints (HLint)", f"hlint --no-exit-code {' '.join(sol)}")]
     v = sorted(n for n in names if n.endswith(".v") or n.endswith(".sv"))
     if v:
-        return [("Icarus Verilog compile + testbench", f"iverilog -g2012 -Wall -o t_v {' '.join(v)} && vvp -n t_v")]
+        design = [n for n in v if not n.lower().startswith("tb")] or v
+        return [("Strict lint (Verilator)", need("verilator", f"verilator --lint-only -Wall {' '.join(design)}")),
+                ("Icarus Verilog compile + testbench", f"iverilog -g2012 -Wall -o t_v {' '.join(v)} && vvp -n t_v")]
+    sh = sorted(n for n in names if n.endswith(".sh"))
+    if sh:
+        return [("Shell script pitfalls (ShellCheck)", need("shellcheck", f"shellcheck -x {' '.join(sh)}"))]
     if "solution.sql" in names:
         fixture = next((n for n in sorted(names) if n.endswith((".db", ".sqlite"))), None)
         if fixture:
@@ -70,9 +87,27 @@ def checks_for(folder: Path) -> list[tuple[str, str]]:
     return []
 
 
+def local_checks(folder: Path) -> list[tuple[str, list[str]]]:
+    """Linters that only read the file, so they're safe outside the sandbox."""
+    if (folder / "solution.sql").exists():
+        return [("SQL style and errors (sqlfluff)", ["uvx", "sqlfluff", "lint", "--dialect", "sqlite", "--disable-progress-bar",
+                                                     "--nocolor", "solution.sql"])]
+    return []
+
+
 def main():
     folder = (VAULT / sys.argv[1]) if not Path(sys.argv[1]).is_absolute() else Path(sys.argv[1])
     checks = checks_for(folder)
+    for title, cmd in local_checks(folder):
+        try:
+            r = subprocess.run(cmd, cwd=folder, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+            out = (r.stdout + r.stderr).strip()
+            print(f"## {title}: {'OK' if r.returncode == 0 else 'FINDINGS'}")
+            if out and r.returncode:
+                print(out[:3000])
+        except (OSError, subprocess.TimeoutExpired) as e:
+            print(f"## {title}: couldn't run ({e})")
+        print()
     if not checks:
         print("No extra checks for this language (tests only).")
         return
@@ -82,7 +117,8 @@ def main():
         if runs_tests:
             status = "OK" if code == 0 else f"PROBLEMS FOUND (exit {code})"
         else:
-            status = "OK" if code == 0 and not out else ("FINDINGS" if code == 0 else f"FAILED (exit {code})")
+            status = ("NOT INSTALLED YET" if out.startswith("NOT INSTALLED") else
+                      "OK" if code == 0 and not out else ("FINDINGS" if code == 0 else f"FAILED (exit {code})"))
         print(f"## {title}: {status}")
         if out:
             print(out[:3000])
