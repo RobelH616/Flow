@@ -1210,13 +1210,40 @@ def api_analytics():
     return jsonify(results.summary(rows))
 
 
+def starter_text(d: Path, sol: Path) -> str | None:
+    """The problem's original starter code, kept as .starter<ext> beside it. For older problems it's recovered from the
+    vault's history (the version the problem was created with). None if it can't be found."""
+    keep = d / f".starter{sol.suffix}"
+    if keep.exists():
+        return keep.read_text(encoding="utf-8", errors="replace")
+    try:
+        r = subprocess.run(["git", "-C", str(VAULT), "log", "--diff-filter=A", "--format=%H", "--", rel(sol)],
+                           capture_output=True, text=True, timeout=10)
+        first = r.stdout.split()[-1] if r.stdout.split() else None
+        text = subprocess.run(["git", "-C", str(VAULT), "show", f"{first}:{rel(sol)}"], capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=10).stdout if first else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if not text:   # not committed yet: the problem was just created, so the current file is the starter
+        text = sol.read_text(encoding="utf-8", errors="replace")
+    keep.write_text(text, encoding="utf-8")
+    return text
+
+
 def problems() -> list[dict]:
     out = []
     for r in VAULT.glob("Practice/*/*/README.md"):
         post = load(r)
         d = r.parent
         sol = next((f for f in sorted(d.iterdir()) if f.stem.lower() == "solution"), None)
+        runs = (d / ".runs.log").read_text(encoding="utf-8").count("\n") if (d / ".runs.log").exists() else 0
+        # solo first: AI help unlocks once their code differs from the starter and they've run the tests themselves
+        start = starter_text(d, sol) if sol else None
+        same = lambda a, b: a.replace("\r\n", "\n").strip() == b.replace("\r\n", "\n").strip()  # noqa: E731
+        edited = bool(sol) and start is not None and not same(sol.read_text(encoding="utf-8", errors="replace"), start)
         out.append({"name": d.name, "dir": rel(d), "abs": str(d), "module": d.parent.name, "readme": rel(r),
+                    "runs": runs, "solo_done": (runs > 0 and edited) or start is None or post.get("status") == "solved",
+                    "kind": post.get("kind", ""),
                     "solution": rel(sol) if sol else None, "level": post.get("level"),
                     "language": post.get("language", ""), "status": post.get("status", "open"),
                     "attempts": post.get("attempts", 0), "concepts": links_in(post.get("concepts")),

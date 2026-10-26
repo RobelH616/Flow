@@ -964,7 +964,7 @@ async function pageProblem() {
   let timer;
   const save = async () => { if (!p.solution) return; await api("/api/file", { path: p.solution, content: ed.getValue() }); $("#savestate").textContent = "saved"; };
   let busy = false;
-  const run = async () => {
+  let run = async () => {
     if (busy) return; busy = true;
     const btn = $("#run"), out = $("#out");
     btn.disabled = true; out.classList.remove("hidden");
@@ -975,7 +975,7 @@ async function pageProblem() {
   };
   // autosave only: tests run when you ask (button, Ctrl+Enter, or Ctrl+S with the box ticked)
   ed.onDidChangeModelContent(() => { $("#savestate").textContent = "unsaved"; clearTimeout(timer); timer = setTimeout(save, 1200); });
-  ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, run);
+  ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => run());
   ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, async () => { await save(); if ($("#autorun").checked) run(); });
   $("#autorun").onchange = (e) => store.set("autorun-save", e.target.checked);
   $("#run").onclick = run;
@@ -983,6 +983,18 @@ async function pageProblem() {
   restoreJob(ctx, $("#problem-job"));
   $("#check").onclick = async () => { await save(); startAction({ action: "check", dir: p.dir, context: ctx }, $("#problem-job")); };
   $("#hint").onclick = async () => { await save(); startAction({ action: "hint", dir: p.dir, context: ctx }, $("#problem-job")); };
+  // Solo first: no AI help until you've written some code and run the tests yourself (students who lean on AI
+  // early do better in practice and worse in the exam). The README's own hints stay available.
+  let solo = p.solo_done;
+  const lock = () => {
+    ["#hint", "#check"].forEach((s) => { $(s).disabled = !solo; $(s).title = solo ? "" : "Have a go first: write some code and run the tests once, then AI help unlocks"; });
+    $("#solo-note")?.remove();
+    if (!solo) $(".toolbar").insertAdjacentHTML("afterend", `<p class="small muted" id="solo-note">${icon("pencil", 13)} <b>Solo first.</b> Write your own attempt and run the tests: Hint and Review unlock after that. The hints in the problem sheet are always there.</p>`);
+  };
+  lock();
+  const runFirst = run;
+  run = async () => { await runFirst(); if (!solo && ed.getValue() !== (sol ? sol.content : "")) { solo = true; lock(); } };
+  $("#run").onclick = run;
 }
 
 // ---------------------------------------------------------------- Tutor (Claude + your lecture files)

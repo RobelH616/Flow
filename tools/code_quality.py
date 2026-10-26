@@ -77,7 +77,8 @@ def checks_for(folder: Path) -> list[tuple[str, str]]:
     v = sorted(n for n in names if n.endswith(".v") or n.endswith(".sv"))
     if v:
         design = [n for n in v if not n.lower().startswith("tb")] or v
-        return [("Strict lint (Verilator)", need("verilator", f"verilator --lint-only -Wall {' '.join(design)}")),
+        return [("Strict lint (Verilator)", need("verilator", "verilator --lint-only -Wall -Wno-BLKSEQ -Wno-DECLFILENAME -Wno-EOFNEWLINE "
+                                                                  f"{' '.join(design)}")),
                 ("Icarus Verilog compile + testbench", f"iverilog -g2012 -Wall -o t_v {' '.join(v)} && vvp -n t_v")]
     sh = sorted(n for n in names if n.endswith(".sh"))
     if sh:
