@@ -3,7 +3,7 @@
 ## Architecture (confirmed from the code)
 - **Backend:** `tools/hub/hub.py`, Flask on waitress, run with `uv run` (PEP 723 inline dependencies). Local only (127.0.0.1); `--lan` adds phone access behind a random token.
 - **Frontend:** `tools/hub/static/` holds plain JS (hash routing), with no build step. CDN libraries, pinned: marked 12.0.2, KaTeX 0.16.9, vis-network 9.1.9, Monaco 0.45.0, and (loaded only on the whiteboard) React 18.2.0 + Excalidraw 0.17.6.
-- **Data:** the Obsidian vault itself (markdown + frontmatter). The only database is `.hub/course_index.sqlite`, a rebuildable full-text index of the lecturers' files (delete it and run `python tools/course_index.py --build` to recreate it).
+- **Data:** the Obsidian vault itself (markdown + frontmatter). Databases are rebuildable indexes only: `.hub/course_index.sqlite` (the lecturers' files; `python tools/course_index.py --build`) and `.hub/vault_index.sqlite` (the vault's own notes; rebuilt automatically). Delete either to recreate it.
 - **AI:** `claude -p --model opus` runs detached, logged to `.hub/jobs/<id>.jsonl` (so jobs survive hub restarts) and billed to the logged-in claude.ai subscription (no API key). Course facts and notes come from the local page index: the matching pages are passed to a tool-less `claude -p`, and every quote is checked word-for-word against the page text. NotebookLM (unofficial `notebooklm-py` CLI, student's Google session) is optional: a fallback and for audio overviews.
 
 ## Learning loop and where each piece lives
@@ -28,6 +28,19 @@
 | Whiteboards | `pageBoard` in `app.js`, `/api/board*` | `Whiteboards/*.excalidraw` (+ `.versions/`) |
 | Undo for any job | `tools/hub/history.py` (local git checkpoints before/after each job) | `.git` in the vault (notes only, no PDFs; never pushed) |
 | Code test sandbox | `tools/sandbox_run.sh` (WSL) | `Practice/**/.runs.log` |
+| Exam blueprints (format, topic shares, traps from the real papers) | written per module; make-paper follows them | `Modules/*/Exam blueprint.md`, `Past Papers/*/README.md` |
+| Mock exams (real format, timed, locked after submit; MCQ marked instantly, no Claude) | `tools/mock.py` + `tools/mastery.py`, `/api/mock*`, Home → Mock exam | `Papers/*/<date> Mock N.md`, `.schemes/<paper> - key.json`, `results.jsonl` (source `mock`) |
+| Readiness per assessment (predicted mark + Wilson range from unseen first attempts, coverage, costliest topics) | `tools/readiness.py`, Home → Exams and deadlines | `results.jsonl` |
+| Daily session (cards → 5 interleaved MCQ → 1 problem) | `/api/session`, `#/session` | `Papers/Mixed/<date> Session.md` |
+| Coursework guard (assessed work declined without Claude) | `tools/coursework_guard.py`, `guard()` in `hub.py` | `assessed:` in `Modules/*/_Overview.md` |
+| Maths A notes-sheet advice (student writes the sheet) | `/api/notes-sheet`, `#/notes-sheet` | `Modules/Mathematics A/Notes sheet.md` |
+| Study vs build time | `tools/timelog.py`, `/api/activity` heartbeat, Home | `.hub/activity.jsonl`, git history |
+| Obsidian context for every job; Find (Ctrl+K) | `tools/vault_index.py` (FTS5 + backlinks), `/api/find` | `.hub/vault_index.sqlite` |
+| Explanations built on past attempts | `tools/topic_history.py` | `results.jsonl`, `mistakes.json`, `reviews.jsonl` |
+| One-call context for skills | `tools/snapshot.py`; `ask_course.py --many` (parallel fact checks) | — |
+| Skills track (evidence-levelled) | `tools/skills.py`, `#/skills` | `Progress/skills.json`, `Progress/Skills.md` |
+| Lecture style guides | measured from the lecturers' code | `Modules/*/Style guide.md` |
+| Claude usage meter | `note_usage()` in `hub.py`, `/api/usage` | `.hub/usage.jsonl` |
 
 ## Flashcards: what was preserved, and how to roll back
 - Cards are still the `Question::Answer` lines under `#flashcards` in concept notes; `:::` makes a two-way card. The scheduler never edits notes.
@@ -56,13 +69,14 @@
 | sympy | 1.13+ | BSD | computing exact answers (logic, K-maps, numbers, relations, sets) | — |
 | genanki | 0.13+ | MIT | Anki export | — |
 | WSL apt: valgrind, cppcheck, hlint, iverilog, sqlite3, libghc-quickcheck2-dev | Ubuntu repo | GPL / GPL / BSD / GPL / public domain / BSD | deeper code checks, Verilog and SQL problems, property tests | `wsl -u root apt remove ...` |
+| WSL apt: shellcheck 0.11, clang-tidy 21, verilator 5.032 (installed 2026-10-26) | Ubuntu repo | GPL-3 / Apache-2.0 (LLVM) / LGPL-3 | shell, C and Verilog lint in `code_quality.py` (lecture-style warnings switched off) | `wsl -u root apt remove shellcheck clang-tidy verilator` |
+| sqlfluff (via `uvx`, Windows) | latest 3.x | MIT | SQL lint (layout/capitalisation rules off); reads SQL only | nothing installed permanently |
+| Playwright (via `uv run --with playwright`, already used by the sync) | 1.45+ | Apache-2.0 | screenshots while building; smoke tests later (Phase 4) | — |
 | notebooklm-py | 0.8.5 | MIT | optional NotebookLM access (unofficial API, may break) | not needed: the local index does fact checks |
 | flask / waitress / python-frontmatter | latest 3.x / 3.x / 1.x | BSD / ZPL / MIT | backend | — |
 
 ## Tests
+Everything, in one command (87 tests on 2026-10-26; Git Bash):
 ```
-uvx --with fsrs==6.3.2 pytest -q tools/hub/test_srs.py
-uvx pytest -q tools/test_cardgate.py tools/test_proposals.py tools/test_mistakes.py tools/test_results.py tools/test_course_index.py tools/hub/test_planner.py
-uvx --with sympy pytest -q tools/test_verify_math.py
-uvx --with flask --with waitress --with python-frontmatter --with fsrs==6.3.2 pytest -q tools/hub/test_sequence.py
+uvx --with flask --with waitress --with python-frontmatter --with fsrs==6.3.2 --with sympy pytest -q -p no:cacheprovider $(ls tools/test_*.py tools/hub/test_*.py)
 ```
