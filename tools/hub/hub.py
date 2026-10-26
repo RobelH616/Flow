@@ -46,6 +46,7 @@ import topic_history  # noqa: E402  (what they've already done on a topic: answe
 import coursework_guard  # noqa: E402  (never help with assessed coursework)
 import mock  # noqa: E402  (instant marking of multiple-choice mocks)
 import readiness  # noqa: E402  (predicted mark, coverage and weak spots per assessment)
+import timelog  # noqa: E402  (study time vs time spent building the hub)
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -926,8 +927,15 @@ def api_overview():
         "problems": [p for p in problems() if p["status"] != "solved"][:5],
         "inbox": sorted(x.name for x in (VAULT / "00 Inbox").iterdir() if not x.name.startswith(".")),
         "material": material_feed(), "last_sync": sync.get("last_run"), "sync_notes": sync.get("notes", []),
-        "today": str(dt.date.today()),
+        "today": str(dt.date.today()), "time": timelog.week(VAULT),
     })
+
+
+@app.post("/api/activity")
+def api_activity():
+    """One-minute heartbeat from an active study page (tools/timelog.py)."""
+    timelog.log_activity(VAULT, str(request.get_json().get("page", ""))[:30])
+    return jsonify({"ok": True})
 
 
 @app.get("/api/concepts")
@@ -1095,6 +1103,42 @@ def ensure_mock(module: str) -> str | None:
         return mock_generating(module)
     return start_job(f"Mock exam: {module}", MOCK_PROMPT.format(m=module), kind="mock", context=f"mock:{module}",
                      extra={"module": module})
+
+
+# ---------------------------------------------------------------- Maths A notes sheet (the student writes it; the hub advises)
+NOTES_SHEET = "Modules/Mathematics A/Notes sheet.md"
+
+
+@app.get("/api/notes-sheet")
+def api_notes_sheet():
+    """What earns a place on the one double-sided A4 sheet, from the student's own evidence: repeated and open
+    mistakes, flashcards they keep missing, weakest topics. Plus the sheet's version history (git)."""
+    module = "Mathematics A"
+    ms = [m for m in mistake_log.load(VAULT) if m.get("module") == module and m["status"] != "fixed"]
+    ms.sort(key=lambda m: (-m.get("repeats", 0), m["date"]))
+    weak = sorted((c for c in concepts() if c["module"] == module and c["mastery"] is not None and c["mastery"] < 80),
+                  key=lambda c: c["mastery"])[:8]
+    misses: dict[str, int] = {}
+    log = VAULT / "Progress" / "flashcards" / "reviews.jsonl"
+    if log.exists():
+        for l in log.read_text(encoding="utf-8").splitlines():
+            e = json.loads(l) if l.strip() else {}
+            a = e.get("after") or {}
+            if e.get("grade") == "again" and a.get("path", "").startswith(f"Modules/{module}/"):
+                misses[a.get("q", "")] = misses.get(a.get("q", ""), 0) + 1
+    sheet = VAULT / NOTES_SHEET
+    versions = []
+    try:
+        r = subprocess.run(["git", "-C", str(VAULT), "log", "--format=%h|%ad|%s", "--date=format:%Y-%m-%d %H:%M", "--", NOTES_SHEET],
+                           capture_output=True, text=True, encoding="utf-8", timeout=10)
+        versions = [dict(zip(("id", "date", "msg"), l.split("|", 2))) for l in r.stdout.splitlines()]
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    text = sheet.read_text(encoding="utf-8") if sheet.exists() else ""
+    return jsonify({"mistakes": [{k: m.get(k) for k in ("concept", "question", "mine", "expected", "why", "repeats")} for m in ms[:10]],
+                    "weak": [{"name": c["name"], "path": c["path"], "mastery": c["mastery"]} for c in weak],
+                    "misses": sorted(([q, n] for q, n in misses.items() if q), key=lambda x: -x[1])[:8],
+                    "sheet": {"path": NOTES_SHEET, "exists": sheet.exists(), "words": len(text.split())}, "versions": versions})
 
 
 # ---------------------------------------------------------------- Daily session (cards → 5 interleaved questions → 1 problem)
@@ -1658,6 +1702,14 @@ def api_action():
         "inbox": ("Process inbox", "Use the study-lecture skill to process everything in '00 Inbox/'."),
         "explainers": ("Find explainers", f"Use the topic-explainers skill for '{topic}' ({module_or_all(m)})."),
         "weekly": ("Weekly review", "Run the weekly-review skill."),
+        "notes_sheet": ("Notes sheet advice", "The Maths A exam allows ONE double-sided A4 sheet of notes, which the student writes "
+                        "themselves. Advise what earns a place on it; do NOT write the sheet. Use their evidence first: "
+                        "`python tools/mistakes.py list --open`, Maths A results and weak topics (`python tools/snapshot.py "
+                        "--module \"Mathematics A\"`), and their current sheet if `Modules/Mathematics A/Notes sheet.md` exists. "
+                        "Then for each suggestion (rules they misapply, e.g. natural-deduction rule names and scope notation; "
+                        "definitions they confuse; notation conventions) check the lecture wording with ONE "
+                        "`python tools/ask_course.py --module \"Mathematics A\" --many ...` call and cite file + page. Rank by "
+                        "marks at stake, say what to leave OFF (things they reliably know), and keep it to what fits on two sides."),
     }
     if a not in prompts:
         abort(400, "unknown action")

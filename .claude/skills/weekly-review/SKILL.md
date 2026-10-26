@@ -19,6 +19,7 @@ May run unattended (`claude -p`), so don't ask questions. Make sensible choices 
    - **This week**: lectures, with a 5-line summary per module (read this week's lecture pages from `Modules/<Module>/Sources/` via `tools/course_index.py`)
    - **Progress**: concepts whose mastery moved (from the log), the current weakest 5, and still-unmarked papers or open problems
    - **Skills**: level changes this week (from `Progress/skills.json`), the skill with no recent practice, and the current project milestone if a Project mentor chat exists in `Chats/`
+   - **Study vs build**: `python -c "import sys; sys.path.insert(0,'tools'); import timelog; from pathlib import Path; print(timelog.week(Path('.')))"` gives this week's study minutes (hub heartbeats) and hub-building minutes (commits to tools/ and .claude/). If building outweighs studying, say so plainly at the top of the sheet.
    - **Last week's plans**: the "what I'll change" answers from `Progress/wrappers.jsonl`, and whether this week's results show they did it
    - **To do**: links to the new paper and problems, plus "review flashcards daily"
 6. **Self-improve.** Review this week's notes, the student's edits to them, marked papers, and how many hints and attempts coding problems took. Then rewrite only `## Learned preferences` in `CLAUDE.md`: explanation style, question types they handle well or badly, which difficulty level keeps them challenged but not stuck, note length and format, and topics they keep returning to. Keep it under 25 bullets, replacing stale ones. Never edit other sections.

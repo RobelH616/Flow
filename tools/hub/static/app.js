@@ -302,11 +302,38 @@ async function pageSession() {
   $$("[data-step]").forEach((a) => a.addEventListener("click", () => setSession({ current: +a.dataset.step, [["", "cards", "questions", "problem"][+a.dataset.step]]: true })));
   if (!s.set) setTimeout(() => { if (location.hash.startsWith("#/session")) pageSession(); }, 30000);
 }
+// study-time heartbeat: one ping a minute while the page is visible and you've interacted in the last 2 minutes
+let lastActive = Date.now();
+["pointerdown", "keydown", "scroll", "touchstart"].forEach((e) => addEventListener(e, () => (lastActive = Date.now()), { passive: true }));
+setInterval(() => {
+  if (document.visibilityState !== "visible" || Date.now() - lastActive > 120000) return;
+  const page = (location.hash.replace(/^#\//, "").split("?")[0]) || "home";
+  api("/api/activity", { page }).catch(() => {});
+}, 60000);
 // a slim bar on the cards/paper/problem pages while a session is running, so it's one tap back
 function sessionBar() {
   const s = sessionState();
   if (!(s.active && s.date === todayKey()) || location.hash.startsWith("#/session") || location.hash.startsWith("#/home") || location.hash === "") return;
   view.insertAdjacentHTML("afterbegin", `<a class="sess-bar small" href="#/session">${icon("arrow", 13)} Today's session · step ${s.current || 1} of 3 · back to the session</a>`);
+}
+
+// ---------------------------------------------------------------- Maths A notes sheet: advice from evidence; the student writes it
+async function pageNotesSheet() {
+  const s = await api("/api/notes-sheet");
+  const sheetLink = s.sheet.exists ? `<a class="btn" href="#/note?path=${encodeURIComponent(s.sheet.path)}">Open my sheet (${s.sheet.words} words)</a>` : "";
+  view.innerHTML = `<div class="head"><div><div class="eyebrow">Mathematics A exam</div><h1>Notes sheet</h1></div><div class="row">${sheetLink}
+      ${ON_PC ? `<a class="btn ghost" href="${obsidianLink(s.sheet.path)}">${s.sheet.exists ? "Edit" : "Start it"} in Obsidian</a>` : ""}</div></div>
+    <p class="small muted" style="margin-top:-12px;max-width:760px">The exam allows one double-sided A4 sheet. <b>You write it</b>: deciding what goes on it is revision in itself. This page shows what your own results say deserves the space. Write it in Obsidian at <code>${esc(s.sheet.path)}</code> (then copy it by hand or print it); every saved version is kept.</p>
+    <div class="cols"><div class="stack">
+      <div class="card"><h2>Mistakes you're still making</h2>${s.mistakes.length ? `<ul class="list small">${s.mistakes.map((m) => `<li><div><b>${esc(m.concept)}</b>${m.repeats ? ` <span class="tag weak">repeated</span>` : ""}<div class="faint">${esc(m.question)}: you put ${esc(m.mine)}, answer ${esc(m.expected)}${m.why ? ` · ${esc(m.why)}` : ""}</div></div></li>`).join("")}</ul>` : '<p class="small muted">None recorded yet. Do Maths A mocks and worksheets: the mistakes they reveal are the best candidates for the sheet.</p>'}</div>
+      <div class="card"><h2>Flashcards you keep missing</h2>${s.misses.length ? `<ul class="list small">${s.misses.map(([q, n]) => `<li><span>${esc(q)}</span><b>${n}×</b></li>`).join("")}</ul>` : '<p class="small muted">None yet.</p>'}</div>
+    </div><div class="stack">
+      <div class="card"><h2>Weakest topics</h2>${s.weak.length ? `<ul class="list small">${s.weak.map((c) => `<li><a href="#/topic?path=${encodeURIComponent(c.path)}">${esc(c.name)}</a><b>${Math.round(c.mastery)}%</b></li>`).join("")}</ul>` : '<p class="small muted">No Maths A topic tested yet.</p>'}</div>
+      <div class="card"><h2>Cited advice</h2><p class="small muted">Claude ranks what to include by marks at stake, checks the wording against the lecture notes (file + page), and says what to leave off. It doesn't write the sheet.</p><button id="ns-ask">Get advice</button><div id="ns-job" style="margin-top:10px"></div></div>
+      <div class="card"><h2>Versions</h2>${s.versions.length ? `<ul class="list small">${s.versions.map((v) => `<li><span>${esc(v.date)}</span><span class="faint">${esc(v.msg)}</span></li>`).join("")}</ul>` : '<p class="small muted">No versions yet: they appear as you edit the sheet.</p>'}</div>
+    </div></div>`;
+  restoreJob("notes-sheet", $("#ns-job"));
+  $("#ns-ask").onclick = () => startAction({ action: "notes_sheet", module: "Mathematics A", context: "notes-sheet" }, $("#ns-job"));
 }
 
 // One assessment: days left, then readiness from unseen first attempts only (never fake precision)
@@ -320,7 +347,8 @@ function readinessRow(d) {
   return `<div class="deadline"><div class="days ${d.days <= 7 ? "soon" : ""}">${d.days <= 0 ? "today" : d.days + "d"}</div>
     <div style="flex:1"><div class="small" style="font-weight:500">${esc(d.name)}</div><div class="small faint">${esc(d.module)} · ${esc(d.date)}${d.weight ? " · " + esc(d.weight) : ""}</div>
     ${examLike ? `<div class="small" style="margin-top:4px">${pred}</div>
-      <div class="small faint">${r.covered || 0}/${r.topics || 0} topics tried under exam conditions${cost ? ` · costing most: ${cost}` : ""}</div>` : ""}</div></div>`;
+      <div class="small faint">${r.covered || 0}/${r.topics || 0} topics tried under exam conditions${cost ? ` · costing most: ${cost}` : ""}</div>` : ""}
+    ${d.module === "Mathematics A" && examLike ? `<a class="small" href="#/notes-sheet">Notes sheet advice ${icon("arrow", 11)}</a>` : ""}</div></div>`;
 }
 
 // Mock exams: one tap per module; a fresh unseen mock is kept ready in the background
@@ -374,6 +402,7 @@ async function pageHome() {
   <div class="head page-head"><div><div class="eyebrow">${esc(today)}</div><h1>Today</h1></div>
     <div class="row"><button id="b-sync">${icon("refresh", 14)} Check for new slides</button><a class="btn primary" href="#/session">${icon("play", 13)} Start session</a></div></div>
   <div id="home-job"></div>
+  ${o.time ? `<p class="small ${o.time.warning ? "" : "muted"}" style="margin:-10px 0 16px">This week: <b>${o.time.study} min studying</b> · ${o.time.build} min building the hub${o.time.warning ? ` · <b>building is ahead of studying: the hub only raises marks when it's used.</b>` : ""}</p>` : ""}
   ${o.sync_notes.length ? `<div class="notice">${o.sync_notes.map((n) => `<div class="row">${icon("alert", 15)} <span>${esc(n)}</span></div>`).join("")}</div>` : ""}
   <div class="cols">
     <div class="stack">
@@ -1430,7 +1459,7 @@ async function pageUsage() {
 }
 loadUsage(); setInterval(loadUsage, 60000);
 
-const routes = { session: pageSession, worksheet: pageWorksheet, skills: pageSkills, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
+const routes = { "notes-sheet": pageNotesSheet, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
   code: pageCode, problem: pageProblem, tutor: pageTutor, cards: pageCards, activity: pageActivity };
 const tabOf = { worksheet: "topics", topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
 async function route() {
