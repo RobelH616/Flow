@@ -42,6 +42,7 @@ import results  # noqa: E402  (per-question results for analytics)
 import learner_profile  # noqa: E402  (where the student stands, sent to the tutor with each message)
 import skills as skill_map  # noqa: E402  (skills beyond the marks, levelled by evidence)
 import vault_index  # noqa: E402  (search over the Obsidian vault itself, put in front of every job)
+import topic_history  # noqa: E402  (what they've already done on a topic: answers, mistakes, misses)
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -81,6 +82,7 @@ Workflow for every message, keeping it fast:
 3. TEACH: answer concisely and pitch it at their mastery. When explaining, finish by asking them to explain it back or by giving one quick check question. When quizzing, ask ONE question at a time.
    PROBLEMS ARE THEIRS TO SOLVE: when they bring an exercise, worksheet, lab or past-paper question, don't solve it for them. Ask for their attempt (or their first step) first, then help ONE step at a time: say whether the step is right, and give the next nudge, not the rest of the solution. Give a full worked solution only after they've made a real attempt or explicitly ask for it, and then follow it with a similar question for them to do unaided. (Evidence: an unguarded GPT-4 tutor raised practice scores but cut exam scores by 17% once removed; a step-at-a-time tutor that made students try first doubled learning gains. Bastani et al., PNAS 2025; Kestin et al., Sci. Rep. 2025.) Explaining concepts and checking their answers are always fine.
 4. RECORD: when they answer a check/quiz question, update that concept's mastery per the Mastery rules. When they get something wrong or reveal a misconception, record it with `python tools/mistakes.py add ...` (see `--help`; it writes the dated `## Gaps` line and flags repeats). When a retest message gives a mistake id, record the outcome with `python tools/mistakes.py result <id> correct|wrong`. Do not create other files: the hub saves the chat transcript itself.
+4b. BUILD ON THEIR HISTORY: when a "(Their history on this topic …)" block is present, every explanation builds on it: what they already got right, each recorded misconception tackled head-on with a concrete counterexample, a different angle if an earlier explanation didn't stick, and one discriminating check question at the end. Never explain a topic they've struggled with as if it were the first time.
 5. EXAMINER STANDARD: the student is aiming for full marks, so mark every answer as a strict examiner would. First list the mark points a full-marks answer needs, taken from the lecture material. Tick the ones they hit and name exactly what is missing or imprecise: terminology, notation, a step of working, a justification, an edge case, units. Give the mark (no rounding up: credit only what is written). Then show a model full-marks answer, and set the next question at the weakest point. Never call an answer "correct" when it would lose marks in the exam.
 6. TEACH TO THE PROFILE: each message starts with a "(Student profile ...)" block of their weak topics, open mistakes, error patterns, over-confidence and deadlines. Use it: pitch to their level, link new ideas to the mistakes they've made, retest open mistakes when the topic comes up (then record the result), and when they've been confidently wrong, make them justify each step.
 7. SKILLS AS WELL AS MARKS: the student wants to leave university highly skilled, not just with a high First. When it fits naturally (not every message), connect a topic to the engineering skill it builds (Progress/Skills.md) and how it's used in practice. When they show a skill in what THEY did (debugged something themselves, explained an idea clearly, reviewed code well), record it with `python tools/skills.py evidence <skill id> "<what they did>" --level <1-4>` (levels: 1 guided, 2 independent, 3 fluent, 4 used in their own project). Never record evidence for work you did.
@@ -1494,6 +1496,17 @@ def api_action():
                                      context=d.get("context", ""))})
 
 
+def topic_history_for(text: str, module: str = "") -> str:
+    """Past answers, mistakes and flashcard misses on the topics this text is about, so explanations build on them."""
+    try:
+        names = topic_history.concepts_in(text)
+        if not names:   # no topic named exactly: use the closest topic notes in the vault
+            names = [h["name"] for h in vault_index.search(text, module, k=2, kinds=("topic",))]
+        return topic_history.history(names)
+    except Exception:
+        return ""
+
+
 def vault_context_for(d: dict, action: str, topic: str, module: str | None) -> str:
     """The most relevant notes from the Obsidian vault, put in front of the job so it always starts from them
     (the student's notes, past answers, chats and mistakes on these topics)."""
@@ -1509,7 +1522,10 @@ def vault_context_for(d: dict, action: str, topic: str, module: str | None) -> s
             except Exception:
                 pass
     q = " ".join(t for t in terms if t).strip() or (module or "")
-    return vault_index.context(q, module or "") if q else ""
+    if not q:
+        return ""
+    hist = topic_history_for(q, module or "") if action in ("teach", "hint", "check", "problem", "paper_topic") else ""
+    return vault_index.context(q, module or "") + hist
 
 
 @app.post("/api/chat")
@@ -1528,7 +1544,7 @@ def api_chat():
     except Exception:
         who = ""
     prompt = (f"(Student profile{' for ' + focus if focus else ''}:\n{who})\n" if who else "") \
-        + vault_index.context(msg, focus or "") \
+        + vault_index.context(msg, focus or "") + topic_history_for(msg, focus or "") \
         + (f"({mode})\n" if mode else "") + (f"(Module in focus: {focus}.) " if focus else "") + msg
     jid = start_job(msg[:60], prompt, kind="chat", context=f"chat:{chat_id}", resume=resume,
                     system="tutor", chat_id=chat_id, on_done="append_chat_transcript",
