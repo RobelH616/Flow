@@ -95,7 +95,7 @@ def local_checks(folder: Path) -> list[tuple[str, list[str]]]:
         return [("SQL style and errors (sqlfluff)", ["uvx", "sqlfluff", "lint", "--dialect", "sqlite", "--disable-progress-bar",
                                                      "--nocolor",
                                                      # skip pure layout/capitalisation rules; keep ambiguity, aliasing, structure
-                                                     "--exclude-rules", "LT,CP", "solution.sql"])]
+                                                     "--exclude-rules", "layout,capitalisation", "solution.sql"])]
     return []
 
 
