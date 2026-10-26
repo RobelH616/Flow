@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import math
+import re
 from pathlib import Path
 
 HORIZON = 42          # days: a deadline further away than this doesn't raise urgency yet
@@ -31,14 +32,20 @@ def save_state(vault: Path, s: dict):
     f.write_text(json.dumps(s, indent=1), encoding="utf-8")
 
 
+def weight_of(d: dict) -> float:
+    """The assessment's share of the unit as a fraction ('50%' → 0.5); practice (0%) still counts a little."""
+    m = re.match(r"\s*(\d+(?:\.\d+)?)\s*%", str(d.get("weight", "")))
+    return max(0.15, float(m.group(1)) / 100) if m else 0.5
+
+
 def urgency(module: str, deadlines: list[dict]) -> tuple[float, str]:
-    """1 = no deadline soon; up to 3 as an assessed deadline gets close. Practice (0%) deadlines count half."""
+    """1 = no deadline soon; rises as a deadline gets close, in proportion to how much of the unit it's worth
+    (× the unit's credits when recorded): a 100% exam pulls harder than a 10% assignment or a 0% formative."""
     best, why = 1.0, ""
     for d in deadlines:
         if d["module"] != module or d["days"] < 0 or d["days"] > HORIZON:
             continue
-        practice = str(d.get("weight", "")).startswith("0%")
-        u = 1 + (1 if practice else 2) * (1 - d["days"] / HORIZON)
+        u = 1 + 2 * weight_of(d) * (d.get("credits") or 20) / 20 * (1 - d["days"] / HORIZON)
         if u > best:
             best, why = u, f"{d['name']} in {d['days']} day{'s' if d['days'] != 1 else ''}"
     return best, why

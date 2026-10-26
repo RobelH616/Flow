@@ -45,6 +45,7 @@ import vault_index  # noqa: E402  (search over the Obsidian vault itself, put in
 import topic_history  # noqa: E402  (what they've already done on a topic: answers, mistakes, misses)
 import coursework_guard  # noqa: E402  (never help with assessed coursework)
 import mock  # noqa: E402  (instant marking of multiple-choice mocks)
+import readiness  # noqa: E402  (predicted mark, coverage and weak spots per assessment)
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -908,6 +909,10 @@ def api_overview():
         m["avg"] = round(sum(tested) / len(tested)) if tested else None
         m["bands"] = {b: sum(c["band"] == b for c in mc) for b in ("weak", "shaky", "strong", "untested")}
     deadlines = upcoming_deadlines(mods)
+    rows = results.load(VAULT)
+    for d in deadlines:   # readiness per assessment, from unseen first attempts under exam conditions only
+        d["readiness"] = readiness.readiness(d["module"], rows, readiness.topics_of(VAULT, d["module"]))
+        d["mock"] = d["module"] in MOCK_MODULES
     focus = sorted([c for c in cs if c["tested"] or c["due"] or c["gaps"]], key=priority, reverse=True)[:6]
     sync = {}
     if (STATE / "sync.json").exists():

@@ -83,3 +83,10 @@ def test_no_skill_session_right_before_an_assessment():
     exam = [{"module": "CA", "name": "Formative", "days": 2, "weight": "0%"}]
     p = planner.build([], exam, 0, [], set(), 120, set(), set(), dt.date(2026, 10, 26), (), sk)
     assert not any(s["kind"] == "skill" for s in p["sessions"])
+
+
+def test_heavier_assessment_pulls_harder():
+    big, _ = planner.urgency("A", [{"module": "A", "name": "Exam", "days": 10, "weight": "100%"}])
+    small, _ = planner.urgency("A", [{"module": "A", "name": "Assignment", "days": 10, "weight": "10%"}])
+    practice, _ = planner.urgency("A", [{"module": "A", "name": "Formative", "days": 10, "weight": "0% (practice)"}])
+    assert big > small > 1 and small >= practice > 1

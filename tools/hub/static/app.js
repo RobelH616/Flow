@@ -275,6 +275,20 @@ const PLAN_PROMPTS = {
   practise: (s) => `Exam practice on ${s.concept}: set me exam-style questions one at a time and mark them strictly.`,
   recall: (s) => `Quick retrieval practice on ${s.concept}: 3 short questions of different types, one at a time, no notes.`,
 };
+// One assessment: days left, then readiness from unseen first attempts only (never fake precision)
+function readinessRow(d) {
+  const r = d.readiness || {};
+  // coursework is yours alone (the hub stays out of it), so readiness is shown for exams, tests and formatives only
+  const examLike = !/coursework|assignment/i.test(d.name || "");
+  const pred = r.enough ? `Predicted <b>${r.predicted}%</b> <span class="faint">(likely ${r.low}–${r.high}%)</span>`
+    : `<span class="faint">Prediction after 20 unseen exam questions (${r.questions || 0} so far)</span>`;
+  const cost = (r.costing || []).map((c) => `<a href="#/topic?path=${encodeURIComponent(`Modules/${d.module}/Concepts/${c.concept}.md`)}">${esc(c.concept)}</a>`).join(", ");
+  return `<div class="deadline"><div class="days ${d.days <= 7 ? "soon" : ""}">${d.days <= 0 ? "today" : d.days + "d"}</div>
+    <div style="flex:1"><div class="small" style="font-weight:500">${esc(d.name)}</div><div class="small faint">${esc(d.module)} · ${esc(d.date)}${d.weight ? " · " + esc(d.weight) : ""}</div>
+    ${examLike ? `<div class="small" style="margin-top:4px">${pred}</div>
+      <div class="small faint">${r.covered || 0}/${r.topics || 0} topics tried under exam conditions${cost ? ` · costing most: ${cost}` : ""}</div>` : ""}</div></div>`;
+}
+
 // Mock exams: one tap per module; a fresh unseen mock is kept ready in the background
 async function drawMocks() {
   const el = $("#mocks"); if (!el) return;
@@ -345,9 +359,7 @@ async function pageHome() {
           <div class="checks"><span class="${a.obsidian ? "ok" : "bad"}">${icon(a.obsidian ? "check" : "x", 12)} Obsidian</span><span class="${a.notebooklm ? "ok" : "faint"}" title="optional: only used for audio overviews">${icon(a.notebooklm ? "check" : "minus", 12)} NotebookLM</span><span class="${a.unit ? "ok" : "faint"}">${a.unit ? icon("check", 12) : icon("clock", 12)} Notes</span></div></li>`).join("") || '<li class="empty">Nothing new since the last check.</li>'}</ul></div>
     </div>
     <div class="stack">
-      <div class="card"><h2>Deadlines</h2>${o.deadlines.map((d) => `
-        <div class="deadline"><div class="days ${d.days <= 7 ? "soon" : ""}">${d.days <= 0 ? "today" : d.days + "d"}</div>
-        <div><div class="small" style="font-weight:500">${esc(d.name)}</div><div class="small faint">${esc(d.module)} · ${esc(d.date)}</div></div></div>`).join("") || '<div class="empty">None recorded.</div>'}</div>
+      <div class="card"><h2>Exams and deadlines</h2>${o.deadlines.map((d) => readinessRow(d)).join("") || '<div class="empty">None recorded.</div>'}</div>
       <div class="card"><div class="head"><h2>Focus next</h2><a class="small" href="#/mistakes">Mistakes ${icon("arrow", 12)}</a></div>
         <div class="chips">${o.focus.map(chip).join("") || '<div class="empty">Do a paper or quiz to find your weak spots.</div>'}</div></div>
       <div class="card"><h2>Open work</h2><ul class="list">
