@@ -47,6 +47,7 @@ import coursework_guard  # noqa: E402  (never help with assessed coursework)
 import mock  # noqa: E402  (instant marking of multiple-choice mocks)
 import readiness  # noqa: E402  (predicted mark, coverage and weak spots per assessment)
 import timelog  # noqa: E402  (study time vs time spent building the hub)
+import roadmap  # noqa: E402  (the master's roadmap checklist in Progress/Roadmap.md)
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -841,6 +842,33 @@ def recent_lectures() -> set[str]:
 def api_skills():
     return jsonify({"skills": skill_map.summary(VAULT), "levels": skill_map.LEVELS, "level_help": skill_map.LEVEL_HELP})
 
+
+
+@app.get("/api/roadmap")
+def api_roadmap():
+    """The master's roadmap note, its tasks in order, progress per section and which term is now."""
+    p = VAULT / roadmap.NOTE
+    if not p.exists():
+        return jsonify({"exists": False, "path": roadmap.NOTE})
+    post = load(p)
+    ts = roadmap.tasks(p.read_text(encoding="utf-8"))
+    terms, now = roadmap.terms(post.get("terms"), ts)
+    return jsonify({"exists": True, "path": roadmap.NOTE, "title": str(post.get("title") or p.stem),
+                    "goal": str(post.get("goal") or ""), "content": post.content,
+                    "tasks": [{k: t[k] for k in ("i", "text", "done", "h2", "h3")} for t in ts],
+                    "sections": roadmap.sections(ts), "terms": terms, "now": now})
+
+
+@app.post("/api/roadmap/toggle")
+def api_roadmap_toggle():
+    b = request.get_json(force=True)
+    try:
+        roadmap.toggle(VAULT / roadmap.NOTE, int(b["index"]), str(b["text"]), bool(b["done"]))
+    except roadmap.Conflict as e:
+        abort(409, str(e))
+    except FileNotFoundError:
+        abort(404)
+    return jsonify({"ok": True})
 
 @app.get("/api/usage")
 def api_usage():

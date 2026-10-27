@@ -404,3 +404,25 @@ a.ts { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric
 .sess-bar { display: flex; align-items: center; gap: 6px; margin: -8px 0 var(--s4); padding: 8px 12px; border: 1px solid var(--line);
   border-radius: var(--r); background: var(--panel); color: var(--ink); width: fit-content; }
 .sess-bar:hover { text-decoration: none; background: var(--hover); }
+
+/* ---------------------------------------------------------------- roadmap (Progress/Roadmap.md) */
+.rm-terms { list-style: none; padding: 0; margin: 0 0 var(--s5); display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px; }
+.rm-terms button { width: 100%; display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 10px; border-radius: var(--r); text-align: left; line-height: 1.2; }
+.rm-terms button.past { opacity: .55; }
+.rm-terms button.here { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.rm-terms button.here .u-bar span { background: var(--accent); }
+.rm-lbl { font-weight: 600; font-size: .9em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rm-terms .u-bar { height: 4px; margin: 2px 0 0; }
+.rm-check { list-style: none; padding: 0; margin: 0; }
+.rm-check li { display: flex; gap: var(--s3); align-items: flex-start; padding: 9px 0; border-bottom: 1px solid var(--line-soft); }
+.rm-check li:last-child { border-bottom: none; }
+.rm-check label { cursor: pointer; margin: 0; font-size: 1em; font-weight: 400; color: var(--ink); display: block; }
+.rm-prog .bar-label { color: var(--ink); }
+.rm-prog .bar-label:hover { color: var(--accent); }
+.rm-check li.done label { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--faint); }
+.rm-check input, .md li.rm-task > input { margin-top: 4px; accent-color: var(--strong); cursor: pointer; flex: none; }
+.md li.rm-task { list-style: none; margin-left: -1.3em; }
+.md li.rm-task > input { margin-right: 8px; }
+.md li.rm-task.done { color: var(--muted); }
+#rm-note h2 { scroll-margin-top: 16px; } #rm-note h3 { scroll-margin-top: 16px; }
+@media (max-width: 900px) { .rm-terms { grid-template-columns: repeat(4, minmax(0, 1fr)); } }

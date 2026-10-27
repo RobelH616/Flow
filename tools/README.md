@@ -39,6 +39,7 @@
 | Explanations built on past attempts | `tools/topic_history.py` | `results.jsonl`, `mistakes.json`, `reviews.jsonl` |
 | One-call context for skills | `tools/snapshot.py`; `ask_course.py --many` (parallel fact checks) | — |
 | Skills track (evidence-levelled) | `tools/skills.py`, `#/skills` | `Progress/skills.json`, `Progress/Skills.md` |
+| Master's roadmap (AI/ML master's plan: terms, projects, reading; ticks save to the note) | `tools/roadmap.py`, `/api/roadmap*`, `#/roadmap` | `Progress/Roadmap.md` (`terms:` frontmatter sets the term dates) |
 | Lecture style guides | measured from the lecturers' code | `Modules/*/Style guide.md` |
 | Claude usage meter | `note_usage()` in `hub.py`, `/api/usage` | `.hub/usage.jsonl` |
 

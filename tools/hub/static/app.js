@@ -57,6 +57,7 @@ const ICON_PATHS = {
   panel: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>',
   info: '<circle cx="12" cy="12" r="9.5"/><path d="M12 16v-4M12 8h.01"/>',
   arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  map: '<path d="M14.1 6.3 9.9 3.7a2 2 0 0 0-1.8 0L3.6 6A1 1 0 0 0 3 7v13a1 1 0 0 0 1.4.9l4.7-2.3a2 2 0 0 1 1.8 0l4.2 2.6a2 2 0 0 0 1.8 0l4.5-2.3A1 1 0 0 0 21 18V5a1 1 0 0 0-1.4-.9l-4.7 2.3a2 2 0 0 1-1.8-.1z"/><path d="M15 5.8v15M9 3.2v15"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
 };
 const icon = (name, size = 16) => `<svg class="i" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name] || ""}</svg>`; // bumps on every navigation so stale pollers stop
@@ -1401,6 +1402,54 @@ async function pageSkills() {
     toTutor(`I want to build a small portfolio project that develops '${s.name}' (my level ${s.level}). Suggest 2-3 project ideas that fit what I've learned so far, then help me plan the one I pick.`, "project", s.unit || ""); }));
 }
 
+// ---------------------------------------------------------------- Master's roadmap (Progress/Roadmap.md is the source; ticks save back to it)
+async function pageRoadmap() {
+  const draw = async () => {
+    const r = await api("/api/roadmap");
+    if (!r.exists) { view.innerHTML = `<div class="head"><h1>Roadmap</h1></div><div class="card empty">No roadmap yet: add <code>${esc(r.path)}</code> to the vault.</div>`; return; }
+    const done = r.tasks.filter((t) => t.done).length, total = r.tasks.length;
+    const now = r.terms.find((t) => t.state === "now") || r.terms.find((t) => t.state === "ahead");
+    const nowTasks = now ? r.tasks.filter((t) => t.h3.startsWith(now.heading)) : [];
+    const daysLeft = now ? Math.max(0, Math.ceil((new Date(now.to + "T23:59:59") - new Date()) / 864e5)) : 0;
+    const bar = (d, n) => `<span class="u-bar"><span style="width:${n ? Math.round((d / n) * 100) : 0}%"></span></span>`;
+    const tracks = {};
+    r.tasks.forEach((t) => { if (t.h2 === "Term-by-term plan") return; const k = tracks[t.h2] ||= { done: 0, total: 0 }; k.total++; k.done += t.done; });
+    view.innerHTML = `<div id="rm">
+      <div class="head page-head"><div><div class="eyebrow">Master's plan · ${done} of ${total} done</div><h1>${esc(r.title)}</h1></div>
+        <div class="row">${ON_PC ? `<a class="btn ghost" href="${obsidianLink(r.path)}">Edit in Obsidian</a>` : ""}<button id="rm-tutor">${icon("tutor", 14)} Plan this week with the tutor</button></div></div>
+      ${r.goal ? `<p class="small muted" style="margin-top:-12px;max-width:760px">${esc(r.goal)}</p>` : ""}
+      <ol class="rm-terms" aria-label="Terms">${r.terms.map((t) => `<li><button class="${t.state}${now && t.heading === now.heading ? " here" : ""}" data-term="${esc(t.heading)}" title="${esc(t.heading)}: ${esc(t.from)} to ${esc(t.to)}">
+        <span class="rm-lbl">${esc(t.label)}</span><span class="small faint">${t.state === "now" ? "now" : t.state === "past" ? "past" : `${t.done}/${t.total}`}${t.state !== "ahead" ? ` · ${t.done}/${t.total}` : ""}</span>${bar(t.done, t.total)}</button></li>`).join("")}</ol>
+      <div class="cols">
+        <div class="card"><div class="head"><h2>${now ? `${now.state === "now" ? "This term" : "Next term"}: ${esc(now.heading)}` : "All terms done"}</h2>${now && now.state === "now" ? `<span class="small faint">${daysLeft} days left</span>` : ""}</div>
+          ${nowTasks.length ? `<ul class="rm-check">${nowTasks.map((t) => `<li class="${t.done ? "done" : ""}"><input type="checkbox" id="rm-n${t.i}" data-ti="${t.i}"${t.done ? " checked" : ""}><label for="rm-n${t.i}">${marked.parseInline(t.text)}</label></li>`).join("")}</ul>` : '<p class="empty">Nothing listed for this term.</p>'}</div>
+        <div class="card rm-prog"><h2>Progress</h2>${Object.entries(tracks).map(([k, v]) => `<div class="bar-row small"><a class="bar-label" href="javascript:void 0" data-sec="${esc(k)}">${esc(k)}</a><div class="bar-track"><div class="bar-fill" style="width:${v.total ? Math.round((v.done / v.total) * 100) : 0}%"></div></div><span class="bar-val faint">${v.done}/${v.total}</span></div>`).join("")}
+          <p class="small faint" style="margin:12px 0 0">Ticks save to <code>${esc(r.path)}</code>, so they show in Obsidian too.</p></div>
+      </div>
+      <div class="card" style="margin-top:var(--s5)"><div id="rm-note"></div></div></div>`;
+    const note = $("#rm-note");
+    renderMd(r.content, note);
+    const boxes = $$("input[type=checkbox]", note);
+    if (boxes.length === r.tasks.length) boxes.forEach((b, i) => { b.disabled = false; b.dataset.ti = i; b.closest("li")?.classList.add("rm-task", ...(r.tasks[i].done ? ["done"] : [])); });
+    const jump = (tag, text) => $$(tag, note).find((h) => h.textContent.trim().startsWith(text))?.scrollIntoView({ behavior: "smooth", block: "start" });
+    $$("[data-term]").forEach((b) => (b.onclick = () => jump("h3", b.dataset.term)));
+    $$("[data-sec]").forEach((a) => (a.onclick = () => jump("h2", a.dataset.sec)));
+    $("#rm").addEventListener("change", async (e) => {
+      const b = e.target.closest("input[data-ti]"); if (!b) return;
+      const t = r.tasks[+b.dataset.ti]; b.disabled = true;
+      try { await api("/api/roadmap/toggle", { index: t.i, text: t.text, done: b.checked }); }
+      catch (err) { toast(err.message.startsWith("409") ? "The roadmap was edited in Obsidian: reloaded the latest version" : err.message.replace(/^\d+ /, "").slice(0, 160), 5000); }
+      const y = window.scrollY; await draw(); window.scrollTo(0, y);
+    });
+    $("#rm-tutor").onclick = () => {
+      const open = nowTasks.filter((t) => !t.done).map((t) => `- ${t.text}`).join("\n");
+      sessionStorage.setItem("tutor-prefill", `I'm working through my master's roadmap (${r.path}). ${now ? `Open items for ${now.heading}:\n${open || "- (all done)"}\n\n` : ""}Help me plan this week: pick the next 2-3 concrete steps that fit around my coursework and exams, say what "done" looks like for each, and keep me writing the code myself.`);
+      sessionStorage.setItem("tutor-module", ""); store.set("tutor-mode", "project"); store.set("chat-id", null); location.hash = "#/tutor";
+    };
+  };
+  await draw();
+}
+
 // ---------------------------------------------------------------- Claude usage (Pro plan limits, read from each job's rate_limit_event)
 const KIND_NAMES = { chat: "Tutor message", hint: "Hint", check: "Review my code", mark: "Mark a paper", problem: "New coding problem", teach: "Teach me",
   paper_quick: "Quick paper", paper_targeted: "Targeted paper", paper_topic: "Topic paper", paper_full: "Full paper", weekly: "Weekly review",
@@ -1459,7 +1508,7 @@ async function pageUsage() {
 }
 loadUsage(); setInterval(loadUsage, 60000);
 
-const routes = { "notes-sheet": pageNotesSheet, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
+const routes = { "notes-sheet": pageNotesSheet, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, roadmap: pageRoadmap, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
   code: pageCode, problem: pageProblem, tutor: pageTutor, cards: pageCards, activity: pageActivity };
 const tabOf = { worksheet: "topics", topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
 async function route() {
