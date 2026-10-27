@@ -50,6 +50,9 @@ import timelog  # noqa: E402  (study time vs time spent building the hub)
 import projects  # noqa: E402  (the student's own projects in Projects/)
 import roadmap  # noqa: E402  (the master's roadmap checklist in Progress/Roadmap.md)
 import library  # noqa: E402  (the student's own books in Library/)
+import coding  # noqa: E402  (LeetCode & other practice sites, synced from public profiles)
+import gitpub  # noqa: E402  (projects on GitHub)
+import game  # noqa: E402  (XP, levels, streak and the growing world, from real work)
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -1032,8 +1035,9 @@ def api_library_search():
 
 
 def project_dir(d: str) -> Path:
+    """A project (Projects/<slug>) or a practice-problem workspace (Coding/<site>/<slug>): same editor, runs and git."""
     p = safe_path(d)
-    if p.parent != VAULT / projects.ROOT or not (p / "README.md").exists():
+    if not (p.parent == VAULT / projects.ROOT or p.parent.parent == VAULT / "Coding") or not (p / "README.md").exists():
         abort(404, "not a project")
     return p
 
@@ -1062,7 +1066,8 @@ def api_project():
     runs = (d / ".runs.log").read_text(encoding="utf-8").splitlines()[-5:] if (d / ".runs.log").exists() else []
     outs = [f.relative_to(d).as_posix() for f in sorted((d / "outputs").glob("*")) if f.is_file()] if (d / "outputs").exists() else []
     return jsonify({"dir": rel(d), "title": post.get("title") or d.name, "meta": json.loads(json.dumps(post.metadata, default=str)),
-                    "milestones": ms, "files": projects.files(d), "runs": runs, "outputs": outs})
+                    "milestones": ms, "files": projects.files(d), "runs": runs, "outputs": outs,
+                    "kind": "practice" if rel(d).startswith("Coding/") else "project", "abs": d.as_posix()})
 
 
 @app.route("/api/project/file", methods=["GET", "POST"])
@@ -1134,6 +1139,97 @@ def api_project_run():
     with (d / ".runs.log").open("a", encoding="utf-8") as f:
         f.write(f"{dt.datetime.now():%Y-%m-%d %H:%M} exit {code} `{cmd[:60]}` {out.strip().splitlines()[-1][:120] if out.strip() else ''}\n")
     return jsonify({"ok": code == 0, "code": code, "output": out, "cmd": cmd, "secs": round(time.time() - t0, 1)})
+
+
+# ---------------------------------------------------------------- Coding practice: LeetCode & co. (tools/coding.py)
+@app.get("/api/coding")
+def api_coding():
+    d = coding.load(VAULT)
+    stale = [s for s, u in d["accounts"].items() if u and time.time() - d.get("tried", {}).get(s, 0) > 15 * 60]
+    if stale and request.args.get("sync") != "0":
+        d = coding.sync(VAULT)    # quick: three small public API calls
+    ws = {f"{p.parent.name}/{p.name}" for p in (VAULT / "Coding").glob("*/*") if (p / "README.md").exists()}
+    return jsonify({"accounts": d["accounts"], "stats": d["stats"], "solved": d["solved"], "synced": d["synced"],
+                    "errors": d.get("errors", {}), "patterns": coding.catalog(VAULT), "sites": coding.SITES,
+                    "workspaces": sorted(ws)})
+
+
+@app.post("/api/coding/accounts")
+def api_coding_accounts():
+    try:
+        coding.set_accounts(VAULT, request.get_json())
+    except ValueError as e:
+        abort(400, str(e))
+    return jsonify(coding.sync(VAULT))
+
+
+@app.post("/api/coding/sync")
+def api_coding_sync():
+    return jsonify(coding.sync(VAULT))
+
+
+@app.post("/api/coding/mark")
+def api_coding_mark():
+    b = request.get_json()
+    coding.mark(VAULT, str(b["site"]), str(b["id"]), bool(b.get("done", True)), str(b.get("title", "")))
+    return jsonify({"ok": True})
+
+
+@app.get("/api/coding/search")
+def api_coding_search():
+    """Any LeetCode problem by number or words in its title (from LeetCode's own list, cached weekly)."""
+    q = request.args.get("q", "").strip().lower()
+    if not q:
+        return jsonify([])
+    allq = coding.leetcode_all(VAULT)
+    hits = [{"slug": s, **v} for s, v in allq.items() if q == str(v["id"]) or all(w in v["title"].lower() for w in q.split())]
+    return jsonify(sorted(hits, key=lambda h: int(h["id"]))[:40])
+
+
+@app.post("/api/coding/workspace")
+def api_coding_workspace():
+    b = request.get_json()
+    d = coding.workspace(VAULT, str(b["site"]), str(b["id"]), str(b.get("title") or b["id"]), str(b.get("url", "")),
+                         str(b.get("language") or "python"))
+    return jsonify({"dir": rel(d)})
+
+
+# ---------------------------------------------------------------- GitHub for projects (tools/gitpub.py)
+@app.get("/api/project/git")
+def api_project_git():
+    d = project_dir(request.args["dir"])
+    acct = coding.load(VAULT)["accounts"].get("github", "")
+    return jsonify(gitpub.status(d) | {"github_user": acct, "new_repo": gitpub.new_repo_url(d.name, str(load(d / "README.md").get("title") or ""))})
+
+
+@app.post("/api/project/git/<action>")
+def api_project_git_action(action):
+    b = request.get_json()
+    d = project_dir(b["dir"])
+    try:
+        if action == "init":
+            st = gitpub.init(VAULT, d)
+        elif action == "commit":
+            st = gitpub.commit(d, str(b.get("message", "")))
+        elif action == "connect":
+            st = gitpub.connect(d, str(b["user"]), str(b.get("repo") or d.name))
+        elif action == "push":
+            st = gitpub.push(d)
+        else:
+            abort(404)
+    except (RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
+        abort(400, str(e))
+    return jsonify(st)
+
+
+@app.get("/api/project/diff")
+def api_project_diff():
+    return jsonify({"diff": gitpub.diff(project_dir(request.args["dir"]))})
+
+
+@app.get("/api/game")
+def api_game():
+    return jsonify(game.summary(VAULT))
 
 
 @app.get("/api/usage")

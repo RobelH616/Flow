@@ -385,6 +385,7 @@ async function drawMocks() {
 async function drawPlan() {
   const el = $("#plan"); if (!el) return;
   const p = await api("/api/plan").catch(() => null);
+  if (!document.body.contains(el)) return;   // left the page while the plan was loading
   if (!p) { el.innerHTML = '<h2>Today\'s plan</h2><div class="small faint">Couldn\'t build a plan.</div>'; return; }
   const left = p.sessions.filter((s) => !s.done && !s.skipped).reduce((a, s) => a + s.minutes, 0);
   el.innerHTML = `<div class="head"><h2>Today's plan</h2><label class="small muted">I have <input id="plan-min" type="number" min="15" max="600" step="15" value="${p.minutes}" style="width:64px"> min today</label></div>
@@ -417,6 +418,7 @@ async function pageHome() {
   <div class="head page-head"><div><div class="eyebrow">${esc(today)}</div><h1>Today</h1></div>
     <div class="row"><button id="b-sync">${icon("refresh", 14)} Check for new slides</button><a class="btn primary" href="#/session">${icon("play", 13)} Start session</a></div></div>
   <div id="home-job"></div>
+  <div id="home-world" style="margin-bottom:16px"></div>
   ${o.time ? `<p class="small ${o.time.warning ? "" : "muted"}" style="margin:-10px 0 16px">This week: <b>${o.time.study} min studying</b> · ${o.time.build} min building the hub${o.time.warning ? ` · <b>building is ahead of studying: the hub only raises marks when it's used.</b>` : ""}</p>` : ""}
   ${o.sync_notes.length ? `<div class="notice">${o.sync_notes.map((n) => `<div class="row">${icon("alert", 15)} <span>${esc(n)}</span></div>`).join("")}</div>` : ""}
   <div class="cols">
@@ -449,6 +451,7 @@ async function pageHome() {
     </div>
   </div>`;
   restoreJob("home", $("#home-job"));
+  loadGame().then((g) => { if (g && $("#home-world")) $("#home-world").innerHTML = homeWorld(g); });
   drawMocks();
   drawPlan();
   $("#b-sync").onclick = async () => {
@@ -1616,6 +1619,135 @@ async function pageRmTask() {
     if (e.key === "ArrowRight" && d.next !== null) location.hash = `#/rmtask?i=${d.next}`; } };
 }
 
+// ---------------------------------------------------------------- World: XP, level, streak and the growing world (tools/game.py)
+async function loadGame() {
+  let g; try { g = await api("/api/game"); } catch { return null; }
+  const b = $("#nav-level");
+  if (b) { b.textContent = `Lv ${g.level}${g.streak ? ` · ${g.streak}🔥` : ""}`; b.classList.remove("hidden"); }
+  const last = store.get("game-last", null);
+  if (last && g.level > last.level) toast(`Level ${g.level}!${g.stage > last.stage ? ` Your world grew into a ${g.stage_name.toLowerCase()}.` : ""}`, 6000);
+  store.set("game-last", { level: g.level, stage: g.stage });
+  return g;
+}
+function homeWorld(g) {
+  return `<a class="home-world" href="#/world" title="Your world: open it">${worldSVG(g)}
+    <div class="hw-hud"><div><b style="font-size:1.25em">Level ${g.level}</b> · ${esc(g.stage_name)}<div class="small">${g.level_xp} / ${g.level_need} XP to level ${g.level + 1}</div></div>
+      <div><b>${g.streak ? `🔥 ${g.streak}-day streak` : "Start a streak today"}</b>${g.today_done ? "" : '<div class="small">Earn XP today to keep it</div>'}</div></div></a>`;
+}
+async function pageWorld() {
+  const g = await loadGame();
+  if (!g) { view.innerHTML = `<div class="card empty">Couldn't load your world.</div>`; return; }
+  const days = [];   // 20-week heatmap of XP per day
+  const start = new Date(); start.setDate(start.getDate() - 139 - start.getDay());
+  for (let i = 0; i < 140 + new Date().getDay() + 1; i++) {
+    const d = new Date(start); d.setDate(start.getDate() + i);
+    const key = d.toLocaleDateString("en-CA"), v = g.days[key] || 0;
+    days.push(`<i class="${v >= 300 ? "l4" : v >= 120 ? "l3" : v >= 40 ? "l2" : v > 0 ? "l1" : ""}" title="${key}: ${v} XP"></i>`);
+  }
+  const nx = g.next_stage;
+  view.innerHTML = `<div class="head page-head"><div><div class="eyebrow">Gamified from your real work</div><h1>Your world</h1></div></div>
+    <div class="wd-hero">${worldSVG(g)}
+      <div class="wd-hud"><div><div class="lv">Level ${g.level}</div><div class="small">${esc(g.stage_name)}: ${esc(g.stage_desc)}</div>
+          <div class="wd-xpbar" title="${g.level_xp} of ${g.level_need} XP"><span style="width:${Math.round(100 * g.level_xp / g.level_need)}%"></span></div>
+          <div class="small">${g.level_xp} / ${g.level_need} XP to level ${g.level + 1} · ${g.xp} XP in total${nx ? ` · ${esc(nx.name)} at level ${nx.level}` : ""}</div></div>
+        <span style="flex:1"></span>
+        <div class="wd-streak ${g.today_done ? "on" : ""}" title="Best: ${g.best_streak} days">${icon("flame", 16)} ${g.streak}-day streak${g.today_done ? "" : " · do something today"}</div></div></div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-top:16px">
+      <div class="card"><div class="head"><h2>Today</h2><span class="pill">${g.today_xp} XP</span></div>
+        <p class="small muted" style="margin-top:0">XP only comes from real work, already recorded by the hub: nothing to tick, nothing to farm.</p>
+        <ul class="list small">${Object.entries({ "Marked question part": `${g.xp_table.question} (+${g.xp_table.full_marks} for full marks)`, "LeetCode Easy / Medium / Hard": `${g.xp_table.lc_Easy} / ${g.xp_table.lc_Medium} / ${g.xp_table.lc_Hard}`,
+          "Course coding problem solved": g.xp_table.problem, "Mistake fixed (two correct retests)": g.xp_table.mistake_fixed, "Roadmap task / deep-dive step / project milestone": `${g.xp_table.roadmap_task} / ${g.xp_table.roadmap_step} / ${g.xp_table.milestone}`,
+          "Day you pushed to GitHub": g.xp_table.push_day, "Flashcard review": g.xp_table.card, "Focused minute in the hub": `${g.xp_table.study_min} (up to 4 h a day)` }).map(([k, v]) => `<li><span>${k}</span><b>${v}</b></li>`).join("")}</ul></div>
+      <div class="card"><div class="head"><h2>Recent XP</h2></div>
+        ${g.recent.length ? `<ul class="list small">${g.recent.slice(0, 12).map((e) => `<li><span>${esc(e.label)}</span><span class="faint">+${e.xp} · ${agoText(e.ts)}</span></li>`).join("")}</ul>` : '<p class="small muted">Nothing yet: answer a question, review cards or solve a problem.</p>'}</div>
+    </div>
+    <div class="card" style="margin-top:16px"><div class="head"><h2>Last 20 weeks</h2><span class="small faint">best streak ${g.best_streak} days</span></div><div class="wd-heat">${days.join("")}</div>
+      ${Object.keys(g.by_kind).length ? `<p class="small muted" style="margin-bottom:0">${Object.entries(g.by_kind).map(([k, v]) => `${esc(k)} <b>${v}</b>`).join(" · ")}</p>` : ""}</div>
+    <div class="card" style="margin-top:16px"><div class="head"><h2>How your world grows</h2></div>
+      <div class="wd-stages">${g.stages.map((s, i) => `<div class="wd-stage ${i > g.stage ? "locked" : ""} ${i === g.stage ? "here" : ""}"><div class="thumb">${worldSVG({ ...g, stage: i, stage_progress: i === g.stage ? g.stage_progress : 0.8, stage_name: s.name }, { hour: 13 })}</div>
+        <div class="cap"><b>${esc(s.name)}</b> <span class="faint">level ${s.level}</span></div></div>`).join("")}</div></div>`;
+}
+
+// ---------------------------------------------------------------- LeetCode & more: practice sites, synced from public profiles (tools/coding.py)
+async function pageCodingPractice() {
+  const tab = qs().get("tab") || store.get("cp-tab", "leetcode");
+  view.innerHTML = `<div class="head page-head"><div><div class="eyebrow">Beyond the course</div><h1>LeetCode & more</h1></div></div><div class="card"><span class="spinner"></span> Syncing your profiles…</div>`;
+  let c = await api("/api/coding");
+  const lang = store.get("cp-lang", "python");
+  const solved = (site, id) => !!(c.solved[site] || {})[id];
+  const ws = new Set(c.workspaces);
+  const lcSolved = c.patterns.reduce((n, g) => n + g.problems.filter((q) => solved("leetcode", q.slug)).length, 0);
+  const lcTotal = c.patterns.reduce((n, g) => n + g.problems.length, 0);
+  const next = c.patterns.flatMap((g) => g.problems.map((q) => ({ ...q, pattern: g.pattern }))).find((q) => !solved("leetcode", q.slug) && !q.paid);
+  const diffTag = (d) => `<span class="tag ${d === "Easy" ? "strong" : d === "Medium" ? "shaky" : "weak"}">${d || "?"}</span>`;
+  const lcRow = (q) => `<li class="rm-row ${solved("leetcode", q.slug) ? "done" : ""}"><input type="checkbox" data-lc="${esc(q.slug)}" data-title="${esc(q.title)}" ${solved("leetcode", q.slug) ? "checked" : ""} aria-label="Solved">
+      <div class="rm-text"><a href="https://leetcode.com/problems/${q.slug}/" target="_blank" rel="noopener">${q.id ? q.id + ". " : ""}${esc(q.title)} ${icon("external", 11)}</a> ${diffTag(q.diff)}${q.paid ? ' <span class="pill">Premium</span>' : ""}</div>
+      <div class="rm-acts" style="opacity:1">${ws.has("leetcode/" + q.slug) ? `<a class="btn small" href="#/project?dir=${encodeURIComponent("Coding/leetcode/" + q.slug)}">${icon("code", 13)} Open</a>`
+        : `<button class="ghost small" data-solve="${esc(q.slug)}" data-title="${esc(q.title)}">${icon("code", 13)} Solve here</button>`}</div></li>`;
+  const st = c.stats;
+  const acct = (k, label, ph) => `<label class="small">${label}<input data-acct="${k}" value="${esc(c.accounts[k] || "")}" placeholder="${ph}" autocomplete="off" spellcheck="false"></label>`;
+  const tabs = [["leetcode", "LeetCode"], ["sites", "Other sites"], ["github", "GitHub"]];
+  const body = {
+    leetcode: () => `<div class="card"><div class="head"><h2>Curated problems by pattern</h2><span class="small faint">${lcSolved} of ${lcTotal} · Solve in <select id="cp-lang" class="small">${["python", "c", "haskell"].map((l) => `<option ${l === lang ? "selected" : ""}>${l}</option>`).join("")}</select></span></div>
+        <div class="u-bar" style="margin:0 0 10px"><span class="ok" style="width:${Math.round(100 * lcSolved / lcTotal)}%"></span></div>
+        <p class="small muted" style="margin-top:0">Every problem links to LeetCode (read and submit there, so your profile and streak update). <b>Solve here</b> gives you a workspace with your own tests, sandboxed runs and an AI reviewer that gives hints, not answers. Each pattern is tied to the module that teaches the idea.${next ? ` Next up: <a href="https://leetcode.com/problems/${next.slug}/" target="_blank" rel="noopener">${esc(next.title)}</a> (${esc(next.pattern)}).` : ""}</p>
+        <div class="composer" style="margin-bottom:10px"><input id="cp-q" placeholder="Find any LeetCode problem by number or title" style="flex:1"><button id="cp-go">Find</button></div><ul class="rm-list" id="cp-hits"></ul>
+        ${c.patterns.map((g) => { const d = g.problems.filter((q) => solved("leetcode", q.slug)).length;
+          return `<details class="rm-sec" ${store.get("cp-open-" + g.pattern, g.problems.some((q) => q.slug === next?.slug)) ? "open" : ""} data-k="${esc(g.pattern)}"><summary><b>${esc(g.pattern)}</b> <span class="small faint">${esc(g.module)}</span><span class="small faint">${d}/${g.problems.length}</span></summary>
+            <ul class="rm-list">${g.problems.map(lcRow).join("")}</ul></details>`; }).join("")}</div>`,
+    sites: () => `<div class="cp-sites">${c.sites.map((s) => { const done = c.solved[s.id] || {};
+        return `<div class="card"><div class="head"><h2><a href="${s.url}" target="_blank" rel="noopener">${esc(s.name)} ${icon("external", 12)}</a></h2>${s.for ? `<span class="pill">${esc(s.for)}</span>` : ""}</div>
+          <p class="small muted" style="margin-top:0">${esc(s.why)}</p>
+          ${s.links ? `<div class="row small" style="flex-wrap:wrap;margin-bottom:8px">${s.links.map(([n, u]) => `<a class="btn ghost small" href="${u}" target="_blank" rel="noopener">${esc(n)}</a>`).join("")}</div>` : ""}
+          ${s.id === "codeforces" ? (st.codeforces ? `<p class="small">Rating <b>${st.codeforces.rating ?? "unrated"}</b> (max ${st.codeforces.max_rating ?? "–"}, ${esc(st.codeforces.rank || "")}) · <b>${st.codeforces.solved}</b> solved, synced from your profile</p>` : '<p class="small faint">Add your Codeforces handle above and solved problems sync automatically.</p>')
+          : s.items ? `<div class="small faint" style="margin-bottom:6px">${Object.keys(done).length} of ${s.items.length} done</div><ul class="cp-items">${s.items.map(([label, u]) => `<li><label><input type="checkbox" data-site="${s.id}" data-item="${esc(label)}" ${done[label] ? "checked" : ""}> <a href="${u}" target="_blank" rel="noopener">${esc(label)}</a></label></li>`).join("")}</ul>`
+          : `<div class="small faint">${Object.keys(done).length} logged</div><div class="composer" style="margin-top:6px"><input placeholder="Solved one? Name or number" data-log="${s.id}"><button data-logbtn="${s.id}">Log it</button></div>
+             ${Object.keys(done).length ? `<ul class="list small">${Object.entries(done).sort((a, b) => b[1].at - a[1].at).slice(0, 5).map(([k, v]) => `<li><span>${esc(v.title || k)}</span><span class="faint">${agoText(v.at)}</span></li>`).join("")}</ul>` : ""}`}</div>`; }).join("")}</div>`,
+    github: () => !st.github ? `<div class="card empty">Add your GitHub username above to see your repositories and pushes here. Then publish any project from its page (Projects or a LeetCode workspace): <b>Put on GitHub</b>.</div>`
+      : `<div class="card"><div class="head"><h2><a href="${st.github.url}" target="_blank" rel="noopener">${esc(st.github.login)} ${icon("external", 12)}</a></h2><span class="small faint">${st.github.public_repos} public repos · ${Object.keys(st.github.push_days || {}).length} days with pushes</span></div>
+          <ul class="list">${st.github.repos.map((r) => `<li><a href="${r.url}" target="_blank" rel="noopener"><b>${esc(r.name)}</b></a><span class="small faint">${esc(r.lang)} · pushed ${esc(r.pushed)}${r.stars ? ` · ★ ${r.stars}` : ""}</span></li>`).join("") || '<li class="empty small">No public repositories yet.</li>'}</ul>
+          <p class="small muted" style="margin-bottom:0">Projects you build in the hub go to GitHub from their page: write and run here or in VS Code, get an AI review of your changes, commit, push.</p></div>`,
+  };
+  view.innerHTML = `<div id="cp-root"><div class="head page-head"><div><div class="eyebrow">Beyond the course · every solve earns XP in <a href="#/world">your world</a></div><h1>LeetCode & more</h1></div>
+      <div class="row"><button id="cp-sync">${icon("refresh", 14)} Sync</button></div></div>
+    <div class="card cp-accts"><div class="cp-acct-row">${acct("leetcode", "LeetCode", "username")}${acct("codeforces", "Codeforces", "handle")}${acct("github", "GitHub", "username")}<button class="primary" id="cp-save">Link</button></div>
+      <div class="small muted" style="margin-top:8px">${st.leetcode ? `LeetCode: <b>${st.leetcode.solved}</b> solved (${st.leetcode.easy} easy · ${st.leetcode.medium} medium · ${st.leetcode.hard} hard) · ` : ""}${st.codeforces ? `Codeforces: <b>${st.codeforces.rating ?? "unrated"}</b> · ` : ""}${st.github ? `GitHub: <b>${st.github.public_repos}</b> repos · ` : ""}Only public profile data is read: no passwords or tokens.
+        ${Object.keys(c.errors || {}).length ? `<br><span style="color:var(--weak)">${Object.entries(c.errors).map(([k, v]) => `${esc(k)}: ${esc(v)}`).join(" · ")}</span>` : ""}</div></div>
+    <div class="seg" role="tablist">${tabs.map(([k, n]) => `<button role="tab" class="${k === tab ? "on" : ""}" data-tab-cp="${k}">${n}</button>`).join("")}</div>
+    <div id="cp-body">${body[tab]()}</div></div>`;
+  $$("[data-tab-cp]").forEach((b) => (b.onclick = () => { store.set("cp-tab", b.dataset.tabCp); location.hash = `#/practice?tab=${b.dataset.tabCp}`; }));
+  $("#cp-save").onclick = async () => {
+    const accounts = {}; $$("[data-acct]").forEach((i) => (accounts[i.dataset.acct] = i.value.trim()));
+    $("#cp-save").disabled = true;
+    try { await api("/api/coding/accounts", accounts); toast("Linked and synced"); } catch (e) { toast(e.message.replace(/^\d+ /, ""), 5000); }
+    route();
+  };
+  $("#cp-sync").onclick = async () => { $("#cp-sync").disabled = true; await api("/api/coding/sync", {}); route(); };
+  $$("details.rm-sec").forEach((d) => d.addEventListener("toggle", () => store.set("cp-open-" + d.dataset.k, d.open)));
+  $("#cp-lang") && ($("#cp-lang").onchange = (e) => store.set("cp-lang", e.target.value));
+  const solveHere = async (slug, title) => {
+    const r = await api("/api/coding/workspace", { site: "leetcode", id: slug, title, url: `https://leetcode.com/problems/${slug}/`, language: store.get("cp-lang", "python") });
+    location.hash = `#/project?dir=${encodeURIComponent(r.dir)}`;
+  };
+  $("#cp-root").addEventListener("click", (e) => { const b = e.target.closest("[data-solve]"); if (b) solveHere(b.dataset.solve, b.dataset.title); });
+  $("#cp-root").addEventListener("change", async (e) => {
+    const lc = e.target.closest("[data-lc]"), it = e.target.closest("[data-item]");
+    if (lc) { await api("/api/coding/mark", { site: "leetcode", id: lc.dataset.lc, title: lc.dataset.title, done: lc.checked }); lc.closest("li").classList.toggle("done", lc.checked); loadGame(); }
+    if (it) { await api("/api/coding/mark", { site: it.dataset.site, id: it.dataset.item, title: it.dataset.item, done: it.checked }); loadGame(); }
+  });
+  $$("[data-logbtn]").forEach((b) => (b.onclick = async () => {
+    const inp = $(`[data-log="${b.dataset.logbtn}"]`), v = inp.value.trim(); if (!v) return inp.focus();
+    await api("/api/coding/mark", { site: b.dataset.logbtn, id: v, title: v, done: true }); toast("Logged: +XP"); route();
+  }));
+  const find = async () => {
+    const q = $("#cp-q").value.trim(); if (!q) return;
+    const hits = await api(`/api/coding/search?q=${encodeURIComponent(q)}`);
+    $("#cp-hits").innerHTML = hits.map(lcRow).join("") || '<li class="empty small">No LeetCode problem matches.</li>';
+  };
+  $("#cp-go") && ($("#cp-go").onclick = find);
+  $("#cp-q") && ($("#cp-q").onkeydown = (e) => { if (e.key === "Enter") find(); });
+}
+
 // ---------------------------------------------------------------- Library: the student's own books (Library/, page-indexed)
 async function uploadBook(file, task = "") {
   const fd = new FormData(); fd.append("file", file); if (task) fd.append("task", task);
@@ -1660,14 +1792,18 @@ async function pageProject() {
   let pj = await api(`/api/project?dir=${encodeURIComponent(dir)}`);
   let cur = qs().get("file") || store.get("pj-file-" + dir, pj.files.find((f) => /^main\./.test(f.path))?.path || pj.files.find((f) => f.text && f.path !== "README.md")?.path || "README.md");
   let lastRun = "";
-  view.innerHTML = `<div class="head"><div><div class="eyebrow"><a href="#/roadmap">Roadmap</a> · project</div><h1>${esc(pj.title)}</h1></div>
-      <div class="row">${ON_PC ? `<a class="btn ghost" href="${obsidianLink(dir + "/README.md")}">Open in Obsidian</a>` : ""}<a class="btn ghost" href="#/note?path=${encodeURIComponent(dir + "/notes.md")}">Notes</a></div></div>
+  const practice = pj.kind === "practice";
+  view.innerHTML = `<div class="head"><div><div class="eyebrow">${practice ? `<a href="#/practice">LeetCode & more</a> · problem` : `<a href="#/roadmap">Roadmap</a> · project`}</div><h1>${esc(pj.title)}</h1></div>
+      <div class="row">${pj.meta.url ? `<a class="btn primary" href="${esc(pj.meta.url)}" target="_blank" rel="noopener">Open the problem ${icon("external", 13)}</a>` : ""}
+        ${ON_PC ? `<a class="btn ghost" href="vscode://file/${encodeURI(pj.abs)}/" title="Opens this folder in VS Code; the hub picks up your edits">${icon("code", 14)} Open in VS Code</a>` : ""}
+        <a class="btn ghost" href="#/note?path=${encodeURIComponent(dir + "/notes.md")}" title="Mentor chats are saved here">Notes</a></div></div>
     ${pj.meta.from_task ? `<p class="small muted" style="margin-top:-12px">From the roadmap: ${window.marked.parseInline(String(pj.meta.from_task))}</p>` : ""}
     <div class="pj">
       <div class="stack pj-left">
-        <div class="card"><h2>Milestones</h2><ul class="rm-list" id="pj-ms"></ul><p class="small faint" style="margin:6px 0 0">Plan them with the mentor: each needs a "done when" test.</p></div>
+        ${practice ? "" : `<div class="card"><h2>Milestones</h2><ul class="rm-list" id="pj-ms"></ul><p class="small faint" style="margin:6px 0 0">Plan them with the mentor: each needs a "done when" test.</p></div>`}
         <div class="card"><div class="head"><h2>Files</h2><button class="ghost small" id="pj-new">+ File</button></div><ul class="pj-files" id="pj-files"></ul>
           <div id="pj-outs"></div></div>
+        <div class="card" id="pj-git"><h2>${icon("branch", 15)} GitHub</h2><div class="small faint">Checking…</div></div>
       </div>
       <div class="pj-mid">
         <div class="pj-tab small"><b id="pj-cur"></b><span class="faint" id="pj-save"></span></div>
@@ -1677,10 +1813,10 @@ async function pageProject() {
           <span style="flex:1"></span><button id="pj-review">Review my code</button><button id="pj-err" disabled>Explain this error</button></div>
         <div class="results hidden" id="pj-out"></div>
       </div>
-      <div class="card pj-chat"><h2>Mentor</h2><p class="small muted" style="margin:-6px 0 8px">Sees this project's README, notes, code and your last run. You write the core; it helps with everything around it.</p><div id="pj-chatbox"></div></div>
+      <div class="card pj-chat"><h2>${practice ? "Coach" : "Mentor"}</h2><p class="small muted" style="margin:-6px 0 8px">${practice ? "Sees your code and last run. Hints first: it won't hand you the answer, so the solve is yours." : "Sees this project's README, notes, code and your last run. You write the core; it helps with everything around it."} Chats are saved to notes.md.</p><div id="pj-chatbox"></div></div>
     </div>`;
   const drawSide = () => {
-    $("#pj-ms").innerHTML = pj.milestones.map((m, k) => `<li class="rm-row ${m.done ? "done" : ""}"><input type="checkbox" data-m="${k}" ${m.done ? "checked" : ""}><div class="rm-text">${window.marked.parseInline(m.text)}</div></li>`).join("") || '<li class="empty small">None yet: ask the mentor to plan them.</li>';
+    if ($("#pj-ms")) $("#pj-ms").innerHTML = pj.milestones.map((m, k) => `<li class="rm-row ${m.done ? "done" : ""}"><input type="checkbox" data-m="${k}" ${m.done ? "checked" : ""}><div class="rm-text">${window.marked.parseInline(m.text)}</div></li>`).join("") || '<li class="empty small">None yet: ask the mentor to plan them.</li>';
     $("#pj-files").innerHTML = pj.files.filter((f) => f.text).map((f) => `<li><a href="javascript:void 0" data-f="${esc(f.path)}" class="${f.path === cur ? "on" : ""}">${esc(f.path)}</a></li>`).join("");
     $("#pj-outs").innerHTML = pj.outputs.length ? `<div class="small faint" style="margin-top:10px">Outputs</div>${pj.outputs.map((o) => /\.(png|jpe?g|svg|gif)$/i.test(o) ? `<a href="/api/project/raw?dir=${encodeURIComponent(dir)}&path=${encodeURIComponent(o)}" target="_blank"><img class="pj-out-img" src="/api/project/raw?dir=${encodeURIComponent(dir)}&path=${encodeURIComponent(o)}&t=${Date.now()}" alt="${esc(o)}"></a>` : `<div class="small">${esc(o)}</div>`).join("")}` : "";
     $$("[data-f]").forEach((a) => (a.onclick = () => open(a.dataset.f)));
@@ -1695,7 +1831,7 @@ async function pageProject() {
   const ed = monaco.editor.create($("#editor"), { value: "", language: "python", theme: dark ? "vs-dark" : "vs", automaticLayout: true, fontSize: 14,
     fontFamily: "JetBrains Mono, Consolas, monospace", minimap: { enabled: false }, scrollBeyondLastLine: false, tabSize: 4 });
   let timer, loading = false;
-  const save = async () => { await api("/api/project/file", { dir, path: cur, content: ed.getValue() }); $("#pj-save").textContent = "saved"; };
+  const save = async () => { await api("/api/project/file", { dir, path: cur, content: ed.getValue() }); $("#pj-save").textContent = "saved"; if (typeof drawGit === "function") drawGit(); };
   async function open(path) {
     if (timer) { clearTimeout(timer); await save(); }
     cur = path; store.set("pj-file-" + dir, cur);
@@ -1726,11 +1862,67 @@ async function pageProject() {
     await api("/api/project/file", { dir, path: p.trim(), content: "" }); pj = await api(`/api/project?dir=${encodeURIComponent(dir)}`); open(p.trim()); };
   const chat = await chatPanel($("#pj-chatbox"), {
     key: "pj:" + dir, mode: "project", note: dir + "/notes.md",
-    about: async () => `Project folder: ${dir} (read README.md, notes.md and the code files before answering). The student is looking at ${cur}.${lastRun ? ` Their last run:\n${lastRun.slice(-2500)}` : ""}`,
-    starters: pj.milestones.length ? ["What's the next step on my current milestone?", "I'm stuck: give me a hint, not the answer", "Explain the maths behind this milestone"]
+    about: async () => (practice ? `Coding practice problem (${pj.meta.url || pj.title}), NOT coursework: the student is training for problem solving. Folder: ${dir}. Coach it: ask for their idea first, then give hints in increasing order (pattern, invariant, data structure, complexity target, edge cases). Never write the solution unless they've made a real attempt and explicitly ask. You can't see the problem statement unless they paste it; work from the title and their code. `
+      : `Project folder: ${dir} (read README.md, notes.md and the code files before answering). `) + `The student is looking at ${cur}.${lastRun ? ` Their last run:\n${lastRun.slice(-2500)}` : ""}`,
+    starters: practice ? ["What pattern fits this problem?", "Give me a first hint, not the answer", "Check my approach and its complexity", "What edge cases should I test?"] : pj.milestones.length ? ["What's the next step on my current milestone?", "I'm stuck: give me a hint, not the answer", "Explain the maths behind this milestone"]
       : ["Help me plan the milestones for this project", "What will this project prove, and how do I show it?", "What should I set up first?"],
     empty: "Your mentor for this project. It reads your code and run output; you do the core work.",
   });
+  const drawGit = async () => {
+    const g = await api(`/api/project/git?dir=${encodeURIComponent(dir)}`), box = $("#pj-git");
+    if (!box) return;
+    const typed = $("#g-msg")?.value || "", focused = document.activeElement?.id === "g-msg";
+    const head = `<h2>${icon("branch", 15)} GitHub</h2>`;
+    if (!g.repo) {
+      box.innerHTML = `${head}<p class="small muted" style="margin-top:0">Put this on GitHub as your own repository: commits, history and a portfolio link. Your mentor chats (notes.md) and data/ stay private.</p><button class="primary small" id="g-init">Put on GitHub</button>`;
+      $("#g-init").onclick = async () => { try { await api("/api/project/git/init", { dir }); } catch (e) { toast(e.message.replace(/^\d+ /, ""), 6000); } drawGit(); };
+      return;
+    }
+    if (!g.remote) {
+      box.innerHTML = `${head}<ol class="small" style="padding-left:18px;margin:0 0 8px">
+          <li><a href="${g.new_repo}" target="_blank" rel="noopener">Create the empty repository on GitHub ${icon("external", 11)}</a> (name pre-filled; don't add a README there).</li>
+          <li>Then connect it here and push. The first push opens a GitHub sign-in window.</li></ol>
+        <div class="composer"><input id="g-user" placeholder="GitHub username" value="${esc(g.github_user || "")}"><input id="g-repo" value="${esc(dir.split("/").pop())}" placeholder="repository"><button class="primary" id="g-connect">Connect & push</button></div>`;
+      $("#g-connect").onclick = async () => {
+        const b = $("#g-connect"); b.disabled = true; b.textContent = "Pushing…";
+        try { await api("/api/project/git/connect", { dir, user: $("#g-user").value.trim(), repo: $("#g-repo").value.trim() }); await api("/api/project/git/push", { dir }); toast("On GitHub"); }
+        catch (e) { toast(e.message.replace(/^\d+ /, ""), 8000); }
+        drawGit();
+      };
+      return;
+    }
+    box.innerHTML = `${head}<div class="small" style="margin:-4px 0 8px"><a href="${g.web}" target="_blank" rel="noopener">${esc(g.web.replace("https://github.com/", ""))} ${icon("external", 11)}</a>
+        ${g.ahead ? ` · <b>${g.ahead}</b> commit${g.ahead === 1 ? "" : "s"} to push` : g.pushed ? " · up to date" : ""}</div>
+      ${g.changes.length ? `<div class="small faint">${g.changes.length} changed file${g.changes.length === 1 ? "" : "s"}: ${g.changes.slice(0, 4).map((c) => esc(c.path)).join(", ")}${g.changes.length > 4 ? "…" : ""}</div>
+        <div class="row" style="margin:6px 0"><button class="ghost small" id="g-review">Review my changes</button></div>
+        <div class="composer"><input id="g-msg" placeholder="Commit message: what changed and why"><button id="g-commit">Commit</button></div>` : '<div class="small faint">No uncommitted changes.</div>'}
+      ${g.ahead ? `<button class="primary small" id="g-push" style="margin-top:8px">Push to GitHub</button>` : ""}
+      ${g.log.length ? `<ul class="list small" style="margin-top:8px">${g.log.slice(0, 3).map((l) => `<li><span>${esc(l.msg)}</span><span class="faint">${esc(l.when)}</span></li>`).join("")}</ul>` : ""}`;
+    if ($("#g-msg")) { $("#g-msg").value = typed; if (focused) $("#g-msg").focus(); }
+    $("#g-commit") && ($("#g-commit").onclick = async () => {
+      const m = $("#g-msg").value.trim(); if (!m) return $("#g-msg").focus();
+      if (timer) { clearTimeout(timer); timer = null; await save(); }
+      try { await api("/api/project/git/commit", { dir, message: m }); } catch (e) { toast(e.message.replace(/^\d+ /, ""), 6000); }
+      drawGit();
+    });
+    $("#g-push") && ($("#g-push").onclick = async () => {
+      $("#g-push").disabled = true; $("#g-push").textContent = "Pushing…";
+      try { await api("/api/project/git/push", { dir }); toast("Pushed"); } catch (e) { toast(e.message.replace(/^\d+ /, ""), 8000); }
+      drawGit();
+    });
+    $("#g-review") && ($("#g-review").onclick = async () => {
+      const { diff } = await api(`/api/project/diff?dir=${encodeURIComponent(dir)}`);
+      chat.send(`Review my uncommitted changes before I commit, like a pull request review: correctness, naming, tests, anything to fix first, and suggest a good commit message. Don't rewrite the code for me.\n\n\`\`\`diff\n${diff}\n\`\`\``);
+    });
+  };
+  drawGit();
+  // edits made in VS Code (or Obsidian) show up here when you come back to the tab
+  window.onfocus = async () => {
+    if (!location.hash.startsWith("#/project") || timer) return;
+    const f = await api(`/api/project/file?dir=${encodeURIComponent(dir)}&path=${encodeURIComponent(cur)}`).catch(() => null);
+    if (f && f.content !== ed.getValue()) { const pos = ed.getPosition(); loading = true; ed.setValue(f.content); loading = false; if (pos) ed.setPosition(pos); toast("Updated with your edits from outside the hub"); }
+    pj = await api(`/api/project?dir=${encodeURIComponent(dir)}`); drawSide(); drawGit();
+  };
   $("#pj-review").onclick = () => chat.send(`Review my code in ${cur} like a pull request: what works, what to change and why, and tests I should add. Don't rewrite it for me.`);
   $("#pj-err").onclick = () => chat.send("Explain the error from my last run: what it means, the likely cause in my code, and a hint to fix it (not the full fix).");
   await open(cur);
@@ -1750,7 +1942,7 @@ function inText(ts) {
   const m = Math.max(0, Math.round((ts * 1000 - Date.now()) / 60000));
   return m < 60 ? `${m} min` : m < 48 * 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${Math.round(m / 1440)} days`;
 }
-const agoText = (ts) => { const m = Math.round((Date.now() / 1000 - ts) / 60); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
+const agoText = (ts) => { const m = Math.round((Date.now() / 1000 - ts) / 60); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : Math.round(m / 1440) === 1 ? "yesterday" : `${Math.round(m / 1440)} days ago`; };
 async function loadUsage() {
   let u; try { u = await api("/api/usage"); } catch { return; }
   const el = $("#usage-mini");
@@ -1793,8 +1985,9 @@ async function pageUsage() {
   };
 }
 loadUsage(); setInterval(loadUsage, 60000);
+loadGame(); setInterval(loadGame, 5 * 60000);
 
-const routes = { library: pageLibrary, rmtask: pageRmTask, project: pageProject, "notes-sheet": pageNotesSheet, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, roadmap: pageRoadmap, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
+const routes = { practice: pageCodingPractice, world: pageWorld, library: pageLibrary, rmtask: pageRmTask, project: pageProject, "notes-sheet": pageNotesSheet, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, roadmap: pageRoadmap, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
   code: pageCode, problem: pageProblem, tutor: pageTutor, cards: pageCards, activity: pageActivity };
 const tabOf = { library: "library", rmtask: "roadmap", project: "roadmap", worksheet: "topics", topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
 async function route() {

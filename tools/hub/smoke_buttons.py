@@ -31,10 +31,12 @@ def q(v):
 
 # a sample of every kind of page, using whatever exists in this vault
 pages = ["home", "topics", "slides", "mistakes", "progress", "papers", "code", "tutor", "cards", "activity",
-         "skills", "roadmap", "usage", "board", "session"]
+         "skills", "roadmap", "usage", "board", "session", "world", "library", "practice?tab=leetcode", "practice?tab=sites",
+         "practice?tab=github"]
 try:
     pages += [f"project?dir={q(p['dir'])}" for p in get("/api/projects")[:2]]
     rm = get("/api/roadmap")
+    pages += [f"project?dir={q('Coding/' + w)}" for w in get("/api/coding?sync=0")["workspaces"][:1]]
     pages += [f"rmtask?i={t['i']}" for t in rm["tasks"][:1] + [t for t in rm["tasks"] if t.get("guide")][:1]]
 except Exception as e:  # noqa: BLE001
     print("couldn't list projects/roadmap:", e)
