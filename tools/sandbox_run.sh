@@ -29,4 +29,9 @@ unshare -rnm sh -c '
   cd "$WORK"
   PYTHONPATH="$LIB" PYTHONDONTWRITEBYTECODE=1 HOME="$WORK" MPLBACKEND=Agg \
     timeout -k 2 "${SBX_TIME:-30}" prlimit --as="${SBX_MEM:-2000000000}" --fsize=50000000 --nproc=256 --cpu="${SBX_CPU:-25}" sh -c "$CMD"
-'
+' && RC=0 || RC=$?
+# projects: copy what the run wrote to outputs/ (plots, results) back into the project, at most 50 MB
+if [ -n "${SBX_KEEP:-}" ] && [ -d "$WORK/$SBX_KEEP" ] && [ "$(du -sm "$WORK/$SBX_KEEP" | cut -f1)" -le 50 ]; then
+  rm -rf "$SRC/$SBX_KEEP"; cp -r "$WORK/$SBX_KEEP" "$SRC/$SBX_KEEP"
+fi
+exit $RC

@@ -47,6 +47,7 @@ import coursework_guard  # noqa: E402  (never help with assessed coursework)
 import mock  # noqa: E402  (instant marking of multiple-choice mocks)
 import readiness  # noqa: E402  (predicted mark, coverage and weak spots per assessment)
 import timelog  # noqa: E402  (study time vs time spent building the hub)
+import projects  # noqa: E402  (the student's own projects in Projects/)
 import roadmap  # noqa: E402  (the master's roadmap checklist in Progress/Roadmap.md)
 
 for _s in (sys.stdout, sys.stderr):
@@ -396,13 +397,19 @@ TUTOR_MODES = {
     "revise": "MODE Revision: pick what to revise from the vault: weak or due concepts, open ## Gaps and recent mistakes (say "
               "why you chose each). Quiz them with active recall, one question at a time, mixing question types (short "
               "answer, trace, find-the-error, calculation), not just multiple choice.",
-    "project": "MODE Project mentor: help the student design and build their OWN portfolio project, the way a senior engineer "
-               "mentors a junior. They write every line of code: you never write project code for them. Agree a small, "
-               "finishable scope that stretches their weakest skills in Progress/Skills.md (in the course languages or tools: "
-               "C, Haskell, shell, SQL, Verilog, web), split it into milestones with a clear 'done' test each, and keep it in "
-               "a git repo with real commits. When they share code, review it like a pull request: what works, specific "
-               "changes with reasons, tests to add. Record skill evidence for what they built (level 4 once a project "
-               "milestone works). Never use this for assessed coursework.",
+    "project": "MODE Project mentor (pair-programming coach): help the student build their OWN project or work through a "
+               "roadmap task (Progress/Roadmap.md: AI/ML master's plan), like a senior engineer supporting a junior. When a "
+               "project folder is named, READ its README.md (goal, milestones), notes.md and the code before answering. "
+               "Plan with them: a small finishable scope, milestones each with a concrete 'done when' test (write the agreed "
+               "milestones into the README's `## Milestones` checklist and add a dated line to notes.md). Support generously: "
+               "explain concepts and the maths, sketch designs, debug from their run output, review their code like a pull "
+               "request (what works, specific changes with reasons, tests to add), and write boilerplate, plotting, data "
+               "loading or test scaffolding when they ask. The CORE of each milestone (e.g. backprop, the attention layer, "
+               "the training loop) is theirs to write: give the next step or a hint first, and show a full implementation "
+               "only after they've attempted it and ask to see it. Never edit their code files unless they ask you to. "
+               "Projects use Python (NumPy, Matplotlib, pytest; runs offline in the sandbox, data in data/) or the course "
+               "languages. Record skill evidence for what they built themselves (level 4 once a milestone works). Never use "
+               "this for assessed coursework.",
 }
 HISTORY = History(VAULT)
 INTERRUPTED = ("This stopped before finishing because the Study Hub was closed or restarted. "
@@ -869,6 +876,129 @@ def api_roadmap_toggle():
     except FileNotFoundError:
         abort(404)
     return jsonify({"ok": True})
+
+
+@app.post("/api/roadmap/note")
+def api_roadmap_note():
+    """An Obsidian note for one roadmap task (reading notes, paper summaries, plans), created on first use."""
+    text = str(request.get_json()["text"]).strip()
+    title = re.sub(r"[*_`]", "", re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text))
+    name = slug(re.split(r"[:(·]| - ", title)[0].strip() or title, 70)
+    p = VAULT / "Roadmap notes" / f"{name}.md"
+    if not p.exists():
+        p.parent.mkdir(exist_ok=True)
+        p.write_text(f"---\ntags: [roadmap-note]\ntask: \"{title.replace(chr(34), chr(39))}\"\nroadmap: \"[[Roadmap]]\"\n"
+                     f"created: {dt.date.today()}\n---\n# {name}\n\nFrom the [[Roadmap]]: {title}\n\n## Notes\n\n## Takeaways\n",
+                     encoding="utf-8")
+    return jsonify({"path": rel(p)})
+
+
+# ---------------------------------------------------------------- Projects (the student's own builds; tools/projects.py)
+TOOLS = Path(__file__).resolve().parents[1]   # sandbox script + project libraries (not per-vault)
+def project_dir(d: str) -> Path:
+    p = safe_path(d)
+    if p.parent != VAULT / projects.ROOT or not (p / "README.md").exists():
+        abort(404, "not a project")
+    return p
+
+
+@app.get("/api/projects")
+def api_projects():
+    return jsonify(projects.projects(VAULT))
+
+
+@app.post("/api/project/new")
+def api_project_new():
+    b = request.get_json()
+    title = re.sub(r"[*_`]", "", str(b.get("title") or "")).strip()
+    if not title:
+        abort(400, "give the project a title")
+    d = projects.create(VAULT, title[:80], str(b.get("from_task") or ""), str(b.get("language") or "python"))
+    return jsonify({"dir": rel(d)})
+
+
+@app.get("/api/project")
+def api_project():
+    d = project_dir(request.args["dir"])
+    readme = (d / "README.md").read_text(encoding="utf-8")
+    post = load(d / "README.md")
+    ms = [t for t in roadmap.tasks(readme) if t["h2"] == "Milestones"]
+    runs = (d / ".runs.log").read_text(encoding="utf-8").splitlines()[-5:] if (d / ".runs.log").exists() else []
+    outs = [f.relative_to(d).as_posix() for f in sorted((d / "outputs").glob("*")) if f.is_file()] if (d / "outputs").exists() else []
+    return jsonify({"dir": rel(d), "title": post.get("title") or d.name, "meta": json.loads(json.dumps(post.metadata, default=str)),
+                    "milestones": ms, "files": projects.files(d), "runs": runs, "outputs": outs})
+
+
+@app.route("/api/project/file", methods=["GET", "POST"])
+def api_project_file():
+    if request.method == "GET":
+        d = project_dir(request.args["dir"])
+        try:
+            f = projects.safe_file(d, request.args["path"])
+        except ValueError as e:
+            abort(400, str(e))
+        return jsonify({"path": request.args["path"], "content": f.read_text(encoding="utf-8", errors="replace") if f.exists() else ""})
+    b = request.get_json()
+    d = project_dir(b["dir"])
+    try:
+        f = projects.safe_file(d, b["path"])
+    except ValueError as e:
+        abort(400, str(e))
+    if len(b.get("content", "")) > projects.MAX_FILE:
+        abort(413, "file too large")
+    f.parent.mkdir(parents=True, exist_ok=True)
+    write_same_eol(f, b.get("content", ""), eol="\n")
+    return jsonify({"ok": True})
+
+
+@app.get("/api/project/raw")
+def api_project_raw():
+    """A file the project's runs produced (plots in outputs/), shown on the project page."""
+    d = project_dir(request.args["dir"])
+    try:
+        f = projects.safe_file(d, request.args["path"])
+    except ValueError as e:
+        abort(400, str(e))
+    if not f.is_file() or "outputs" not in f.relative_to(d.resolve()).parts:
+        abort(404)
+    return send_from_directory(f.parent, f.name)
+
+
+@app.post("/api/project/milestone")
+def api_project_milestone():
+    b = request.get_json()
+    d = project_dir(b["dir"])
+    try:
+        roadmap.toggle(d / "README.md", int(b["index"]), str(b["text"]), bool(b["done"]))
+    except roadmap.Conflict as e:
+        abort(409, str(e))
+    return jsonify({"ok": True})
+
+
+@app.post("/api/project/run")
+def api_project_run():
+    """Run the project in the sandbox (offline, Windows drives hidden), with NumPy/Matplotlib/pytest and 5 minutes.
+    Files the program writes to outputs/ are copied back into the project."""
+    b = request.get_json()
+    d = project_dir(b["dir"])
+    cmd = (b.get("cmd") or load(d / "README.md").get("run_cmd") or "python3 main.py").strip()
+    t0 = time.time()
+    try:
+        r = subprocess.run(["wsl", "-e", "env", "SBX_TIME=300", "SBX_CPU=290", "SBX_MEM=6000000000", "SBX_KEEP=outputs",
+                            "sh", wsl_path(TOOLS / "sandbox_run.sh"), wsl_path(d),
+                            wsl_path(TOOLS / ".cache" / "wsl-mllib"), cmd],
+                           capture_output=True, text=True, timeout=330, encoding="utf-8", errors="replace")
+        out, code = (r.stdout + r.stderr)[-12000:], r.returncode
+        if code == 124:
+            out += "\n\nStopped after 5 minutes."
+    except subprocess.TimeoutExpired:
+        out, code = "Stopped after 5 minutes.", 124
+    except FileNotFoundError:
+        out, code = "WSL isn't available, so the code can't run safely.", 1
+    with (d / ".runs.log").open("a", encoding="utf-8") as f:
+        f.write(f"{dt.datetime.now():%Y-%m-%d %H:%M} exit {code} `{cmd[:60]}` {out.strip().splitlines()[-1][:120] if out.strip() else ''}\n")
+    return jsonify({"ok": code == 0, "code": code, "output": out, "cmd": cmd, "secs": round(time.time() - t0, 1)})
+
 
 @app.get("/api/usage")
 def api_usage():
@@ -1804,7 +1934,8 @@ def api_chat():
         who = ""
     prompt = (f"(Student profile{' for ' + focus if focus else ''}:\n{who})\n" if who else "") \
         + vault_index.context(msg, focus or "") + topic_history_for(msg, focus or "") \
-        + (f"({mode})\n" if mode else "") + (f"(Module in focus: {focus}.) " if focus else "") + msg
+        + (f"({mode})\n" if mode else "") + (f"(Module in focus: {focus}.) " if focus else "") \
+        + (f"({str(d['about'])[:6000]})\n" if d.get("about") else "") + msg
     jid = start_job(msg[:60], prompt, kind="chat", context=f"chat:{chat_id}", resume=resume,
                     system="tutor", chat_id=chat_id, on_done="append_chat_transcript",
                     extra={"user_message": msg})

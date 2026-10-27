@@ -41,6 +41,8 @@
 | Skills track (evidence-levelled) | `tools/skills.py`, `#/skills` | `Progress/skills.json`, `Progress/Skills.md` |
 | Master's roadmap (AI/ML master's plan: terms, projects, reading; ticks save to the note) | `tools/roadmap.py`, `/api/roadmap*`, `#/roadmap` | `Progress/Roadmap.md` (`terms:` frontmatter sets the term dates) |
 | Lecture style guides | measured from the lecturers' code | `Modules/*/Style guide.md` |
+| Roadmap workspace (tasks → chat / notes / projects) | `tools/roadmap.py`, `pageRoadmap`, `/api/roadmap*` | `Progress/Roadmap.md`, `Roadmap notes/` |
+| Projects (editor, sandboxed run with NumPy/Matplotlib, milestones, mentor chat) | `tools/projects.py`, `pageProject`, `/api/project*` | `Projects/<slug>/` |
 | Claude usage meter | `note_usage()` in `hub.py`, `/api/usage` | `.hub/usage.jsonl` |
 
 ## Flashcards: what was preserved, and how to roll back
@@ -71,6 +73,7 @@
 | genanki | 0.13+ | MIT | Anki export | — |
 | WSL apt: valgrind, cppcheck, hlint, iverilog, sqlite3, libghc-quickcheck2-dev | Ubuntu repo | GPL / GPL / BSD / GPL / public domain / BSD | deeper code checks, Verilog and SQL problems, property tests | `wsl -u root apt remove ...` |
 | WSL apt: shellcheck 0.11, clang-tidy 21, verilator 5.032 (installed 2026-10-26) | Ubuntu repo | GPL-3 / Apache-2.0 (LLVM) / LGPL-3 | shell, C and Verilog lint in `code_quality.py` (lecture-style warnings switched off) | `wsl -u root apt remove shellcheck clang-tidy verilator` |
+| numpy 2.5, matplotlib, pytest 9 (Linux wheels in `tools/.cache/wsl-mllib`, via `uv pip install --target`) | 2026-10 | BSD / PSF-like / MIT | project runs in the sandbox (mounted read-only) | delete the folder |
 | sqlfluff (via `uvx`, Windows) | latest 3.x | MIT | SQL lint (layout/capitalisation rules off); reads SQL only | nothing installed permanently |
 | Playwright (via `uv run --with playwright`, already used by the sync) | 1.45+ | Apache-2.0 | screenshots while building; smoke tests later (Phase 4) | — |
 | notebooklm-py | 0.8.5 | MIT | optional NotebookLM access (unofficial API, may break) | not needed: the local index does fact checks |

@@ -1402,52 +1402,201 @@ async function pageSkills() {
     toTutor(`I want to build a small portfolio project that develops '${s.name}' (my level ${s.level}). Suggest 2-3 project ideas that fit what I've learned so far, then help me plan the one I pick.`, "project", s.unit || ""); }));
 }
 
+// ---------------------------------------------------------------- Embedded chat: one remembered thread per task/project
+// opts: key (what the thread belongs to), mode (tutor mode), about() → context sent with each message, starters, placeholder
+async function chatPanel(el, opts) {
+  const threads = store.get("threads", {});
+  let chatId = threads[opts.key] || null;
+  el.innerHTML = `<div class="cp"><div class="cp-msgs"></div>
+    <div class="cp-starters">${(opts.starters || []).map((s) => `<button class="ghost small" data-s="${esc(s)}">${esc(s)}</button>`).join("")}</div>
+    <div class="composer cp-comp"><textarea rows="1" placeholder="${esc(opts.placeholder || "Ask anything…")}"></textarea><button class="primary">Send</button></div></div>`;
+  const msgs = $(".cp-msgs", el), ta = $("textarea", el);
+  const addMe = (t) => { const d = document.createElement("div"); d.className = "msg me"; d.textContent = t; msgs.appendChild(d); };
+  const addBot = (id) => { const d = document.createElement("div"); d.className = "msg bot"; msgs.appendChild(d); return jobCard(d, id).then(() => (msgs.scrollTop = msgs.scrollHeight)); };
+  if (chatId) {
+    const js = (await api(`/api/jobs?context=${encodeURIComponent("chat:" + chatId)}`)).reverse();
+    js.forEach((j) => { addMe(j.user_message || j.title); addBot(j.id); });
+  }
+  if (!msgs.children.length) msgs.innerHTML = `<div class="empty small">${esc(opts.empty || "Ask a question to start.")}</div>`;
+  const send = async (m) => {
+    m = (m ?? ta.value).trim(); if (!m) return;
+    ta.value = ""; $(".empty", msgs)?.remove();
+    addMe(m);
+    const about = opts.about ? await opts.about() : "";
+    const r = await api("/api/chat", { message: m, chat_id: chatId, module: opts.module || "", mode: opts.mode || "project", about });
+    if (!chatId) { chatId = r.chat_id; const t = store.get("threads", {}); t[opts.key] = chatId; store.set("threads", t); }
+    addBot(r.job); msgs.scrollTop = msgs.scrollHeight;
+  };
+  $(".cp-comp button", el).onclick = () => send();
+  ta.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } };
+  ta.oninput = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 180) + "px"; };
+  $$("[data-s]", el).forEach((b) => (b.onclick = () => send(b.dataset.s)));
+  return { send };
+}
+
 // ---------------------------------------------------------------- Master's roadmap (Progress/Roadmap.md is the source; ticks save back to it)
 async function pageRoadmap() {
+  const hash = (s) => [...s].reduce((h, c) => (Math.imul(31, h) + c.charCodeAt(0)) | 0, 0).toString(36);
+  const plain = (t) => t.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, "");
+  const projTitle = (t) => { const m = plain(t).match(/^\s*\d+\s*·\s*([^(]+?)\s*(\(|$)/); return (m ? m[1] : plain(t).split(/[:;(]/)[0]).trim().slice(0, 70); };
+  const isBuild = (t) => t.h2 === "Project ladder" || /\b(build|project \d|from scratch|reproduce|fine-tune|kaggle|implement)\b/i.test(t.text);
+  let r, ps, focus = store.get("rm-focus", null);
+
   const draw = async () => {
-    const r = await api("/api/roadmap");
+    [r, ps] = await Promise.all([api("/api/roadmap"), api("/api/projects")]);
     if (!r.exists) { view.innerHTML = `<div class="head"><h1>Roadmap</h1></div><div class="card empty">No roadmap yet: add <code>${esc(r.path)}</code> to the vault.</div>`; return; }
     const done = r.tasks.filter((t) => t.done).length, total = r.tasks.length;
     const now = r.terms.find((t) => t.state === "now") || r.terms.find((t) => t.state === "ahead");
-    const nowTasks = now ? r.tasks.filter((t) => t.h3.startsWith(now.heading)) : [];
     const daysLeft = now ? Math.max(0, Math.ceil((new Date(now.to + "T23:59:59") - new Date()) / 864e5)) : 0;
-    const bar = (d, n) => `<span class="u-bar"><span style="width:${n ? Math.round((d / n) * 100) : 0}%"></span></span>`;
-    const tracks = {};
-    r.tasks.forEach((t) => { if (t.h2 === "Term-by-term plan") return; const k = tracks[t.h2] ||= { done: 0, total: 0 }; k.total++; k.done += t.done; });
+    const projOf = (t) => ps.find((p) => p.from_task && plain(p.from_task) === plain(t.text)) || ps.find((p) => p.title === projTitle(t.text));
+    const row = (t) => {
+      const p = isBuild(t) ? projOf(t) : null;
+      return `<li class="rm-row ${t.done ? "done" : ""} ${focus && focus.i === t.i ? "focus" : ""}" data-ti="${t.i}">
+        <input type="checkbox" aria-label="Done" data-tick="${t.i}" ${t.done ? "checked" : ""}>
+        <div class="rm-text">${window.marked.parseInline(t.text)}${p ? `<div class="small faint">${icon("code", 12)} ${esc(p.title)} · ${p.done}/${p.milestones} milestones</div>` : ""}</div>
+        <div class="rm-acts"><button class="ghost small" data-chat="${t.i}" title="Chat about this with the mentor">${icon("tutor", 13)}<span>Chat</span></button>
+          <button class="ghost small" data-note="${t.i}" title="Notes for this in Obsidian">${icon("file", 13)}<span>Notes</span></button>
+          ${isBuild(t) ? (p ? `<a class="btn small" href="#/project?dir=${encodeURIComponent(p.dir)}">${icon("code", 13)}<span>Open</span></a>` : `<button class="small" data-build="${t.i}">${icon("code", 13)}<span>Build</span></button>`) : ""}</div></li>`;
+    };
+    const groups = [];   // the rest of the roadmap, section by section (terms are in the timeline)
+    r.tasks.forEach((t) => { if (t.h2 === "Term-by-term plan") return; const k = t.h2 + (t.h3 ? " · " + t.h3 : ""); (groups.find((g) => g.k === k) || (groups.push({ k, h2: t.h2, ts: [] }), groups.at(-1))).ts.push(t); });
+    const sel = store.get("rm-term", now ? now.heading : "");
+    const termTasks = r.tasks.filter((t) => t.h2 === "Term-by-term plan" && t.h3.startsWith(sel));
+    const selTerm = r.terms.find((t) => t.heading === sel);
     view.innerHTML = `<div id="rm">
       <div class="head page-head"><div><div class="eyebrow">Master's plan · ${done} of ${total} done</div><h1>${esc(r.title)}</h1></div>
-        <div class="row">${ON_PC ? `<a class="btn ghost" href="${obsidianLink(r.path)}">Edit in Obsidian</a>` : ""}<button id="rm-tutor">${icon("tutor", 14)} Plan this week with the tutor</button></div></div>
-      ${r.goal ? `<p class="small muted" style="margin-top:-12px;max-width:760px">${esc(r.goal)}</p>` : ""}
-      <ol class="rm-terms" aria-label="Terms">${r.terms.map((t) => `<li><button class="${t.state}${now && t.heading === now.heading ? " here" : ""}" data-term="${esc(t.heading)}" title="${esc(t.heading)}: ${esc(t.from)} to ${esc(t.to)}">
-        <span class="rm-lbl">${esc(t.label)}</span><span class="small faint">${t.state === "now" ? "now" : t.state === "past" ? "past" : `${t.done}/${t.total}`}${t.state !== "ahead" ? ` · ${t.done}/${t.total}` : ""}</span>${bar(t.done, t.total)}</button></li>`).join("")}</ol>
-      <div class="cols">
-        <div class="card"><div class="head"><h2>${now ? `${now.state === "now" ? "This term" : "Next term"}: ${esc(now.heading)}` : "All terms done"}</h2>${now && now.state === "now" ? `<span class="small faint">${daysLeft} days left</span>` : ""}</div>
-          ${nowTasks.length ? `<ul class="rm-check">${nowTasks.map((t) => `<li class="${t.done ? "done" : ""}"><input type="checkbox" id="rm-n${t.i}" data-ti="${t.i}"${t.done ? " checked" : ""}><label for="rm-n${t.i}">${marked.parseInline(t.text)}</label></li>`).join("")}</ul>` : '<p class="empty">Nothing listed for this term.</p>'}</div>
-        <div class="card rm-prog"><h2>Progress</h2>${Object.entries(tracks).map(([k, v]) => `<div class="bar-row small"><a class="bar-label" href="javascript:void 0" data-sec="${esc(k)}">${esc(k)}</a><div class="bar-track"><div class="bar-fill" style="width:${v.total ? Math.round((v.done / v.total) * 100) : 0}%"></div></div><span class="bar-val faint">${v.done}/${v.total}</span></div>`).join("")}
-          <p class="small faint" style="margin:12px 0 0">Ticks save to <code>${esc(r.path)}</code>, so they show in Obsidian too.</p></div>
-      </div>
-      <div class="card" style="margin-top:var(--s5)"><div id="rm-note"></div></div></div>`;
-    const note = $("#rm-note");
-    renderMd(r.content, note);
-    const boxes = $$("input[type=checkbox]", note);
-    if (boxes.length === r.tasks.length) boxes.forEach((b, i) => { b.disabled = false; b.dataset.ti = i; b.closest("li")?.classList.add("rm-task", ...(r.tasks[i].done ? ["done"] : [])); });
-    const jump = (tag, text) => $$(tag, note).find((h) => h.textContent.trim().startsWith(text))?.scrollIntoView({ behavior: "smooth", block: "start" });
-    $$("[data-term]").forEach((b) => (b.onclick = () => jump("h3", b.dataset.term)));
-    $$("[data-sec]").forEach((a) => (a.onclick = () => jump("h2", a.dataset.sec)));
+        <div class="row">${ON_PC ? `<a class="btn ghost" href="${obsidianLink(r.path)}">Edit in Obsidian</a>` : ""}<a class="btn ghost" href="#/note?path=${encodeURIComponent(r.path)}">Full plan</a></div></div>
+      ${r.goal ? `<p class="small muted" style="margin-top:-12px;max-width:760px">${esc(r.goal)} <b>Degree marks come first.</b></p>` : ""}
+      <ol class="rm-terms" aria-label="Terms">${r.terms.map((t) => `<li><button class="${t.state}${t.heading === sel ? " here" : ""}" data-term="${esc(t.heading)}" title="${esc(t.heading)}: ${esc(t.from)} to ${esc(t.to)}">
+        <span class="rm-lbl">${esc(t.label)}</span><span class="small faint">${t.state === "now" ? "now · " : ""}${t.done}/${t.total}</span><span class="u-bar"><span style="width:${t.total ? Math.round(100 * t.done / t.total) : 0}%"></span></span></button></li>`).join("")}</ol>
+      <div class="rm-grid">
+        <div class="stack">
+          <div class="card"><div class="head"><h2>${selTerm ? esc(selTerm.heading) : "Term"}</h2>${selTerm && selTerm.state === "now" ? `<span class="small faint">${daysLeft} days left</span>` : ""}</div>
+            <ul class="rm-list">${termTasks.map(row).join("") || '<li class="empty">Nothing listed for this term.</li>'}</ul></div>
+          ${groups.map((g) => `<details class="card rm-sec" ${store.get("rm-open-" + g.k, g.h2 === "Project ladder") ? "open" : ""} data-k="${esc(g.k)}"><summary><b>${esc(g.k)}</b><span class="small faint">${g.ts.filter((t) => t.done).length}/${g.ts.length}</span></summary>
+            <ul class="rm-list">${g.ts.map(row).join("")}</ul></details>`).join("")}
+        </div>
+        <div class="stack rm-side">
+          <div class="card"><div class="head"><h2>Your projects</h2><button class="ghost small" id="rm-newp">${icon("code", 13)} New</button></div>
+            ${ps.length ? `<ul class="list small">${ps.map((p) => `<li><a href="#/project?dir=${encodeURIComponent(p.dir)}">${esc(p.title)}</a><span class="faint">${p.done}/${p.milestones}</span></li>`).join("")}</ul>` : '<p class="small muted" style="margin:0">None yet. Press Build on a project task (e.g. the Project ladder) to start one.</p>'}</div>
+          <div class="card rm-chat"><div class="head"><h2>Mentor</h2>${focus ? `<button class="ghost small" id="rm-unfocus">General</button>` : ""}</div>
+            <div class="small muted" style="margin:-6px 0 8px">${focus ? `About: ${window.marked.parseInline(focus.text)}` : "Plan your week, ask about anything on the roadmap, or pick a task's Chat button."}</div>
+            <div id="rm-chat"></div></div>
+        </div>
+      </div></div>`;
+    const ctx = focus ? `Roadmap task (${r.path}, under "${focus.h2}${focus.h3 ? " / " + focus.h3 : ""}"): ${focus.text}` : `The student's master's roadmap is ${r.path}; current term: ${now ? now.heading : "?"}.`;
+    chatPanel($("#rm-chat"), {
+      key: focus ? "rm:" + hash(plain(focus.text)) : "rm:general", mode: "project", about: async () => ctx + " Degree marks come first: fit roadmap work around coursework and exams.",
+      starters: focus ? ["How do I start this?", "Break it into steps with a 'done' test each", "What should I read or watch first?", "How does this help my master's application?"]
+        : ["Plan my week around coursework and exams", "What should I do next on the roadmap?", "Am I on track for this term?"],
+      empty: focus ? "Ask about this task: the mentor knows which one it is." : "Ask the mentor anything about your plan.",
+    });
+    $$("[data-term]").forEach((b) => (b.onclick = () => { store.set("rm-term", b.dataset.term); draw(); }));
+    $$("details.rm-sec").forEach((d) => d.addEventListener("toggle", () => store.set("rm-open-" + d.dataset.k, d.open)));
+    $$("[data-chat]").forEach((b) => (b.onclick = () => { focus = r.tasks[+b.dataset.chat]; store.set("rm-focus", focus); draw().then(() => $("#rm-chat textarea")?.focus()); if (innerWidth < 900) $(".rm-chat").scrollIntoView({ behavior: "smooth" }); }));
+    $("#rm-unfocus") && ($("#rm-unfocus").onclick = () => { focus = null; store.set("rm-focus", null); draw(); });
+    $$("[data-note]").forEach((b) => (b.onclick = async () => { const n = await api("/api/roadmap/note", { text: r.tasks[+b.dataset.note].text }); location.hash = `#/note?path=${encodeURIComponent(n.path)}`; }));
+    $$("[data-build]").forEach((b) => (b.onclick = async () => {
+      const t = r.tasks[+b.dataset.build];
+      const p = await api("/api/project/new", { title: projTitle(t.text), from_task: t.text, language: "python" });
+      location.hash = `#/project?dir=${encodeURIComponent(p.dir)}`;
+    }));
+    $("#rm-newp").onclick = async () => {
+      const title = prompt("Project title?"); if (!title) return;
+      const p = await api("/api/project/new", { title, language: "python" });
+      location.hash = `#/project?dir=${encodeURIComponent(p.dir)}`;
+    };
     $("#rm").addEventListener("change", async (e) => {
-      const b = e.target.closest("input[data-ti]"); if (!b) return;
-      const t = r.tasks[+b.dataset.ti]; b.disabled = true;
+      const b = e.target.closest("input[data-tick]"); if (!b) return;
+      const t = r.tasks[+b.dataset.tick]; b.disabled = true;
       try { await api("/api/roadmap/toggle", { index: t.i, text: t.text, done: b.checked }); }
       catch (err) { toast(err.message.startsWith("409") ? "The roadmap was edited in Obsidian: reloaded the latest version" : err.message.replace(/^\d+ /, "").slice(0, 160), 5000); }
       const y = window.scrollY; await draw(); window.scrollTo(0, y);
     });
-    $("#rm-tutor").onclick = () => {
-      const open = nowTasks.filter((t) => !t.done).map((t) => `- ${t.text}`).join("\n");
-      sessionStorage.setItem("tutor-prefill", `I'm working through my master's roadmap (${r.path}). ${now ? `Open items for ${now.heading}:\n${open || "- (all done)"}\n\n` : ""}Help me plan this week: pick the next 2-3 concrete steps that fit around my coursework and exams, say what "done" looks like for each, and keep me writing the code myself.`);
-      sessionStorage.setItem("tutor-module", ""); store.set("tutor-mode", "project"); store.set("chat-id", null); location.hash = "#/tutor";
-    };
   };
   await draw();
+}
+
+// ---------------------------------------------------------------- Project workspace: milestones, files + editor + run, mentor chat
+async function pageProject() {
+  const dir = qs().get("dir");
+  let pj = await api(`/api/project?dir=${encodeURIComponent(dir)}`);
+  let cur = store.get("pj-file-" + dir, pj.files.find((f) => /^main\./.test(f.path))?.path || pj.files.find((f) => f.text && f.path !== "README.md")?.path || "README.md");
+  let lastRun = "";
+  view.innerHTML = `<div class="head"><div><div class="eyebrow"><a href="#/roadmap">Roadmap</a> · project</div><h1>${esc(pj.title)}</h1></div>
+      <div class="row">${ON_PC ? `<a class="btn ghost" href="${obsidianLink(dir + "/README.md")}">Open in Obsidian</a>` : ""}<a class="btn ghost" href="#/note?path=${encodeURIComponent(dir + "/notes.md")}">Notes</a></div></div>
+    ${pj.meta.from_task ? `<p class="small muted" style="margin-top:-12px">From the roadmap: ${window.marked.parseInline(String(pj.meta.from_task))}</p>` : ""}
+    <div class="pj">
+      <div class="stack pj-left">
+        <div class="card"><h2>Milestones</h2><ul class="rm-list" id="pj-ms"></ul><p class="small faint" style="margin:6px 0 0">Plan them with the mentor: each needs a "done when" test.</p></div>
+        <div class="card"><div class="head"><h2>Files</h2><button class="ghost small" id="pj-new">+ File</button></div><ul class="pj-files" id="pj-files"></ul>
+          <div id="pj-outs"></div></div>
+      </div>
+      <div class="pj-mid">
+        <div class="pj-tab small"><b id="pj-cur"></b><span class="faint" id="pj-save"></span></div>
+        <div id="editor" class="pj-editor"></div>
+        <div class="toolbar"><button class="primary" id="pj-run">${icon("play", 13)} Run <kbd>Ctrl ↵</kbd></button>
+          <input id="pj-cmd" value="${esc(pj.meta.run_cmd || "python3 main.py")}" aria-label="Run command" class="pj-cmd">
+          <span style="flex:1"></span><button id="pj-review">Review my code</button><button id="pj-err" disabled>Explain this error</button></div>
+        <div class="results hidden" id="pj-out"></div>
+      </div>
+      <div class="card pj-chat"><h2>Mentor</h2><p class="small muted" style="margin:-6px 0 8px">Sees this project's README, notes, code and your last run. You write the core; it helps with everything around it.</p><div id="pj-chatbox"></div></div>
+    </div>`;
+  const drawSide = () => {
+    $("#pj-ms").innerHTML = pj.milestones.map((m, k) => `<li class="rm-row ${m.done ? "done" : ""}"><input type="checkbox" data-m="${k}" ${m.done ? "checked" : ""}><div class="rm-text">${window.marked.parseInline(m.text)}</div></li>`).join("") || '<li class="empty small">None yet: ask the mentor to plan them.</li>';
+    $("#pj-files").innerHTML = pj.files.filter((f) => f.text).map((f) => `<li><a href="javascript:void 0" data-f="${esc(f.path)}" class="${f.path === cur ? "on" : ""}">${esc(f.path)}</a></li>`).join("");
+    $("#pj-outs").innerHTML = pj.outputs.length ? `<div class="small faint" style="margin-top:10px">Outputs</div>${pj.outputs.map((o) => /\.(png|jpe?g|svg|gif)$/i.test(o) ? `<a href="/api/project/raw?dir=${encodeURIComponent(dir)}&path=${encodeURIComponent(o)}" target="_blank"><img class="pj-out-img" src="/api/project/raw?dir=${encodeURIComponent(dir)}&path=${encodeURIComponent(o)}&t=${Date.now()}" alt="${esc(o)}"></a>` : `<div class="small">${esc(o)}</div>`).join("")}` : "";
+    $$("[data-f]").forEach((a) => (a.onclick = () => open(a.dataset.f)));
+    $$("[data-m]").forEach((b) => (b.onchange = async () => {
+      const m = pj.milestones[+b.dataset.m];
+      try { await api("/api/project/milestone", { dir, index: m.i, text: m.text, done: b.checked }); } catch (e) { toast("README changed: reloaded"); }
+      pj = await api(`/api/project?dir=${encodeURIComponent(dir)}`); drawSide();
+    }));
+  };
+  const monaco = await loadMonaco();
+  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  const ed = monaco.editor.create($("#editor"), { value: "", language: "python", theme: dark ? "vs-dark" : "vs", automaticLayout: true, fontSize: 14,
+    fontFamily: "JetBrains Mono, Consolas, monospace", minimap: { enabled: false }, scrollBeyondLastLine: false, tabSize: 4 });
+  let timer, loading = false;
+  const save = async () => { await api("/api/project/file", { dir, path: cur, content: ed.getValue() }); $("#pj-save").textContent = "saved"; };
+  async function open(path) {
+    if (timer) { clearTimeout(timer); await save(); }
+    cur = path; store.set("pj-file-" + dir, cur);
+    const f = await api(`/api/project/file?dir=${encodeURIComponent(dir)}&path=${encodeURIComponent(path)}`);
+    loading = true; ed.setValue(f.content); loading = false;
+    monaco.editor.setModelLanguage(ed.getModel(), LANG[path.split(".").pop()] || (path.endsWith(".md") ? "markdown" : "plaintext"));
+    $("#pj-cur").textContent = path; $("#pj-save").textContent = ""; drawSide();
+  }
+  ed.onDidChangeModelContent(() => { if (loading) return; $("#pj-save").textContent = "unsaved"; clearTimeout(timer); timer = setTimeout(() => { timer = null; save(); }, 1000); });
+  const run = async () => {
+    if (timer) { clearTimeout(timer); timer = null; await save(); }
+    const out = $("#pj-out"); out.classList.remove("hidden"); $("#pj-run").disabled = true;
+    out.innerHTML = `<div class="row small muted"><span class="spinner"></span> Running in the sandbox (offline, up to 5 minutes)…</div>`;
+    try {
+      const r = await api("/api/project/run", { dir, cmd: $("#pj-cmd").value });
+      lastRun = `$ ${r.cmd}\n${r.output}`;
+      out.innerHTML = `<div class="res-head ${r.ok ? "ok" : "bad"}">${icon(r.ok ? "check" : "x", 15)} ${r.ok ? "Finished" : `Exit code ${r.code}`} · ${r.secs}s</div><pre class="pj-pre">${esc(r.output || "(no output)")}</pre>`;
+      $("#pj-err").disabled = r.ok;
+      pj = await api(`/api/project?dir=${encodeURIComponent(dir)}`); drawSide();
+    } catch (e) { out.innerHTML = `<p class="small">Couldn't run: ${esc(e.message)}</p>`; }
+    $("#pj-run").disabled = false;
+  };
+  ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => run());
+  ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => save());
+  $("#pj-run").onclick = run;
+  $("#pj-cmd").onchange = () => {};
+  $("#pj-new").onclick = async () => { const p = prompt("New file name (e.g. model.py or tests/test_model.py)?"); if (!p) return;
+    await api("/api/project/file", { dir, path: p.trim(), content: "" }); pj = await api(`/api/project?dir=${encodeURIComponent(dir)}`); open(p.trim()); };
+  const chat = await chatPanel($("#pj-chatbox"), {
+    key: "pj:" + dir, mode: "project",
+    about: async () => `Project folder: ${dir} (read README.md, notes.md and the code files before answering). The student is looking at ${cur}.${lastRun ? ` Their last run:\n${lastRun.slice(-2500)}` : ""}`,
+    starters: pj.milestones.length ? ["What's the next step on my current milestone?", "I'm stuck: give me a hint, not the answer", "Explain the maths behind this milestone"]
+      : ["Help me plan the milestones for this project", "What will this project prove, and how do I show it?", "What should I set up first?"],
+    empty: "Your mentor for this project. It reads your code and run output; you do the core work.",
+  });
+  $("#pj-review").onclick = () => chat.send(`Review my code in ${cur} like a pull request: what works, what to change and why, and tests I should add. Don't rewrite it for me.`);
+  $("#pj-err").onclick = () => chat.send("Explain the error from my last run: what it means, the likely cause in my code, and a hint to fix it (not the full fix).");
+  await open(cur);
 }
 
 // ---------------------------------------------------------------- Claude usage (Pro plan limits, read from each job's rate_limit_event)
@@ -1508,9 +1657,9 @@ async function pageUsage() {
 }
 loadUsage(); setInterval(loadUsage, 60000);
 
-const routes = { "notes-sheet": pageNotesSheet, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, roadmap: pageRoadmap, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
+const routes = { project: pageProject, "notes-sheet": pageNotesSheet, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, roadmap: pageRoadmap, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
   code: pageCode, problem: pageProblem, tutor: pageTutor, cards: pageCards, activity: pageActivity };
-const tabOf = { worksheet: "topics", topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
+const tabOf = { project: "roadmap", worksheet: "topics", topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
 async function route() {
   alive++;
   const name = (location.hash.replace(/^#\//, "").split("?")[0]) || "home";
