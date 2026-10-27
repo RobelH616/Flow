@@ -181,19 +181,24 @@ def _cached(vault: Path, name: str, url: str, days: int = 7):
 
 
 def suggest(vault: Path, site: str, language: str = "python") -> dict:
-    """An easy problem the student hasn't done yet on this site, in their language where the site cares."""
+    """A problem the student hasn't done yet on this site, in their language where the site cares. It starts easy and
+    steps up as they solve problems cleanly (practice_log.level: one step per 3 solves with at most 1 hint)."""
     import random
+    import practice_log
+    lv = practice_log.level(vault, site)
     d = load(vault)
     done = set(d["solved"].get(site, {})) | {w["id"] for w in workspaces(vault) if w["site"] == site}
     if site == "codeforces":
         ps = _cached(vault, "cf_problems.json", "https://codeforces.com/api/problemset.problems")["result"]["problems"]
-        easy = [p for p in ps if p.get("rating") in (800, 900) and f"{p['contestId']}{p['index']}" not in done]
+        r = min(800 + 100 * lv, 2400)
+        easy = [p for p in ps if p.get("rating") in (r, r + 100) and f"{p['contestId']}{p['index']}" not in done]
         p = random.choice(easy[:400])
-        return {"id": f"{p['contestId']}{p['index']}", "title": f"{p['name']} ({p['rating']})"}
+        return {"id": f"{p['contestId']}{p['index']}", "title": f"{p['name']} ({p['rating']})", "tags": p.get("tags", [])}
     if site == "exercism":
         track = language if language in ("python", "c", "haskell", "bash") else "python"
         ex = _cached(vault, f"exercism_{track}.json", f"https://raw.githubusercontent.com/exercism/{track}/main/config.json")["exercises"]["practice"]
-        e = next(e for e in sorted(ex, key=lambda e: e.get("difficulty", 9)) if f"{track}/{e['slug']}" not in done and not e.get("status") == "deprecated")
+        todo = [e for e in sorted(ex, key=lambda e: e.get("difficulty", 9)) if f"{track}/{e['slug']}" not in done and not e.get("status") == "deprecated"]
+        e = next((e for e in todo if e.get("difficulty", 1) >= 1 + 2 * lv), todo[0])
         return {"id": f"{track}/{e['slug']}", "title": e.get("name") or e["slug"].replace("-", " ").title()}
     if site == "cses":
         html = _cached(vault, "cses.json", "https://cses.fi/problemset/")
@@ -399,19 +404,39 @@ def _pattern_of(slug: str) -> str:
     return next((name for name, _, slugs in PATTERNS if slug in slugs), "")
 
 
-def workspace(vault: Path, site: str, pid: str, title: str, url: str = "", language: str = "python") -> Path:
+# a problem's tags (Codeforces tags, CSES sections…) → the pattern whose course topics it exercises
+TAG_PATTERNS = [(r"greedy|sorting", "Greedy"), (r"binary search", "Binary Search"), (r"dp|dynamic programming", "1-D Dynamic Programming"),
+                (r"shortest path|dijkstra", "Advanced Graphs"), (r"graph|dfs|bfs", "Graphs"), (r"tree", "Trees"),
+                (r"bit", "Bit Manipulation"), (r"math|number theory|geometry|combinatorics", "Math & Geometry"),
+                (r"two pointers", "Two Pointers"), (r"string|hashing", "Arrays & Hashing"), (r"recurs|backtrack|brute", "Backtracking"),
+                (r"sql|database", "SQL (Database)"), (r"shell|bash", "Shell")]
+
+
+def patterns_of(site: str, pid: str, tags=()) -> list[str]:
+    if site == "leetcode" and _pattern_of(pid):
+        return [_pattern_of(pid)]
+    text = " ".join(tags).lower()
+    return list(dict.fromkeys(name for rx, name in TAG_PATTERNS if re.search(rx, text)))[:3]
+
+
+def workspace_dir(vault: Path, site: str, pid: str) -> Path:
+    site = re.sub(r"[^a-z0-9-]", "", site.lower()) or "other"
+    return vault / "Coding" / site / (re.sub(r"-+", "-", re.sub(r"[^a-z0-9-]", "-", pid.lower())).strip("-") or "problem")
+
+
+def workspace(vault: Path, site: str, pid: str, title: str, url: str = "", language: str = "python", tags=()) -> Path:
     """A folder to solve one problem in the hub's editor (sandboxed runs, your own tests, an AI coach), linked in
     Obsidian to the course topics it exercises."""
-    site = re.sub(r"[^a-z0-9-]", "", site.lower()) or "other"
-    slug = re.sub(r"-+", "-", re.sub(r"[^a-z0-9-]", "-", pid.lower())).strip("-") or "problem"
-    d = vault / "Coding" / site / slug
+    d = workspace_dir(vault, site, pid)
+    site = d.parent.name
     if (d / "README.md").exists():
         return d
     language = language if language in STARTERS else "python"
     url = url or problem_url(site, pid)
     main, extra, run, body, ebody = STARTERS[language]
-    pattern = _pattern_of(pid) if site == "leetcode" else ""
-    topics = concept_links(vault, pattern) if pattern else []
+    pats = patterns_of(site, pid, tags)
+    pattern = ", ".join(pats)
+    topics = list({t["path"]: t for p in pats for t in concept_links(vault, p)}.values())[:4]
     links = " · ".join("[[" + t["name"] + "]]" for t in topics)
     paths = ", ".join(json.dumps(t["path"]) for t in topics)
     d.mkdir(parents=True, exist_ok=True)
@@ -425,7 +450,8 @@ def workspace(vault: Path, site: str, pid: str, title: str, url: str = "", langu
     (d / main).write_text(body.format(title=title, url=url), encoding="utf-8")
     if extra:
         (d / extra).write_text(ebody, encoding="utf-8")
-    (d / "notes.md").write_text(f"---\ntags: [coding-notes]\n---\n# {title}: notes\n", encoding="utf-8")
+    import practice_log   # the problem's Obsidian note: lessons, timeline, coach (kept out of GitHub)
+    practice_log.ensure(vault, d)
     return d
 
 
@@ -506,45 +532,66 @@ def accept(vault: Path, d: Path) -> dict:
     return {"ok": True, "linked": linked}
 
 
-def adopt_nested_repos(vault: Path) -> list[str]:
-    """Before Coding/ becomes one repository: a workspace that was published on its own (older hub) would nest.
-    Ones never pushed (no remote) join the shared repo; their old .git is moved to .hub/old-gitdirs/ (kept, not
-    deleted). Ones with a remote stay separate and are left out of the shared repo."""
+def repo_name(site: str) -> str:
+    """Each practice site is its own GitHub repository: leetcode-solutions, codeforces-solutions, …"""
+    return f"{site}-solutions"
+
+
+def repo_description(site: str) -> str:
+    return f"My {SITE_LABEL(site)} solutions, written while studying Computer Science at the University of Bristol"
+
+
+def adopt_nested_repos(vault: Path, site: str) -> list[str]:
+    """Before Coding/<site>/ becomes one repository: a workspace that was published on its own (older hub) would nest.
+    Ones never pushed (no remote) join the site's repo; their old .git is moved to .hub/old-gitdirs/ (kept, not
+    deleted). Ones with a remote stay separate and are left out of the site's repo."""
     import shutil
     import subprocess
     kept = []
-    gi = vault / "Coding" / ".gitignore"
-    for g in (vault / "Coding").glob("*/*/.git"):
+    root = vault / "Coding" / site
+    gi = root / ".gitignore"
+    for g in root.glob("*/.git"):
         d = g.parent
-        rel = d.relative_to(vault / "Coding").as_posix()
+        rel = d.relative_to(root).as_posix()
         remote = subprocess.run(["git", "remote"], cwd=d, capture_output=True, text=True).stdout.strip()
         if remote:
             kept.append(rel)
             lines = gi.read_text(encoding="utf-8").splitlines() if gi.exists() else []
             if f"/{rel}/" not in lines:
-                gi.write_text("\n".join(lines + [f"/{rel}/"]) + "\n", encoding="utf-8")
+                gi.write_text("
+".join(lines + [f"/{rel}/"]) + "
+", encoding="utf-8")
         else:
-            dest = vault / ".hub" / "old-gitdirs" / rel.replace("/", "__")
+            dest = vault / ".hub" / "old-gitdirs" / f"{site}__{rel}"
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(g), str(dest))
-    # the vault's own .gitignore had one line per published workspace; "/Coding/" now covers them all
+    # the vault's own .gitignore had one line per published workspace; "/Coding/<site>/" now covers this site's
     vg = vault / ".gitignore"
     if vg.exists():
         lines = vg.read_text(encoding="utf-8").splitlines()
-        vg.write_text("\n".join(x for x in lines if not (x.startswith("/Coding/") and x != "/Coding/")) + "\n", encoding="utf-8")
+        vg.write_text("
+".join(x for x in lines if not x.startswith(f"/Coding/{site}/") or x == f"/Coding/{site}/") + "
+", encoding="utf-8")
     return kept
 
 
-def write_repo_readme(vault: Path) -> None:
-    """Coding/README.md: the index of the student's solutions repository on GitHub."""
-    ws = workspaces(vault)
-    rows = [f"| {w['site_name']} | [{w['title']}]({w['url']}) | {w['language']} | {'✅ accepted' if w['status'] == 'accepted' else w['status']} | [code]({w['dir'].split('/', 1)[1]}/) |"
-            for w in sorted(ws, key=lambda w: (w["site"], w["title"]))]
+def write_repo_readme(vault: Path, site: str) -> None:
+    """Coding/<site>/README.md: the front page of that site's solutions repository on GitHub."""
+    ws = [w for w in workspaces(vault) if w["site"] == site]
+    rows = [f"| [{w['title']}]({w['url']}) | {w['language']} | {'✅ accepted' if w['status'] == 'accepted' else w['status']} | [code]({w['dir'].split('/')[-1]}/) |"
+            for w in sorted(ws, key=lambda w: w["title"])]
     done = sum(w["status"] == "accepted" for w in ws)
-    (vault / "Coding" / "README.md").write_text(
-        "# Coding practice\n\nMy solutions to LeetCode, Codeforces, Project Euler and other problems, written while studying "
-        f"Computer Science at the University of Bristol. {done} accepted of {len(ws)} attempted.\n\n"
-        "| Site | Problem | Language | Status | Code |\n| --- | --- | --- | --- | --- |\n" + "\n".join(rows) + "\n", encoding="utf-8")
+    (vault / "Coding" / site / "README.md").write_text(
+        f"# {SITE_LABEL(site)} solutions
+
+{repo_description(site)}. {done} accepted of {len(ws)} attempted.
+
+"
+        "| Problem | Language | Status | Code |
+| --- | --- | --- | --- |
+" + "
+".join(rows) + "
+", encoding="utf-8")
 
 
 def write_summary(vault: Path, d: dict) -> None:

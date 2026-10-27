@@ -37,8 +37,10 @@ def kind_of(rel: str) -> str:
         return "lecture check"
     if p[0] == "Papers":
         return "marked feedback" if rel.endswith(" - Marked.md") else "paper"
+    if p[0] == "Coding":   # a practice problem's own note (lessons, runs, coach) or its README
+        return "practice note" if p[-1] == "notes.md" else "practice problem"
     return {"Saved": "saved answer", "Chats": "tutor chat", "Weekly": "weekly sheet", "Progress": "progress",
-            "Practice": "problem"}.get(p[0], "note")
+            "Practice": "problem", "Projects": "project"}.get(p[0], "note")
 
 
 def connect() -> sqlite3.Connection:
@@ -66,7 +68,9 @@ def build() -> int:
         parts = rel.split("/")
         module = parts[1] if parts[0] in ("Modules", "Papers", "Practice") and len(parts) > 2 else ""
         c.execute("DELETE FROM notes WHERE path=?", (rel,))
-        c.execute("INSERT INTO notes VALUES (?,?,?,?,?)", (rel, f.stem, text, module, kind_of(rel)))
+        # notes.md / README.md say little on their own: name them by their heading (e.g. "Two Sum (LeetCode)")
+        h1 = re.search(r"^# (.+)$", text, re.M) if f.stem in ("notes", "README") else None
+        c.execute("INSERT INTO notes VALUES (?,?,?,?,?)", (rel, h1[1].strip() if h1 else f.stem, text, module, kind_of(rel)))
         c.execute("INSERT OR REPLACE INTO meta VALUES (?,?,?)", (rel, m, "|".join(sorted(set(LINK.findall(text))))))
         n += 1
     for rel in set(known) - seen:
@@ -102,7 +106,7 @@ def search(q: str, module: str = "", k: int = 8, kinds: tuple[str, ...] = ()) ->
         if kinds and kind not in kinds:
             continue
         # BM25 is negative (lower = better); well-linked notes and the student's own records get a nudge up
-        score = -s + 0.15 * min(back.get(name, 0), 20) + (1.5 if kind in ("saved answer", "marked feedback", "tutor chat") else 0)
+        score = -s + 0.15 * min(back.get(name, 0), 20) + (1.5 if kind in ("saved answer", "marked feedback", "tutor chat", "practice note") else 0)
         out.append({"path": path, "name": name, "kind": kind, "module": mod, "score": round(score, 2),
                     "snippet": re.sub(r"\s+", " ", snip).strip(), "backlinks": back.get(name, 0),
                     "links": [l for l in (links.get(path) or "").split("|") if l][:8]})

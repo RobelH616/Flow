@@ -21,6 +21,7 @@ VAULT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(VAULT / "tools"))
 import mistakes  # noqa: E402
 import results  # noqa: E402
+import practice_log  # noqa: E402
 
 HOW = ("(Their history on this topic is below. Build the explanation on it: start from what they've shown they know; "
        "take each recorded misconception head-on (say what they thought, why it's tempting, and the concrete case that "
@@ -65,6 +66,7 @@ def history(names: list[str], vault: Path = VAULT) -> str:
             a = e.get("after") or {}
             if e.get("type") == "review" and e.get("grade") == "again" and a.get("path"):
                 misses.setdefault(Path(a["path"]).stem, []).append(a.get("q", ""))
+    lessons = practice_log.load_lessons(vault)   # what the coach spotted on practice problems tied to these topics
     blocks = []
     for name in names:
         if name not in paths:
@@ -82,6 +84,8 @@ def history(names: list[str], vault: Path = VAULT) -> str:
                          f"they said \"{m['mine'][:100]}\" | correct \"{m['expected'][:120]}\""
                          + (f" | likely misconception: {m['why'][:160]}" if m.get("why") else "")
                          + (f" | retests {res}" if res else ""))
+        for x in [x for x in lessons if name in x.get("topics", [])][-4:]:
+            lines.append(f"- coding lesson [{x['kind']}] on {x['title']} ({x['date']}): {x['text'][:140]}")
         for q in sorted(set(misses.get(name, [])))[:4]:
             lines.append(f"- flashcard missed {misses[name].count(q)}×: {q[:120]}")
         if len(lines) == 1:

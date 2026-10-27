@@ -54,6 +54,7 @@ import coding  # noqa: E402  (LeetCode & other practice sites, synced from publi
 import gitpub  # noqa: E402  (projects on GitHub)
 import problem_lists  # noqa: E402  (every problem on each practice site, grouped)
 import game  # noqa: E402  (XP, levels, streak and the growing world, from real work)
+import practice_log  # noqa: E402  (each practice problem's Obsidian note + the coding profile the coach adapts to)
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -370,6 +371,14 @@ def seed_usage_from_logs():
                 except json.JSONDecodeError:
                     pass
 SYSTEM_PROMPTS = {"tutor": TUTOR_PROMPT}
+# added to every coach message on a practice problem (Coding/…), after its Obsidian context
+PRACTICE_COACH = ("(Coach rules for this practice problem: start from its Obsidian note and their coding profile above; "
+                  "aim at their recurring lessons and follow 'What the coach should do'. When you spot a mistake or habit "
+                  "worth remembering (kinds: bug, edge-case, complexity, approach, style, language, testing), record it ONCE "
+                  "with `python tools/practice_log.py lesson \"{dir}\" \"<one-line lesson in their terms>\" --kind <kind>`: it "
+                  "goes into this problem's note and their coding profile, so later problems target it. Only record what "
+                  "THEY did, never something you wrote. Don't edit notes.md yourself: the hub saves this exchange there.)
+")
 
 # Tutor modes: how to teach this message. All of them keep the tutor workflow (memory first, facts via ask_course.py).
 TUTOR_MODES = {
@@ -648,7 +657,9 @@ def save_result(job: dict):
 def append_chat_transcript(job: dict):
     """Every tutor turn is written to Chats/ so Claude can recall it later (the vault is the memory).
     Mentor chats about a roadmap task or a project are also kept in that task's note / the project's notes.md."""
-    if job.get("note") and job.get("result"):
+    if (job.get("note") or "").startswith("Coding/") and job.get("result"):
+        practice_log.log_coach(VAULT, (VAULT / job["note"]).parent, job["user_message"], autolink(job["result"]))
+    elif job.get("note") and job.get("result"):
         n = VAULT / job["note"]
         if n.exists():
             raw = n.read_text(encoding="utf-8")
@@ -1154,6 +1165,8 @@ def api_project_run():
         out, code = "Stopped after 5 minutes.", 124
     except FileNotFoundError:
         out, code = "WSL isn't available, so the code can't run safely.", 1
+    if rel(d).startswith("Coding/"):   # practice problems: every run goes on the problem's Obsidian timeline
+        practice_log.log_run(VAULT, d, code, out)
     with (d / ".runs.log").open("a", encoding="utf-8") as f:
         f.write(f"{dt.datetime.now():%Y-%m-%d %H:%M} exit {code} `{cmd[:60]}` {out.strip().splitlines()[-1][:120] if out.strip() else ''}\n")
     return jsonify({"ok": code == 0, "code": code, "output": out, "cmd": cmd, "secs": round(time.time() - t0, 1)})
@@ -1218,7 +1231,11 @@ def api_coding_workspace():
         hint = coding.SITE.get(site, {}).get("id_hint", "")
         abort(400, f"That isn't a {coding.SITE_LABEL(site)} problem: paste the problem's link from the site, or its id{f' ({hint})' if hint else ''}. Or press Suggest one.")
     title = str(b.get("title") or "").strip() or f"{coding.SITE_LABEL(site)} {pid}"
-    d = coding.workspace(VAULT, site, pid, title, str(b.get("url") or ""), str(b.get("language") or "python"))
+    new = not (coding.workspace_dir(VAULT, site, pid) / "README.md").exists()
+    d = coding.workspace(VAULT, site, pid, title, str(b.get("url") or ""), str(b.get("language") or "python"),
+                         tags=[str(t) for t in b.get("tags") or []][:12])
+    if new:
+        practice_log.event(VAULT, d, f"started (Solve here, {coding.SITE_LABEL(site)}, {b.get('language') or 'python'})")
     return jsonify({"dir": rel(d)})
 
 
@@ -1231,7 +1248,8 @@ def api_coding_suggest():
         x = coding.suggest(VAULT, site, language)
     except (ValueError, StopIteration, OSError) as e:
         abort(400, str(e) or "Couldn't find one: pick a problem on the site and paste its link.")
-    d = coding.workspace(VAULT, site, x["id"], x["title"], "", language)
+    d = coding.workspace(VAULT, site, x["id"], x["title"], "", language, tags=x.get("tags", []))
+    practice_log.event(VAULT, d, f"started (Suggest one, {coding.SITE_LABEL(site)}, {language})")
     return jsonify({"dir": rel(d), **x})
 
 
@@ -1275,7 +1293,35 @@ def api_coding_accept():
     d = project_dir(request.get_json()["dir"])
     if not rel(d).startswith("Coding/"):
         abort(400)
-    return jsonify(coding.accept(VAULT, d))
+    r = coding.accept(VAULT, d)
+    s = next((x for x in practice_log.stats(VAULT) if x["dir"] == rel(d)), {})
+    practice_log.event(VAULT, d, f"accepted ✓ ({s.get('runs', 0)} runs, {s.get('hints', 0)} hints, {s.get('reviews', 0)} reviews)")
+    practice_log.write_profile(VAULT)
+    return jsonify(r)
+
+
+@app.get("/api/coding/note")
+def api_coding_note():
+    """What Obsidian holds on this practice problem: its lessons and counts, and the profile's coaching focus."""
+    d = project_dir(request.args["dir"])
+    if not rel(d).startswith("Coding/"):
+        abort(400)
+    n = practice_log.ensure(VAULT, d)
+    raw = n.read_text(encoding="utf-8")
+    sec = raw.split("
+## Lessons
+", 1)[1].split("
+## ", 1)[0] if "
+## Lessons
+" in raw else ""
+    s = next((x for x in practice_log.stats(VAULT) if x["dir"] == rel(d)), {})
+    prof = (VAULT / practice_log.PROFILE)
+    focus = prof.read_text(encoding="utf-8").split("## What the coach should do
+", 1)[1].split("
+## ", 1)[0] if prof.exists() and "## What the coach should do" in prof.read_text(encoding="utf-8") else ""
+    return jsonify({"note": rel(n), "profile": rel(prof), "lessons": [x[2:] for x in sec.splitlines() if x.startswith("- ")],
+                    "runs": s.get("runs", 0), "hints": s.get("hints", 0), "reviews": s.get("reviews", 0),
+                    "focus": [x[2:] for x in focus.splitlines() if x.startswith("- ")]})
 
 
 @app.get("/api/coding/code")
@@ -1287,18 +1333,30 @@ def api_coding_code():
 
 
 # ---------------------------------------------------------------- GitHub for projects (tools/gitpub.py)
+def site_root(site: str) -> Path:
+    site = re.sub(r"[^a-z0-9-]", "", site.lower())
+    if not site:
+        abort(400, "unknown site")
+    return VAULT / "Coding" / site
+
+
 def git_root(d: Path) -> tuple[Path, str, str]:
-    """(repository folder, default repo name, description): a project is its own repo; every practice workspace
-    lives in one shared Coding/ repo, so solutions go to GitHub together."""
-    if rel(d).startswith("Coding/") and not ((d / ".git").exists() and gitpub.status(d).get("remote")):
-        return VAULT / "Coding", "coding-practice", "My solutions to LeetCode, Codeforces and other problems"
+    """(repository folder, default repo name, description): a project is its own repo; practice workspaces share one
+    repo per site (Coding/<site>/ → leetcode-solutions, codeforces-solutions, …)."""
+    r = rel(d)
+    if r.startswith("Coding/"):
+        site = r.split("/")[1]
+        if r.count("/") == 1 or not ((d / ".git").exists() and gitpub.status(d).get("remote")):
+            return VAULT / "Coding" / site, coding.repo_name(site), coding.repo_description(site)
     return d, d.name, str(load(d / "README.md").get("title") or "")
 
 
 def git_status(d: Path) -> dict:
     root, name, desc = git_root(d)
+    site = rel(root).split("/")[1] if rel(root).startswith("Coding/") else ""
     return gitpub.status(root) | {"github_user": coding.load(VAULT)["accounts"].get("github", ""),
-                                  "new_repo": gitpub.new_repo_url(name, desc), "repo_name": name, "shared": root != d}
+                                  "new_repo": gitpub.new_repo_url(name, desc), "repo_name": name, "shared": root != d,
+                                  "site": site, "site_name": coding.SITE_LABEL(site) if site else ""}
 
 
 @app.get("/api/project/git")
@@ -1308,16 +1366,18 @@ def api_project_git():
 
 @app.get("/api/coding/git")
 def api_coding_git():
-    (VAULT / "Coding").mkdir(exist_ok=True)
-    root = VAULT / "Coding"
-    return jsonify(gitpub.status(root) | {"github_user": coding.load(VAULT)["accounts"].get("github", ""), "repo_name": "coding-practice",
-                                          "new_repo": gitpub.new_repo_url("coding-practice", "My solutions to LeetCode, Codeforces and other problems")})
+    """One repository per practice site: a site's status, or the list of sites that have workspaces."""
+    if request.args.get("site"):
+        return jsonify(git_status(site_root(request.args["site"])))
+    sites = sorted({w["site"] for w in coding.workspaces(VAULT)})
+    return jsonify({"sites": [{"site": s, "site_name": coding.SITE_LABEL(s), "repo_name": coding.repo_name(s),
+                               "problems": sum(w["site"] == s for w in coding.workspaces(VAULT))} for s in sites]})
 
 
 @app.post("/api/coding/git/<action>")
 def api_coding_git_action(action):
-    """The same git actions on the shared Coding/ repo, from the Code page."""
-    return git_action(VAULT / "Coding", action, request.get_json() or {})
+    """The same git actions on one site's repo, from the Code page."""
+    return git_action(site_root(str((request.get_json() or {}).get("site", ""))), action, request.get_json() or {})
 
 
 @app.post("/api/project/git/<action>")
@@ -1327,12 +1387,14 @@ def api_project_git_action(action):
 
 
 def git_action(d: Path, action: str, b: dict):
-    root, name, _ = git_root(d) if d != VAULT / "Coding" else (d, "coding-practice", "")
-    if root == VAULT / "Coding" and action in ("init", "commit"):
-        root.mkdir(exist_ok=True)
+    root, name, _ = git_root(d)
+    if rel(root).startswith("Coding/") and action in ("init", "commit"):
+        site = root.name
+        if not root.is_dir():
+            abort(404, "No practice problems on that site yet.")
         if action == "init":
-            coding.adopt_nested_repos(VAULT)
-        coding.write_repo_readme(VAULT)   # the repo's front page: every problem, its language and status
+            coding.adopt_nested_repos(VAULT, site)
+        coding.write_repo_readme(VAULT, site)   # the repo's front page: every problem, its language and status
     d = root
     try:
         if action == "init":
@@ -2262,7 +2324,8 @@ def vault_context_for(d: dict, action: str, topic: str, module: str | None) -> s
             try:
                 f = safe_path(d[key]) / name if name else safe_path(d[key])
                 meta = load(f).metadata
-                terms += [" ".join(links_in(meta.get("concepts"))), f.parent.name if name else f.stem]
+                terms += [" ".join(links_in(meta.get("concepts"))), f.parent.name if name else f.stem,
+                          " ".join(Path(str(x)).stem for x in meta.get("topics") or [])]
             except Exception:
                 pass
     q = " ".join(t for t in terms if t).strip() or (module or "")
@@ -2299,8 +2362,11 @@ def api_chat():
     note = None
     if d.get("note_task"):    # a roadmap task's chat: kept in its note (created on the first message)
         note = rel(roadmap_note(str(d["note_task"]), create=True))
-    elif str(d.get("note") or "").startswith("Projects/") and str(d["note"]).endswith(".md"):
+    elif str(d.get("note") or "").startswith(("Projects/", "Coding/")) and str(d["note"]).endswith(".md"):
         note = rel(safe_path(str(d["note"])))
+    if note and note.startswith("Coding/"):   # a practice problem: the coach starts from its Obsidian note + coding profile
+        ws = safe_path(note).parent
+        prompt = practice_log.context(VAULT, ws) + PRACTICE_COACH.format(dir=rel(ws)) + prompt
     jid = start_job(msg[:60], prompt, kind="chat", context=f"chat:{chat_id}", resume=resume,
                     system="tutor", chat_id=chat_id, on_done="append_chat_transcript",
                     extra={"user_message": msg, "note": note})
