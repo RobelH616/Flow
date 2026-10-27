@@ -473,3 +473,7 @@ a.ts { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric
 .rmt-title h1 { margin: 0; }
 #rmt-guide h2 { margin-top: 1.2em; }
 #rmt-guide h2:first-child { margin-top: 0; }
+
+/* library */
+.dropzone { display: flex; gap: var(--s3); align-items: center; cursor: pointer; border: 1.5px dashed var(--line); color: var(--muted); }
+.dropzone:hover, .dropzone.over { border-color: var(--accent); color: var(--text); }
