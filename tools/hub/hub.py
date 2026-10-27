@@ -55,6 +55,7 @@ import gitpub  # noqa: E402  (projects on GitHub)
 import problem_lists  # noqa: E402  (every problem on each practice site, grouped)
 import game  # noqa: E402  (XP, levels, streak and the growing world, from real work)
 import practice_log  # noqa: E402  (each practice problem's Obsidian note + the coding profile the coach adapts to)
+import schedule  # noqa: E402  (teaching weeks and where each module is up to)
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -187,6 +188,7 @@ def lectures(module: str) -> list[dict]:
     for p in (VAULT / "Modules" / module / "Lectures").glob("*.md"):
         post = load(p)
         out.append({"name": p.stem, "path": rel(p), "week": post.get("week"), "released": str(post.get("released") or ""),
+                    "term": str(post.get("term") or "TB1"), "studied": str(post.get("studied") or ""),
                     "title": post.get("title", ""), "order": str(post.get("order") or "99-" + p.stem),
                     "concepts": WIKILINK.findall((re.search(r"## Concepts covered\n(.*?)(\n## |\Z)", post.content, re.S)
                                                  or [None, ""])[1])})
@@ -217,7 +219,8 @@ def reading_order(module: str) -> list[dict]:
     seq, seen = [], set()
     concept_paths = {p.stem: rel(p) for p in VAULT.glob("Modules/*/Concepts/*.md")}
     for l in lectures(module):
-        seq.append({"name": l["name"], "path": l["path"], "kind": "lecture", "week": l["week"], "released": l["released"]})
+        seq.append({"name": l["name"], "path": l["path"], "kind": "lecture", "week": l["week"], "released": l["released"],
+                    "term": l["term"], "studied": l["studied"]})
         for c in l["concepts"]:
             if c in concept_paths and c not in seen:
                 seen.add(c)
@@ -861,20 +864,69 @@ def upcoming_deadlines(mods: list[dict]) -> list[dict]:
     return sorted(out, key=lambda d: d["date"])
 
 
-TERM_START = dt.date(2026, 9, 21)   # teaching week 1 (Monday), from the COMS10016 unit schedule
+TERM_START = schedule.TERM_START   # teaching week 1 (Monday), from the unit schedules
 
 
 def recent_lectures() -> set[str]:
-    """Lectures from this teaching week or last, or released in the last 14 days."""
-    week = (dt.date.today() - TERM_START).days // 7 + 1
+    """Lectures from this teaching week or last, or released in the last 14 days (next term's never count)."""
+    week = schedule.teaching_week()
     out = set()
     for m in modules():
         for l in lectures(m["name"]):
+            if l["term"] == "TB2":
+                continue
             rel_date = l["released"][:10]
             this_week = l["week"] is not None and week - 1 <= int(l["week"]) <= week
             if this_week or (rel_date and 0 <= (dt.date.today() - dt.date.fromisoformat(rel_date)).days <= 14):
                 out.add(l["name"])
     return out
+
+
+def lecture_date(l: dict) -> str:
+    """When a lecture is (or was) given: its real date if the unit site has one, else the Monday of its week."""
+    if l["released"]:
+        return l["released"][:10]
+    if l["week"] is not None and l["term"] != "TB2":
+        return str(schedule.week_start(int(l["week"])))
+    return ""
+
+
+@app.get("/api/schedule")
+def api_schedule():
+    """Where each module should be up to (from the units' schedules), where the student is up to (lectures ticked
+    as studied in their Obsidian notes), what to catch up on, and the term's weeks for the calendar."""
+    wk = schedule.teaching_week()
+    out = []
+    for m in modules():
+        ls = lectures(m["name"])
+        st = schedule.status(ls)
+        items = [{k: l[k] for k in ("name", "path", "week", "term", "studied")} | {"date": lecture_date(l), "due": i <= st["upto"]}
+                 for i, l in enumerate(ls)]
+        mine = max((i for i, x in enumerate(items) if x["studied"]), default=-1)
+        out.append({"module": m["name"], "lectures": items, "upto": st["upto"], "next": st["next"], "mine": mine,
+                    "behind": [i for i, x in enumerate(items) if x["due"] and not x["studied"]]})
+    weeks = [{"week": w, "from": str(schedule.week_start(w)), "to": str(schedule.week_start(w) + dt.timedelta(days=4)),
+              "reading": w == schedule.READING_WEEK} for w in range(1, schedule.TB1_WEEKS + 1)]
+    return jsonify({"week": wk, "reading_week": wk == schedule.READING_WEEK, "today": str(dt.date.today()),
+                    "weeks": weeks, "modules": out})
+
+
+@app.post("/api/lecture/studied")
+def api_lecture_studied():
+    """Tick a lecture as studied (or untick it): saved as `studied: <date>` in the lecture's Obsidian note."""
+    b = request.get_json()
+    p = safe_path(str(b["path"]))
+    if not (p.parent.name == "Lectures" and p.suffix == ".md" and p.exists()):
+        abort(400)
+    raw = p.read_text(encoding="utf-8")
+    fm = re.match(r"---\r?\n(.*?)\r?\n---", raw, re.S)
+    if not fm:
+        abort(400, "That lecture note has no frontmatter.")
+    lines = [x for x in fm.group(1).splitlines() if not x.startswith("studied:")]
+    if b.get("done", True):
+        lines.append(f"studied: {dt.date.today()}")
+    p.write_text(raw[:fm.start(1)] + "\n".join(lines) + raw[fm.end(1):], encoding="utf-8")
+    return jsonify({"ok": True, "studied": str(dt.date.today()) if b.get("done", True) else ""})
 
 
 @app.get("/api/skills")
@@ -1053,6 +1105,16 @@ def api_library_attach():
     except FileNotFoundError:
         abort(404)
     return jsonify({"ok": True})
+
+
+@app.post("/api/library/position")
+def api_library_position():
+    """The reader's page in a book, so it reopens there (and Progress/Reading.md shows how far through it you are)."""
+    b = request.get_json()
+    try:
+        return jsonify(library.set_position(VAULT, str(b["file"]), int(b["page"]), int(b["pages"])))
+    except KeyError:
+        abort(404)
 
 
 @app.get("/api/library/search")

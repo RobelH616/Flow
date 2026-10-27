@@ -43,8 +43,27 @@ def load(vault: Path) -> list[dict]:
 
 def save(vault: Path, items: list[dict]) -> None:
     lib(vault).mkdir(exist_ok=True)
-    keep = [{k: i[k] for k in ("file", "title", "tasks", "added") if k in i} for i in items]
+    keep = [{k: i[k] for k in ("file", "title", "tasks", "added", "page", "pages", "read") if k in i} for i in items]
     _meta_file(vault).write_text(json.dumps(keep, indent=1, ensure_ascii=False), encoding="utf-8")
+
+
+def set_position(vault: Path, file: str, page: int, pages: int) -> dict:
+    """Where the student stopped reading a book (the hub's reader reopens it there), mirrored into
+    Progress/Reading.md so Obsidian and the mentor know what they're reading and how far they've got."""
+    items = load(vault)
+    b = next((i for i in items if i["file"] == file), None)
+    if b is None:
+        raise KeyError(file)
+    b.update(page=max(1, int(page)), pages=max(1, int(pages)), read=str(dt.date.today()))
+    save(vault, items)
+    rows = [i for i in items if i.get("page")]
+    lines = ["---", "tags: [progress, reading]", f"updated: {dt.date.today()}", "---", "# Reading", "",
+             "_Written by the hub's book reader: where you stopped in each book in Library/._", ""]
+    lines += [f"- **{i['title']}**: page {i['page']} of {i['pages']} ({round(100 * i['page'] / i['pages'])}%), last read {i['read']}"
+              + (f" · for {', '.join(i['tasks'])}" if i.get("tasks") else "") for i in sorted(rows, key=lambda i: i["read"], reverse=True)]
+    (vault / "Progress").mkdir(exist_ok=True)
+    (vault / "Progress" / "Reading.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return b
 
 
 def safe_name(name: str) -> str:

@@ -43,6 +43,7 @@ let alive = 0;
 // ---------------------------------------------------------------- icons: one consistent line set (Lucide-style paths)
 const ICON_PATHS = {
   home: '<path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/>',
+  calendar: '<rect x="3" y="4.5" width="18" height="16.5" rx="2"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/>',
   topics: '<circle cx="12" cy="5" r="2.2"/><circle cx="5" cy="19" r="2.2"/><circle cx="19" cy="19" r="2.2"/><path d="M12 7.2v3.3M10.6 12.4 6.4 17M13.4 12.4l4.2 4.6"/>',
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8"/>',
   papers: '<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/>',
@@ -425,6 +426,7 @@ async function pageHome() {
       <div class="card" id="mocks"><h2>Mock exam</h2><div class="small faint">Checking…</div></div>
     </div>
     <div class="stack">
+      <div class="card" id="upto"><h2>Lectures</h2><div class="small faint">Checking the schedule…</div></div>
       <div class="card"><h2>Coming up</h2>${o.deadlines.map((d) => readinessRow(d)).join("") || '<div class="empty">None recorded.</div>'}
         ${o.deadlines.some((d) => d.module === "Mathematics A") ? `<a class="small" href="#/notes-sheet">Maths A notes sheet ${icon("arrow", 11)}</a>` : ""}</div>
       ${o.papers.length || o.problems.length ? `<div class="card"><h2>Open work</h2><ul class="list">
@@ -440,6 +442,7 @@ async function pageHome() {
   loadGame().then((g) => { if (g && $("#home-world")) $("#home-world").innerHTML = homeWorld(g); });
   drawMocks();
   drawPlan();
+  drawUpTo($("#upto"));
   $("#b-sync").onclick = async () => {
     const r = await api("/api/sync", {});
     if (r.running) return toast("Already checking…");
@@ -587,14 +590,15 @@ async function seqNav(path) {
   const s = await api(`/api/sequence?path=${encodeURIComponent(path)}${want ? "&module=" + encodeURIComponent(want) : ""}`).catch(() => ({}));
   SEQ_MODULE = s.module || "";
   if (!s.item || !$("#seq-top")) return;
-  const when = [s.lecture.week !== null && s.lecture.week !== undefined ? `week ${s.lecture.week}` : "", s.lecture.released].filter(Boolean).join(" · ");
+  const when = [s.lecture.week !== null && s.lecture.week !== undefined ? `${s.lecture.term === "TB2" ? "next term, " : ""}week ${s.lecture.week}` : "", s.lecture.released].filter(Boolean).join(" · ");
   const btn = (x, dir) => x ? `<a class="btn ${dir === "next" ? "primary" : ""} seq-${dir}" href="${seqHref(x)}">${dir === "prev" ? "← " : ""}<span><span class="small faint">${dir === "prev" ? "Previous" : "Next"} ${x.kind}</span><br>${esc(x.name)}</span>${dir === "next" ? " →" : ""}</a>` : "<span></span>";
   // the lecture's worksheet, visible from the lecture and every topic in it (not just at the end of the sequence)
   const ws = s.item.kind !== "worksheet" ? (s.worksheets || []) : [];
   $("#seq-top").innerHTML = `<div class="seqbar small"><a href="#/topics?module=${encodeURIComponent(s.module)}">${esc(s.module)}</a>
     <span class="faint">· Lecture ${s.lecture_no} of ${s.lecture_total}${when ? " · " + esc(when) : ""}${s.item.kind !== "lecture" ? ` · ${s.item.kind} for ` + esc(s.lecture.name) : ""}</span>
-    <span class="seqbar-btns">${s.prev ? `<a class="btn ghost" href="${seqHref(s.prev)}" title="Previous (←)">←</a>` : ""}${s.next ? `<a class="btn ghost" href="${seqHref(s.next)}" title="Next (→)">→</a>` : ""}</span></div>
+    <span class="seqbar-btns">${s.item.kind === "lecture" ? studiedToggle(s.lecture) : ""}${s.prev ? `<a class="btn ghost" href="${seqHref(s.prev)}" title="Previous (←)">←</a>` : ""}${s.next ? `<a class="btn ghost" href="${seqHref(s.next)}" title="Next (→)">→</a>` : ""}</span></div>
     ${ws.map((w) => `<a class="ws-callout" href="${seqHref(w)}">${icon("papers", 16)}<span><b>${esc(w.name)}</b><span class="small muted"> · the lecturers' worksheet for this lecture: do it once you've read the topics</span></span><span class="ws-go">Open →</span></a>`).join("")}`;
+  if (s.item.kind === "lecture") wireStudied(s.lecture);
   $("#seq-bottom").innerHTML = `<div class="seqnav">${btn(s.prev, "prev")}${btn(s.next, "next")}</div>
     ${s.next_lecture && s.next && s.next.kind !== "lecture" ? `<div class="small faint" style="text-align:right;margin-top:6px">or skip to the next lecture: <a href="${seqHref(s.next_lecture)}">${esc(s.next_lecture.name)}</a></div>` : ""}`;
   document.onkeydown = (e) => {
@@ -1916,7 +1920,7 @@ async function pageRmTask() {
       <div class="stack rm-side"><div class="card rm-chat"><div class="head"><h2>Mentor</h2></div>
         <div class="small muted" style="margin:-6px 0 8px">Knows this task, its deep dive and your books for it. Every chat is saved in this task's Obsidian note.</div><div id="rmt-chat"></div></div>
         <div class="card"><div class="head"><h2>Books & reading</h2><a class="small" href="#/library">Library</a></div>
-          ${books.length ? `<ul class="list small">${books.map((b) => `<li><a href="${fileUrl(b.path)}" target="_blank" rel="noopener">${fileIcon(b.file)} ${esc(b.title)}</a><button class="ghost small" data-unbook="${esc(b.file)}" title="Detach from this task">${icon("x", 12)}</button></li>`).join("")}</ul>`
+          ${books.length ? `<ul class="list small">${books.map((b) => `<li><a ${bookAttrs(b.file, b.path, b.page)}>${fileIcon(b.file)} ${esc(b.title)}</a><button class="ghost small" data-unbook="${esc(b.file)}" title="Detach from this task">${icon("x", 12)}</button></li>`).join("")}</ul>`
             : `<p class="small muted" style="margin:0 0 8px">Add the book or PDF you're using for this. The mentor can then read and cite it, and the Library search finds it.</p>`}
           <div class="row"><label class="btn ghost small">${icon("file", 13)} Upload<input type="file" id="rmt-up" accept=".pdf,.txt,.md,.html,.htm,.epub" hidden></label>
             ${lib.some((b) => !books.includes(b)) ? `<select id="rmt-pick" class="small"><option value="">Attach from library…</option>${lib.filter((b) => !books.includes(b)).map((b) => `<option value="${esc(b.file)}">${esc(b.title)}</option>`).join("")}</select>` : ""}</div></div></div>
@@ -2006,8 +2010,8 @@ async function pageLibrary() {
     <div class="composer" style="margin:14px 0"><input id="lib-q" placeholder="Search inside your books, e.g. chain rule backpropagation" style="flex:1"><button id="lib-go">Search</button></div>
     <div id="lib-hits"></div>
     <div class="card"><div class="head"><h2>Books</h2><span class="pill">${lib.length}</span></div>
-      ${lib.length ? `<ul class="list">${lib.map((b) => `<li><a href="${fileUrl(b.path)}" target="_blank" rel="noopener">${fileIcon(b.file)} ${esc(b.title)}</a>
-        <span class="small faint">${b.tasks.length ? b.tasks.map(taskLink).join(" · ") : "not attached to a task"} · added ${esc(b.added || "")}</span></li>`).join("")}</ul>`
+      ${lib.length ? `<ul class="list">${lib.map((b) => `<li><a ${bookAttrs(b.file, b.path)}>${fileIcon(b.file)} ${esc(b.title)}</a>
+        <span class="small faint">${b.page ? `<a ${bookAttrs(b.file, b.path, b.page)}>p. ${b.page} of ${b.pages} (${Math.round(100 * b.page / b.pages)}%)</a> · ` : ""}${b.tasks.length ? b.tasks.map(taskLink).join(" · ") : "not attached to a task"} · added ${esc(b.added || "")}</span></li>`).join("")}</ul>`
         : '<p class="small muted" style="margin:0">Nothing yet. Drop in the first book you\'re using.</p>'}</div>`;
   const up = async (files) => {
     for (const f of files) { toast(`Uploading ${f.name}…`); try { await uploadBook(f); } catch (e) { return toast(e.message, 5000); } }
@@ -2022,7 +2026,7 @@ async function pageLibrary() {
     const q = $("#lib-q").value.trim(); if (!q) return;
     const hits = await api(`/api/library/search?q=${encodeURIComponent(q)}`);
     $("#lib-hits").innerHTML = `<div class="card" style="margin-bottom:14px"><div class="head"><h2>Results</h2><span class="pill">${hits.length}</span></div>
-      ${hits.length ? `<ul class="list">${hits.map((h) => `<li style="display:block"><a href="${fileUrl(h.path)}#page=${h.page}" target="_blank" rel="noopener"><b>${esc(h.path.split("/").pop())}</b> p.${h.page}</a><div class="small muted">${esc(h.text)}</div></li>`).join("")}</ul>` : '<p class="small muted" style="margin:0">No matches (new books take a minute or two to index).</p>'}</div>`;
+      ${hits.length ? `<ul class="list">${hits.map((h) => `<li style="display:block"><a ${bookAttrs(h.path.split("/").pop(), h.path, h.page)}><b>${esc(h.path.split("/").pop())}</b> p.${h.page}</a><div class="small muted">${esc(h.text)}</div></li>`).join("")}</ul>` : '<p class="small muted" style="margin:0">No matches (new books take a minute or two to index).</p>'}</div>`;
   };
   $("#lib-go").onclick = search;
   $("#lib-q").onkeydown = (e) => { if (e.key === "Enter") search(); };
@@ -2216,9 +2220,9 @@ async function pageUsage() {
 loadUsage(); setInterval(loadUsage, 60000);
 
 
-const routes = { practice: pageCodingPractice, library: pageLibrary, rmtask: pageRmTask, project: pageProject, "notes-sheet": pageNotesSheet, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, roadmap: pageRoadmap, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
+const routes = { schedule: pageSchedule, read: pageRead, practice: pageCodingPractice, library: pageLibrary, rmtask: pageRmTask, project: pageProject, "notes-sheet": pageNotesSheet, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, roadmap: pageRoadmap, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
   code: pageCode, problem: pageProblem, tutor: pageTutor, cards: pageCards, activity: pageActivity };
-const tabOf = { practice: "code", library: "library", rmtask: "roadmap", project: "roadmap", worksheet: "topics", topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
+const tabOf = { read: "library", practice: "code", library: "library", rmtask: "roadmap", project: "roadmap", worksheet: "topics", topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
 async function route() {
   const me = ++alive;
   const name = (location.hash.replace(/^#\//, "").split("?")[0]) || "home";

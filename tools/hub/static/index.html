@@ -23,6 +23,7 @@
   <nav class="nav" id="tabs" aria-label="Main">
     <a href="javascript:openFind()" class="find-link" title="Find anything (Ctrl+K)"><span data-icon="search"></span>Find <kbd>Ctrl K</kbd></a>
     <a href="#/home" data-tab="home"><span data-icon="home"></span>Today</a>
+    <a href="#/schedule" data-tab="schedule"><span data-icon="calendar"></span>Schedule</a>
     <a href="#/topics" data-tab="topics"><span data-icon="topics"></span>Topics</a>
     <a href="#/cards" data-tab="cards"><span data-icon="cards"></span>Flashcards</a>
     <a href="#/papers" data-tab="papers"><span data-icon="papers"></span>Papers</a>
@@ -43,6 +44,7 @@
 <main id="view" tabindex="-1"></main>
 <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 <script src="/static/world.js"></script>
+<script src="/static/schedule_reader.js"></script>
 <script src="/static/app.js"></script>
 <script>document.querySelectorAll("[data-icon]").forEach((el) => (el.outerHTML = icon(el.dataset.icon, 17)));</script>
 </body>

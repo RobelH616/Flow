@@ -5,8 +5,8 @@ each lecture note's frontmatter. The Study Hub lists lectures by `order` and lin
 
 Where the week comes from, per module (no guessing: if nothing below matches, the note is left without a week):
 - Computer Architecture: the week in the source names (lec-05-* → week 5); chapter notes (Ch0) go first.
-- Software Tools: the W<NN> number is the week.
-- Mathematics A: the <NN>-topic number is the week.
+- Software Tools: the TB1/TB2 schedule tables in the unit repo README (tools/schedule.py; W06 is week 7, W11+ is TB2).
+- Mathematics A: <NN> is the session (two a week, Mon/Wed, skipping reading week; tools/schedule.py).
 - Imperative and Functional Programming: the unit's own schedule (uob-coms10016.github.io imperative.js and
   functional.js), matched by the lecture's PDF (COMS10016_NN) or the code files its notes were made from.
 
@@ -21,6 +21,8 @@ import urllib.request
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+sys.path.insert(0, str(Path(__file__).parent))
+import schedule as term  # noqa: E402  (term calendar + the Software Tools / Maths A unit schedules)
 VAULT = Path(__file__).resolve().parents[1]
 IFP_SITE = "https://uob-coms10016.github.io/2026/"
 CACHE = VAULT / "tools" / ".cache" / "coms10016"
@@ -91,13 +93,24 @@ def week_simple(module: str, name: str, source: str) -> int | None:
             return 0
         m = re.match(r"L(\d+)", name) or re.search(r"lec-(\d\d)", source) or re.search(r"week (\d+)", source)
         return int(m.group(1)) if m else None
-    if module == "Software Tools":
-        m = re.match(r"W(\d+)", name)
-        return int(m.group(1)) if m else None
-    if module == "Mathematics A":
-        m = re.match(r"(\d+)-", name)
-        return int(m.group(1)) if m else None
     return None
+
+
+def week_st(name: str) -> tuple[int | None, str]:
+    """Software Tools: W<NN> is the repo's lecture folder; its week (and term) come from the README's schedule tables,
+    which skip reading week (W06 Testing is week 7) and put W11 onwards in TB2."""
+    m = re.match(r"W(\d+)", name)
+    term_week = term.st_weeks().get(int(m.group(1))) if m else None
+    return (term_week[1], term_week[0]) if term_week else (None, "")
+
+
+def week_maths(name: str) -> tuple[int | None, str]:
+    """Mathematics A: <NN>-topic is the session; two sessions a week (Mon/Wed), skipping reading week."""
+    m = re.match(r"(\d+)-", name)
+    if not m:
+        return None, ""
+    week, day = term.maths_session(int(m.group(1)))
+    return week, str(day)
 
 
 def week_ifp(name: str, source: str, rows: list[dict]) -> tuple[int | None, str]:
@@ -134,17 +147,22 @@ def main():
         for p in notes:
             fm, _ = frontmatter(p.read_text(encoding="utf-8"))
             src = (re.search(r"^source:\s*(.*)$", fm, re.M) or [None, ""])[1]
-            date = ""
+            date, term = "", "TB1"
             if module == "Imperative and Functional Programming":
                 week, date = week_ifp(p.stem, src, imp if p.stem.startswith("C") else fun)
+            elif module == "Software Tools":
+                week, term = week_st(p.stem)
+            elif module == "Mathematics A":
+                week, date = week_maths(p.stem)
             else:
                 week = week_simple(module, p.stem, src)
             if week is None:
                 print(f"  ? {module} / {p.stem}: no week found, left unordered")
                 continue
-            # within a week: dated lectures by date, then C before F (imperative runs Mon/Fri, functional Tue/Thu), then name
-            order = f"{week:02d}-{date or '9999'}-{p.stem}"
-            fields = {"week": week, "order": f'"{order}"'}
+            # within a week: dated lectures by date, then C before F (imperative runs Mon/Fri, functional Tue/Thu), then
+            # name; next term's lectures (TB2) after all of this term's
+            order = f"{'T2-' if term == 'TB2' else ''}{week:02d}-{date or '9999'}-{p.stem}"
+            fields = {"week": week, "term": term, "order": f'"{order}"'}
             if date and date < "2026-09":   # later weeks still carry last year's dates on the unit site: not real
                 date = ""
             if date:

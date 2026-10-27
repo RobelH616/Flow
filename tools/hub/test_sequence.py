@@ -12,7 +12,7 @@ client = hub.app.test_client()
 
 def test_lectures_follow_release_weeks():
     for m in hub.modules():
-        weeks = [l["week"] for l in hub.lectures(m["name"]) if l["week"] is not None]
+        weeks = [(l["term"], l["week"]) for l in hub.lectures(m["name"]) if l["week"] is not None]   # TB2 restarts at week 1
         assert weeks == sorted(weeks), m["name"]
 
 
