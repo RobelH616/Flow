@@ -1265,10 +1265,10 @@ async function drawRepoPanel(box, statusUrl, actionBase, extra, { onReview, befo
   const g = await api(statusUrl);
   const redraw = () => drawRepoPanel(box, statusUrl, actionBase, extra, { onReview, beforeCommit });
   const act = async (a, body = {}) => { try { return await api(`${actionBase}/${a}`, { ...extra, ...body }); } catch (e) { toast(e.message.replace(/^\d+ /, ""), 8000); } };
-  const head = `<h2>${icon("branch", 15)} GitHub</h2>${g.site ? `<p class="small faint" style="margin:-6px 0 8px">All your ${esc(g.site_name)} solutions share one repository, <b>${esc(g.repo_name)}</b>.</p>` : ""}`;
+  const head = `<h2>${icon("branch", 15)} GitHub${g.site ? ` · ${esc(g.site_name)}` : ""}</h2>${g.site ? `<p class="small faint" style="margin:-6px 0 8px">All your ${esc(g.site_name)} solutions share one repository, <b>${esc(g.repo_name)}</b>.</p>` : ""}`;
   const typed = $("#g-msg", box)?.value || "";
   if (!g.repo) {
-    box.innerHTML = `${head}<p class="small muted" style="margin-top:0">Publish ${g.site ? `your ${esc(g.site_name)} solutions as one repository (with an index of every problem)` : "this as your own repository"}: commits, history and a link for your CV. Mentor chats (notes.md) and data/ stay private.</p><button class="primary small" data-g="init">Put on GitHub</button>`;
+    box.innerHTML = `${head}<p class="small muted" style="margin-top:0">Publish ${g.site ? `your ${esc(g.site_name)} solutions as one repository (with an index of every problem)` : "this as your own repository"}: commits, history and a link for your CV. ${g.site ? "Your Obsidian notes (notes.md: lessons, runs, coach chats)" : "Mentor chats (notes.md)"} and data/ stay private.</p><button class="primary small" data-g="init">Put on GitHub</button>`;
   } else if (!g.remote) {
     box.innerHTML = `${head}<ol class="small" style="padding-left:18px;margin:0 0 8px"><li><a href="${g.new_repo}" target="_blank" rel="noopener">Create the empty repository on GitHub ${icon("external", 11)}</a> (name filled in; don't add a README there).</li>
         <li>Connect and push. The first push opens a GitHub sign-in window.</li></ol>
@@ -2112,7 +2112,8 @@ async function pageProject() {
       : `Project folder: ${dir} (read README.md, notes.md and the code files before answering). `) + `The student is looking at ${cur}.${lastRun ? ` Their last run:\n${lastRun.slice(-2500)}` : ""}`,
     starters: practice ? ["What pattern fits this problem?", "Give me a first hint, not the answer", "Check my approach and its complexity", "What edge cases should I test?"] : pj.milestones.length ? ["What's the next step on my current milestone?", "I'm stuck: give me a hint, not the answer", "Explain the maths behind this milestone"]
       : ["Help me plan the milestones for this project", "What will this project prove, and how do I show it?", "What should I set up first?"],
-    empty: "Your mentor for this project. It reads your code and run output; you do the core work.",
+    empty: practice ? "Your coach for this problem. It reads its Obsidian note, your coding profile and your code first; you do the solving."
+      : "Your mentor for this project. It reads your code and run output; you do the core work.",
     onReply: () => drawObs(),
   });
   const drawGit = () => drawRepoPanel($("#pj-git"), `/api/project/git?dir=${encodeURIComponent(dir)}`, "/api/project/git", { dir }, {

@@ -128,6 +128,31 @@ def test_roadmap_chat_is_saved_in_the_task_note(tmp_path, monkeypatch):
     assert "## Mentor chats" in text and "**Mentor:** Watch lecture 1 first." in text
 
 
+def test_practice_coach_starts_from_obsidian_and_saves_there(tmp_path, monkeypatch):
+    v = vault(tmp_path, monkeypatch)
+    jobs = {}
+    def fake_start(title, prompt, **k):
+        jobs["prompt"], jobs["k"] = prompt, k
+        return "j1"
+    monkeypatch.setattr(hub, "start_job", fake_start)
+    monkeypatch.setitem(hub.JOBS, "j1", {})
+    monkeypatch.setattr(hub, "upcoming_deadlines", lambda m: [])
+    monkeypatch.setattr(hub, "modules", lambda: [])
+    d = client.post("/api/coding/workspace", json={"site": "leetcode", "id": "two-sum", "title": "Two Sum"}).get_json()["dir"]
+    practice_log.lesson(v, v / d, "Returned indices in the wrong order", "bug")
+    client.post("/api/chat", json={"message": "Give me a first hint, not the answer", "note": f"{d}/notes.md", "mode": "project"})
+    assert jobs["k"]["extra"]["note"] == f"{d}/notes.md"
+    p = jobs["prompt"]
+    assert "This problem's Obsidian note" in p and "Returned indices in the wrong order" in p and "coding profile" in p
+    assert f'practice_log.py lesson "{d}"' in p
+    hub.append_chat_transcript({"note": f"{d}/notes.md", "result": "Think about what you need to remember as you scan.",
+                                "user_message": "Give me a first hint, not the answer", "chat_file": "c"})
+    notes = (v / d / "notes.md").read_text(encoding="utf-8")
+    assert "· hint" in practice_log.section(notes, "Timeline")
+    assert "**Coach:** Think about what you need to remember as you scan." in practice_log.section(notes, "Coach")
+    assert next(s for s in practice_log.stats(v) if s["dir"] == d)["hints"] == 1
+
+
 def test_xp_levels_streak_and_world_stage(tmp_path, monkeypatch):
     v = vault(tmp_path, monkeypatch)
     (v / "Progress").mkdir()

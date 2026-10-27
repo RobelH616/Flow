@@ -175,9 +175,9 @@ def stats(vault: Path) -> list[dict]:
     for rd in sorted((vault / "Coding").glob("*/*/README.md")):
         d = rd.parent
         w = info(vault, d)
-        tl = (d / "notes.md").read_text(encoding="utf-8") if (d / "notes.md").exists() else ""
-        runs = len(re.findall(r"· run [✓✗]", tl)) or (len((d / ".runs.log").read_text(encoding="utf-8").splitlines()) if (d / ".runs.log").exists() else 0)
-        out.append(w | {"runs": runs, "hints": len(re.findall(r"· hint$", tl, re.M)), "reviews": len(re.findall(r"· review$", tl, re.M)),
+        tl = section((d / "notes.md").read_text(encoding="utf-8"), "Timeline") if (d / "notes.md").exists() else ""
+        runs = len(re.findall(r"^- .* · run [✓✗]", tl, re.M)) or (len((d / ".runs.log").read_text(encoding="utf-8").splitlines()) if (d / ".runs.log").exists() else 0)
+        out.append(w | {"runs": runs, "hints": len(re.findall(r"^- .* · hint$", tl, re.M)), "reviews": len(re.findall(r"^- .* · review$", tl, re.M)),
                         "accepted": w["status"] == "accepted"})
     return out
 
