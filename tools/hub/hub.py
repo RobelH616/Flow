@@ -1162,7 +1162,7 @@ def api_overview():
         except Exception:
             pass
     return jsonify({
-        "modules": mods, "deadlines": deadlines, "focus": focus,
+        "modules": mods, "deadlines": deadlines, "focus": focus, "vault_path": VAULT.as_posix(),
         "papers": [p for p in papers() if p["status"] != "marked"][:5],
         "problems": [p for p in problems() if p["status"] != "solved"][:5],
         "inbox": sorted(x.name for x in (VAULT / "00 Inbox").iterdir() if not x.name.startswith(".")),

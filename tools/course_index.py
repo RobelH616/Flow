@@ -49,7 +49,8 @@ def duplicates() -> set[str]:
 
 def source_files(module: str):
     dups = duplicates()
-    roots = (VAULT / "Modules" / module / "Sources", VAULT / "Past Papers" / module)
+    # "Library" is the student's own books (tools/library.py), searched the same way
+    roots = (VAULT / "Library",) if module == "Library" else (VAULT / "Modules" / module / "Sources", VAULT / "Past Papers" / module)
     for p in sorted(x for r in roots if r.exists() for x in r.rglob("*")):
         # .bundles are merged copies made only for NotebookLM's 100-source limit; the originals are indexed
         # "Dyslexic" files repeat another file's content in a different layout, so they'd only duplicate search hits
@@ -88,7 +89,7 @@ def read_pages(p: Path) -> list[tuple[int, str]]:
 def build(only: str | None = None, quiet: bool = False) -> dict:
     c = connect()
     stats = {"indexed": 0, "pages": 0, "removed": 0, "unreadable": []}
-    for module in [only] if only else modules():
+    for module in [only] if only else modules() + ["Library"] * (VAULT / "Library").exists():
         seen = set()
         for p in source_files(module):
             rel = p.relative_to(VAULT).as_posix()

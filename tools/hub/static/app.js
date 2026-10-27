@@ -6,6 +6,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const VAULT_NAME = "Uni Vault";
 let CONCEPTS = [];
 let MODULES = [];
+let VAULT_ABS = "";   // for vscode:// links (set from /api/overview)
 
 async function api(path, body) {
   const opts = body instanceof FormData ? { method: "POST", body }
@@ -21,7 +22,15 @@ function toast(msg, ms = 2800) {
 const obsidianLink = (path) => `obsidian://open?vault=${encodeURIComponent(VAULT_NAME)}&file=${encodeURIComponent(path.replace(/\.md$/, ""))}`;
 // obsidian:// and vscode:// links only work on this PC (with the app installed), never on the phone
 const ON_PC = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
-const hubLink = (path) => (path.endsWith(".md") ? `#/note?path=${encodeURIComponent(path)}` : obsidianLink(path));
+// a hub page for any vault file (Obsidian can't open code or data files, so those links used to do nothing)
+const hubLink = (path) => {
+  const proj = path.match(/^(Projects\/[^/]+)\//), prob = path.match(/^(Practice\/[^/]+\/[^/]+)\//);
+  if (proj) return `#/project?dir=${encodeURIComponent(proj[1])}&file=${encodeURIComponent(path.slice(proj[1].length + 1))}`;
+  if (prob && !path.includes("/.tests/")) return `#/problem?dir=${encodeURIComponent(prob[1])}`;
+  if (path.endsWith(".md")) return `#/note?path=${encodeURIComponent(path)}`;
+  if (/(^|\/)(Sources|working|Library)\//.test(path)) return "/file/" + path.split("/").map(encodeURIComponent).join("/");
+  return ON_PC && VAULT_ABS ? `vscode://file/${encodeURI(VAULT_ABS + "/" + path)}` : `#/note?path=${encodeURIComponent(path)}`;
+};
 const pct = (v) => (v === null || v === undefined ? "–" : Math.round(v) + "%");
 const qs = () => new URLSearchParams(location.hash.split("?")[1] || "");
 const store = { get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
@@ -397,7 +406,7 @@ async function drawPlan() {
 
 async function pageHome() {
   const o = await api("/api/overview");
-  MODULES = o.modules;
+  MODULES = o.modules; VAULT_ABS = o.vault_path || VAULT_ABS;
   const today = new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
   view.innerHTML = `
   <div class="head page-head"><div><div class="eyebrow">${esc(today)}</div><h1>Today</h1></div>
@@ -1591,7 +1600,7 @@ async function pageRmTask() {
 async function pageProject() {
   const dir = qs().get("dir");
   let pj = await api(`/api/project?dir=${encodeURIComponent(dir)}`);
-  let cur = store.get("pj-file-" + dir, pj.files.find((f) => /^main\./.test(f.path))?.path || pj.files.find((f) => f.text && f.path !== "README.md")?.path || "README.md");
+  let cur = qs().get("file") || store.get("pj-file-" + dir, pj.files.find((f) => /^main\./.test(f.path))?.path || pj.files.find((f) => f.text && f.path !== "README.md")?.path || "README.md");
   let lastRun = "";
   view.innerHTML = `<div class="head"><div><div class="eyebrow"><a href="#/roadmap">Roadmap</a> · project</div><h1>${esc(pj.title)}</h1></div>
       <div class="row">${ON_PC ? `<a class="btn ghost" href="${obsidianLink(dir + "/README.md")}">Open in Obsidian</a>` : ""}<a class="btn ghost" href="#/note?path=${encodeURIComponent(dir + "/notes.md")}">Notes</a></div></div>
@@ -1736,7 +1745,7 @@ async function route() {
   $$("#tabs a").forEach((x) => x.classList.toggle("active", x.dataset.tab === (tabOf[name] ?? name)));
   try {
     CONCEPTS = await api("/api/concepts");
-    if (!MODULES.length) MODULES = (await api("/api/overview")).modules;
+    if (!MODULES.length) { const o = await api("/api/overview"); MODULES = o.modules; VAULT_ABS = o.vault_path || ""; }
     await (routes[name] || pageHome)();
     sessionBar();
   } catch (e) { view.innerHTML = `<div class="card"><b>Something went wrong.</b><pre>${esc(e.message)}</pre></div>`; }
