@@ -5,8 +5,8 @@
 """Check every unit website for new course material and add it everywhere.
 
 For each new file: download into Modules/<Module>/Sources → add it to the local page index (tools/course_index.py,
-which every fact check and note uses) → also add it to the module's NotebookLM notebook (optional extra, for audio
-overviews; nothing depends on it) → generate lecture + concept notes in Obsidian (tools/gen_notes.py) → log it in Progress/Material log.md and
+which every fact check and note uses) → (only if switched on: .hub/notebooklm-on exists) add it to the module's NotebookLM
+notebook, for audio overviews; nothing depends on it → generate lecture + concept notes in Obsidian (tools/gen_notes.py) → log it in Progress/Material log.md and
 .hub/sync.json (the Study Hub's "New material" feed). Runs daily via Task Scheduler and from the hub.
 
     uv run tools/sync_materials.py
@@ -27,6 +27,8 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 VAULT = Path(__file__).resolve().parents[1]
 STATE_F = VAULT / ".hub" / "sync.json"
 NLM = str(Path.home() / ".local" / "bin" / "notebooklm")
+# NotebookLM is opt-in: off unless this file exists, so the sync neither uploads nor talks about it
+NLM_ON = (VAULT / ".hub" / "notebooklm-on").exists()
 CACHE = VAULT / "tools" / ".cache"
 PROFILE = Path.home() / ".uni-browser-profile"
 LOG_MD = VAULT / "Progress" / "Material log.md"
@@ -74,6 +76,8 @@ DUPLICATES = set(json.loads(_dups.read_text(encoding="utf-8"))["duplicates"]) if
 
 
 def nlm_add(module: str, src: str) -> bool:
+    if not NLM_ON:
+        return False
     p = Path(src)
     rel = p.resolve().relative_to(VAULT).as_posix() if p.resolve().is_relative_to(VAULT) else ""
     if rel in DUPLICATES or "Dyslexic" in p.name or re.fullmatch(r"lec-\d\d-\d_s\.pdf", p.name):
@@ -111,8 +115,8 @@ def record(module: str, name: str, nlm_ok: bool, unit: str | None = None):
         LOG_MD.write_text("# Material log\n\nEverything the sync added, newest last.\n\n| date | module | file | NotebookLM | notes |\n|---|---|---|---|---|\n",
                           encoding="utf-8")
     with LOG_MD.open("a", encoding="utf-8") as f:
-        f.write(f"| {item['date']} | {module} | {name} | {'✅' if nlm_ok else '❌'} | {('[[' + unit + ']]') if unit else 'pending'} |\n")
-    say(f"  + {module}: {name} (NotebookLM {'✓' if nlm_ok else '✗'})")
+        f.write(f"| {item['date']} | {module} | {name} | {('✅' if nlm_ok else '❌') if NLM_ON else 'off'} | {('[[' + unit + ']]') if unit else 'pending'} |\n")
+    say(f"  + {module}: {name}" + (f" (NotebookLM {'✓' if nlm_ok else '✗'})" if NLM_ON else ""))
 
 
 def queue_unit(module: str, title: str, scope: str, files: list[Path] | None = None):
@@ -340,9 +344,10 @@ def retry_failed_uploads():
     """Files that downloaded fine but didn't reach NotebookLM (signed out, rate-limited…) get another go."""
     state["added"] = [a for a in state["added"] if "Dyslexic" not in a["file"]]
     failed = [a for a in state["added"] if not a.get("notebooklm")]
-    if not failed:
+    if not failed or not NLM_ON:
         return
     say(f"Retrying {len(failed)} NotebookLM upload(s) that failed before…")
+    sent = 0
     for a in failed:
         f = VAULT / "Modules" / a["module"] / "Sources" / a["file"]
         if f.suffix not in (".pdf", ".md", ".txt") or not f.exists():
@@ -350,13 +355,14 @@ def retry_failed_uploads():
             continue
         if nlm_add(a["module"], str(f)):
             a["notebooklm"] = True
+            sent += 1
         else:
             # NotebookLM is optional (audio overviews only), so this goes in the sync log, not on the Today page
             say("  NotebookLM refused the upload (signed out or rate-limited); run 'notebooklm login' only if you want audio overviews.")
             break
-            return
-    with LOG_MD.open("a", encoding="utf-8") as fh:
-        fh.write(f"| {dt.datetime.now():%Y-%m-%d %H:%M} | (retry) | {len(failed)} earlier uploads re-sent to NotebookLM | ✅ | |\n")
+    if sent:   # only what actually reached NotebookLM
+        with LOG_MD.open("a", encoding="utf-8") as fh:
+            fh.write(f"| {dt.datetime.now():%Y-%m-%d %H:%M} | (retry) | {sent} earlier uploads re-sent to NotebookLM | ✅ | |\n")
 
 
 def bundle_code():
