@@ -354,16 +354,10 @@ async function pageNotesSheet() {
 // One assessment: days left, then readiness from unseen first attempts only (never fake precision)
 function readinessRow(d) {
   const r = d.readiness || {};
-  // coursework is yours alone (the hub stays out of it), so readiness is shown for exams, tests and formatives only
-  const examLike = !/coursework|assignment/i.test(d.name || "");
-  const pred = r.enough ? `Predicted <b>${r.predicted}%</b> <span class="faint">(likely ${r.low}–${r.high}%)</span>`
-    : `<span class="faint">Prediction after 20 unseen exam questions (${r.questions || 0} so far)</span>`;
-  const cost = (r.costing || []).map((c) => `<a href="#/topic?path=${encodeURIComponent(`Modules/${d.module}/Concepts/${c.concept}.md`)}">${esc(c.concept)}</a>`).join(", ");
+  const examLike = !/coursework|assignment/i.test(d.name || "");   // coursework is yours alone: no readiness for it
   return `<div class="deadline"><div class="days ${d.days <= 7 ? "soon" : ""}">${d.days <= 0 ? "today" : d.days + "d"}</div>
-    <div style="flex:1"><div class="small" style="font-weight:500">${esc(d.name)}</div><div class="small faint">${esc(d.module)} · ${esc(d.date)}${d.weight ? " · " + esc(d.weight) : ""}</div>
-    ${examLike ? `<div class="small" style="margin-top:4px">${pred}</div>
-      <div class="small faint">${r.covered || 0}/${r.topics || 0} topics tried under exam conditions${cost ? ` · costing most: ${cost}` : ""}</div>` : ""}
-    ${d.module === "Mathematics A" && examLike ? `<a class="small" href="#/notes-sheet">Notes sheet advice ${icon("arrow", 11)}</a>` : ""}</div></div>`;
+    <div style="flex:1;min-width:0"><div class="small" style="font-weight:500">${esc(d.name.replace(/\s*\([^)]*\)\s*$/, ""))}</div>
+      <div class="small faint">${esc(d.module)} · ${esc(d.date)}${d.weight ? " · " + esc(d.weight) : ""}${examLike && r.enough ? ` · predicted <b>${r.predicted}%</b>` : ""}</div></div></div>`;
 }
 
 // Mock exams: one tap per module; a fresh unseen mock is kept ready in the background
@@ -391,11 +385,11 @@ async function drawPlan() {
   el.innerHTML = `<div class="head"><h2>Today's plan</h2><label class="small muted">I have <input id="plan-min" type="number" min="15" max="600" step="15" value="${p.minutes}" style="width:64px"> min today</label></div>
     <ul class="list plan">${p.sessions.map((s) => `<li class="${s.done ? "done" : ""} ${s.skipped ? "skipped" : ""}" data-id="${esc(s.id)}">
       <input type="checkbox" ${s.done ? "checked" : ""} aria-label="Done">
-      <div style="flex:1"><div><b>${esc(s.title)}</b> <span class="small faint">${s.minutes} min${s.module ? " · " + esc(s.module) : ""}</span></div>
-        <div class="small muted">Why: ${esc(s.why)}</div></div>
-      <div class="row">${s.skipped ? '<button class="ghost" data-undo>Put back</button>' : `${s.href ? `<a class="btn" href="${s.href}">Start</a>` : '<button class="primary" data-start>Start</button>'}${s.path ? `<a class="btn ghost" href="#/topic?path=${encodeURIComponent(s.path)}">Notes</a>` : ""}<button class="ghost" data-skip title="Not today">✕</button>`}</div></li>`).join("")
+      <div style="flex:1"><div><b title="${esc(s.title)}">${esc(s.title.replace(/\s*\([^)]*\)/g, ""))}</b> <span class="small faint">${s.minutes} min${s.module ? " · " + esc(s.module) : ""}</span></div>
+        <div class="small faint plan-why" title="${esc(s.why)}">${esc(s.why)}</div></div>
+      <div class="row">${s.skipped ? '<button class="ghost" data-undo>Put back</button>' : `${s.href ? `<a class="btn" href="${s.href}">Start</a>` : '<button class="primary" data-start>Start</button>'}<button class="ghost" data-skip title="Not today">✕</button>`}</div></li>`).join("")
       || '<li class="empty">Nothing planned: you\'re up to date.</li>'}</ul>
-    <div class="small faint" style="margin-top:8px">${left} min left of ${p.minutes}.${p.no_deadlines.length ? ` No exam or deadline dates recorded for ${p.no_deadlines.map(esc).join(", ")}, so they aren't prioritised by date.` : ""}</div>`;
+    <div class="small faint" style="margin-top:8px">${left} min left of ${p.minutes}.</div>`;
   const mark = async (id, state) => { await api("/api/plan/mark", { id, state }); drawPlan(); };
   $$("#plan li[data-id]").forEach((li) => {
     const s = p.sessions.find((x) => x.id === li.dataset.id);
@@ -414,40 +408,28 @@ async function pageHome() {
   const o = await api("/api/overview");
   MODULES = o.modules; VAULT_ABS = o.vault_path || VAULT_ABS;
   const today = new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
+  const fresh = o.material.slice(0, 4);
   view.innerHTML = `
   <div class="head page-head"><div><div class="eyebrow">${esc(today)}</div><h1>Today</h1></div>
-    <div class="row"><button id="b-sync">${icon("refresh", 14)} Check for new slides</button><a class="btn primary" href="#/session">${icon("play", 13)} Start session</a></div></div>
+    <a class="btn primary" href="#/session">${icon("play", 13)} Start session</a></div>
   <div id="home-job"></div>
-  <div id="home-world" style="margin-bottom:16px"></div>
-  ${o.time ? `<p class="small ${o.time.warning ? "" : "muted"}" style="margin:-10px 0 16px">This week: <b>${o.time.study} min studying</b> · ${o.time.build} min building the hub${o.time.warning ? ` · <b>building is ahead of studying: the hub only raises marks when it's used.</b>` : ""}</p>` : ""}
   ${o.sync_notes.length ? `<div class="notice">${o.sync_notes.map((n) => `<div class="row">${icon("alert", 15)} <span>${esc(n)}</span></div>`).join("")}</div>` : ""}
+  <div id="home-world"></div>
   <div class="cols">
     <div class="stack">
-      <div class="card" id="mocks"><h2>Mock exam</h2><div class="small faint">Checking…</div></div>
       <div class="card" id="plan"><h2>Today's plan</h2><div class="small faint">Working out what to do…</div></div>
-      <div class="grid">${o.modules.map((m) => `
-        <a class="card module" href="#/topics?module=${encodeURIComponent(m.name)}">
-          <div class="eyebrow">${esc(m.code)}</div><h2>${esc(m.name)}</h2>
-          ${m.avg === null
-            ? `<div class="module-stat"><span class="muted">Not tested yet</span><span class="small faint">${m.concepts} topics</span></div>`
-            : `<div class="module-stat"><span class="stat">${m.avg}%</span><span class="small muted">${m.tested} of ${m.concepts} topics tested</span></div>`}
-          ${bandBar(m.bands)}
-          <div class="small faint">${m.bands.weak} weak · ${m.bands.shaky} shaky · ${m.bands.strong} strong</div></a>`).join("")}
-      </div>
-      <div class="card"><div class="head"><h2>New course material</h2><span class="small faint">${o.last_sync ? "checked " + esc(o.last_sync) : "not checked yet"}</span></div>
-        <ul class="list feed">${o.material.map((a) => `<li><div><div>${esc(a.file.split("/").pop())}</div><div class="small faint">${esc(a.module)} · ${esc(a.date)}</div></div>
-          <div class="checks"><span class="${a.obsidian ? "ok" : "bad"}">${icon(a.obsidian ? "check" : "x", 12)} Obsidian</span><span class="${a.notebooklm ? "ok" : "faint"}" title="optional: only used for audio overviews">${icon(a.notebooklm ? "check" : "minus", 12)} NotebookLM</span><span class="${a.unit ? "ok" : "faint"}">${a.unit ? icon("check", 12) : icon("clock", 12)} Notes</span></div></li>`).join("") || '<li class="empty">Nothing new since the last check.</li>'}</ul></div>
+      <div class="card" id="mocks"><h2>Mock exam</h2><div class="small faint">Checking…</div></div>
     </div>
     <div class="stack">
-      <div class="card"><h2>Exams and deadlines</h2>${o.deadlines.map((d) => readinessRow(d)).join("") || '<div class="empty">None recorded.</div>'}</div>
-      <div class="card"><div class="head"><h2>Focus next</h2><a class="small" href="#/mistakes">Mistakes ${icon("arrow", 12)}</a></div>
-        <div class="chips">${o.focus.map(chip).join("") || '<div class="empty">Do a paper or quiz to find your weak spots.</div>'}</div></div>
-      <div class="card"><h2>Open work</h2><ul class="list">
+      <div class="card"><h2>Coming up</h2>${o.deadlines.map((d) => readinessRow(d)).join("") || '<div class="empty">None recorded.</div>'}
+        ${o.deadlines.some((d) => d.module === "Mathematics A") ? `<a class="small" href="#/notes-sheet">Maths A notes sheet ${icon("arrow", 11)}</a>` : ""}</div>
+      ${o.papers.length || o.problems.length ? `<div class="card"><h2>Open work</h2><ul class="list">
         ${o.papers.map((p) => `<li><a href="#/paper?path=${encodeURIComponent(p.path)}">${icon("papers", 15)} ${esc(p.name)}</a><span class="small faint">${esc(p.module)}</span></li>`).join("")}
-        ${o.problems.map((p) => `<li><a href="#/problem?dir=${encodeURIComponent(p.dir)}">${icon("code", 15)} ${esc(p.name)}</a><span class="small faint">L${esc(p.level)}</span></li>`).join("")}
-        ${!o.papers.length && !o.problems.length ? '<li class="empty">Nothing open.</li>' : ""}</ul></div>
-      <div class="card"><h2>Inbox</h2><div class="drop" id="drop">Drop slides, notes or photos of answers</div>
-        ${o.inbox.length ? `<div class="small muted" style="margin:8px 0">${o.inbox.map(esc).join(", ")}</div><button id="b-inbox">Process ${o.inbox.length} file(s)</button>` : ""}</div>
+        ${o.problems.map((p) => `<li><a href="#/problem?dir=${encodeURIComponent(p.dir)}">${icon("code", 15)} ${esc(p.name)}</a><span class="small faint">L${esc(p.level)}</span></li>`).join("")}</ul></div>` : ""}
+      <div class="card"><div class="head"><h2>New material</h2><button class="ghost small" id="b-sync" title="Check the unit sites for new slides">${icon("refresh", 13)} Check</button></div>
+        ${fresh.length ? `<ul class="list small">${fresh.map((a) => `<li><span>${esc(a.file.split("/").pop())}</span><span class="faint">${esc(a.module.split(" ")[0])} · ${esc(a.date.slice(5, 10))}</span></li>`).join("")}</ul>` : '<p class="small faint" style="margin:0">Nothing new.</p>'}
+        <div class="drop small" id="drop" style="margin-top:10px">Drop slides or photos of answers here</div>
+        ${o.inbox.length ? `<button id="b-inbox" style="margin-top:8px">Process ${o.inbox.length} file(s)</button>` : ""}</div>
     </div>
   </div>`;
   restoreJob("home", $("#home-job"));
@@ -1456,10 +1438,62 @@ async function chatPanel(el, opts) {
 const rmHash = (s) => [...s].reduce((h, c) => (Math.imul(31, h) + c.charCodeAt(0)) | 0, 0).toString(36);
 const rmPlain = (t) => t.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, "");
 const rmProjTitle = (t) => { const m = rmPlain(t).match(/^\s*\d+\s*·\s*([^(]+?)\s*(\(|$)/); return (m ? m[1] : rmPlain(t).split(/[:;(]/)[0]).trim().slice(0, 70); };
-const rmIsBuild = (t) => t.h2 === "Project ladder" || /\b(build|project \d|from scratch|reproduce|fine-tune|kaggle|implement)\b/i.test(t.text);
+const rmIsBuild = (t) => t.h2 === "Project ladder" || t.h2 !== "Milestones" && /\b(build|project \d|from scratch|reproduce|fine-tune|kaggle|implement)\b/i.test(t.text);
 const rmProjOf = (ps, t) => ps.find((p) => p.from_task && rmPlain(p.from_task) === rmPlain(t.text)) || ps.find((p) => p.title === rmProjTitle(t.text));
 // the task's text as a link to its deep-dive page (inner links in the task stay clickable on that page instead)
 const rmLink = (t) => `<a class="rm-link" href="#/rmtask?i=${t.i}">${window.marked.parseInline(rmPlain(t.text))}</a>`;
+
+// The roadmap as a diagram: terms across, lanes for milestones (by date), the project ladder (one connected path) and
+// each term's tasks (a dot each, filled when done). Everything clicks through to its deep dive or project.
+function roadmapDiagram(r, ps, sel) {
+  const terms = r.terms, n = terms.length;
+  if (!n) return "";
+  const t0 = new Date(terms[0].from), t1 = new Date(terms[n - 1].to + "T23:59:59");
+  // position on the axis: each term gets an equal column, and a date sits proportionally inside its column
+  const pos = (d) => {
+    const k = terms.findIndex((t) => d >= new Date(t.from) && d <= new Date(t.to + "T23:59:59"));
+    if (k < 0) return d < t0 ? 0 : 100;
+    const a = new Date(terms[k].from), b = new Date(terms[k].to + "T23:59:59");
+    return 100 * (k + (d - a) / (b - a)) / n;
+  };
+  const MON = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+  // "(Y1 spring)", "(summer 2027)", "(Y2)" → the term it belongs to
+  const termOf = (text) => {
+    const m = rmPlain(text).match(/\(([^)]*)\)/); if (!m) return -1;
+    const w = m[1].toLowerCase(), su = w.match(/summer (\d{4})/), y = w.match(/y(\d)\s*(spring|autumn)?/);
+    return terms.findIndex((t) => su ? t.heading.toLowerCase() === `summer ${su[1]}` : y ? t.heading.toLowerCase() === `year ${y[1]}, ${y[2] || "autumn"}` : false);
+  };
+  const now = pos(new Date());
+  const ms = r.tasks.filter((t) => t.h2 === "Milestones").map((t) => {
+    const m = rmPlain(t.text).match(/^(\w{3})\w*\s+(\d{4}):\s*(.*)$/);
+    return m && MON[m[1].toLowerCase()] !== undefined ? { t, x: Math.min(98.5, Math.max(1.5, pos(new Date(+m[2], MON[m[1].toLowerCase()], 15)))), label: m[3] } : null;
+  }).filter(Boolean);
+  const ladder = r.tasks.filter((t) => t.h2 === "Project ladder").map((t) => {
+    const k = termOf(t.text), num = (rmPlain(t.text).match(/^\s*(\d+)/) || [])[1];
+    return k < 0 ? null : { t, k, num, name: rmProjTitle(t.text), p: rmProjOf(ps, t) };
+  }).filter(Boolean);
+  const perTerm = {}; ladder.forEach((l) => (perTerm[l.k] = (perTerm[l.k] || 0) + 1));
+  const seen = {};
+  const nodes = ladder.map((l) => { const j = (seen[l.k] = (seen[l.k] || 0) + 1);
+    return { ...l, x: 100 * (l.k + j / (perTerm[l.k] + 1)) / n, up: perTerm[l.k] > 1 && j % 2 === 0 }; });
+  const path = nodes.map((nd, i) => `${i ? "L" : "M"}${nd.x.toFixed(2)},50`).join(" ");
+  const tasksOf = (t) => r.tasks.filter((x) => x.h2 === "Term-by-term plan" && x.h3.startsWith(t.heading));
+  return `<div class="rmd" role="figure" aria-label="Roadmap diagram">
+    <div class="rmd-head">${terms.map((t) => `<button class="rmd-term ${t.state}${t.heading === sel ? " here" : ""}" data-term="${esc(t.heading)}" title="${esc(t.heading)}: ${esc(t.from)} to ${esc(t.to)}">
+      <b>${esc(t.label)}</b><span class="faint">${t.done}/${t.total}</span></button>`).join("")}</div>
+    <div class="rmd-body">
+      <div class="rmd-grid">${terms.map((t) => `<span class="${t.state}${t.heading === sel ? " here" : ""}"></span>`).join("")}</div>
+      <div class="rmd-now" style="left:${now}%"><span>now</span></div>
+      <div class="rmd-lane"><span class="rmd-lbl">Milestones</span>
+        ${ms.map((m) => `<a class="rmd-ms ${m.t.done ? "done" : ""}" style="left:${m.x}%" href="#/rmtask?i=${m.t.i}" title="${esc(rmPlain(m.t.text))}"><i></i></a>`).join("")}</div>
+      <div class="rmd-lane rmd-proj"><span class="rmd-lbl">Projects</span>
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="${path}" vector-effect="non-scaling-stroke"/></svg>
+        ${nodes.map((nd) => `<a class="rmd-node ${nd.t.done ? "done" : nd.p ? "started" : ""}${nd.up ? " up" : ""}" style="left:${nd.x}%" href="${nd.p ? `#/project?dir=${encodeURIComponent(nd.p.dir)}` : `#/rmtask?i=${nd.t.i}`}" title="${esc(rmPlain(nd.t.text))}">
+          <i>${esc(nd.num || "•")}</i><span>${esc(nd.name)}</span></a>`).join("")}</div>
+      <div class="rmd-lane rmd-tasks"><span class="rmd-lbl">Tasks</span>
+        ${terms.map((t, k) => `<div class="rmd-cell" style="left:${100 * k / n}%;width:${100 / n}%">${tasksOf(t).map((x) => `<a class="rmd-dot ${x.done ? "done" : ""}${x.guide ? " guide" : ""}" href="#/rmtask?i=${x.i}" title="${esc(rmPlain(x.text))}"></a>`).join("")}</div>`).join("")}</div>
+    </div></div>`;
+}
 
 async function pageRoadmap() {
   const hash = rmHash, plain = rmPlain, projTitle = rmProjTitle, isBuild = rmIsBuild;
@@ -1489,8 +1523,7 @@ async function pageRoadmap() {
       <div class="head page-head"><div><div class="eyebrow">Master's plan · ${done} of ${total} done</div><h1>${esc(r.title)}</h1></div>
         <div class="row">${ON_PC ? `<a class="btn ghost" href="${obsidianLink(r.path)}">Edit in Obsidian</a>` : ""}<a class="btn ghost" href="#/note?path=${encodeURIComponent(r.path)}">Full plan</a></div></div>
       ${r.goal ? `<p class="small muted" style="margin-top:-12px;max-width:760px">${esc(r.goal)} <b>Degree marks come first.</b></p>` : ""}
-      <ol class="rm-terms" aria-label="Terms">${r.terms.map((t) => `<li><button class="${t.state}${t.heading === sel ? " here" : ""}" data-term="${esc(t.heading)}" title="${esc(t.heading)}: ${esc(t.from)} to ${esc(t.to)}">
-        <span class="rm-lbl">${esc(t.label)}</span><span class="small faint">${t.state === "now" ? "now · " : ""}${t.done}/${t.total}</span><span class="u-bar"><span style="width:${t.total ? Math.round(100 * t.done / t.total) : 0}%"></span></span></button></li>`).join("")}</ol>
+      ${roadmapDiagram(r, ps, sel)}
       <div class="rm-grid">
         <div class="stack">
           <div class="card"><div class="head"><h2>${selTerm ? esc(selTerm.heading) : "Term"}</h2>${selTerm && selTerm.state === "now" ? `<span class="small faint">${daysLeft} days left</span>` : ""}</div>
@@ -1622,50 +1655,19 @@ async function pageRmTask() {
 // ---------------------------------------------------------------- World: XP, level, streak and the growing world (tools/game.py)
 async function loadGame() {
   let g; try { g = await api("/api/game"); } catch { return null; }
-  const b = $("#nav-level");
-  if (b) { b.textContent = `Lv ${g.level}${g.streak ? ` · ${g.streak}🔥` : ""}`; b.classList.remove("hidden"); }
   const last = store.get("game-last", null);
   if (last && g.level > last.level) toast(`Level ${g.level}!${g.stage > last.stage ? ` Your world grew into a ${g.stage_name.toLowerCase()}.` : ""}`, 6000);
   store.set("game-last", { level: g.level, stage: g.stage });
   return g;
 }
 function homeWorld(g) {
-  return `<a class="home-world" href="#/world" title="Your world: open it">${worldSVG(g)}
-    <div class="hw-hud"><div><b style="font-size:1.25em">Level ${g.level}</b> · ${esc(g.stage_name)}<div class="small">${g.level_xp} / ${g.level_need} XP to level ${g.level + 1}</div></div>
-      <div><b>${g.streak ? `🔥 ${g.streak}-day streak` : "Start a streak today"}</b>${g.today_done ? "" : '<div class="small">Earn XP today to keep it</div>'}</div></div></a>`;
-}
-async function pageWorld() {
-  const g = await loadGame();
-  if (!g) { view.innerHTML = `<div class="card empty">Couldn't load your world.</div>`; return; }
-  const days = [];   // 20-week heatmap of XP per day
-  const start = new Date(); start.setDate(start.getDate() - 139 - start.getDay());
-  for (let i = 0; i < 140 + new Date().getDay() + 1; i++) {
-    const d = new Date(start); d.setDate(start.getDate() + i);
-    const key = d.toLocaleDateString("en-CA"), v = g.days[key] || 0;
-    days.push(`<i class="${v >= 300 ? "l4" : v >= 120 ? "l3" : v >= 40 ? "l2" : v > 0 ? "l1" : ""}" title="${key}: ${v} XP"></i>`);
-  }
   const nx = g.next_stage;
-  view.innerHTML = `<div class="head page-head"><div><div class="eyebrow">Gamified from your real work</div><h1>Your world</h1></div></div>
-    <div class="wd-hero">${worldSVG(g)}
-      <div class="wd-hud"><div><div class="lv">Level ${g.level}</div><div class="small">${esc(g.stage_name)}: ${esc(g.stage_desc)}</div>
-          <div class="wd-xpbar" title="${g.level_xp} of ${g.level_need} XP"><span style="width:${Math.round(100 * g.level_xp / g.level_need)}%"></span></div>
-          <div class="small">${g.level_xp} / ${g.level_need} XP to level ${g.level + 1} · ${g.xp} XP in total${nx ? ` · ${esc(nx.name)} at level ${nx.level}` : ""}</div></div>
-        <span style="flex:1"></span>
-        <div class="wd-streak ${g.today_done ? "on" : ""}" title="Best: ${g.best_streak} days">${icon("flame", 16)} ${g.streak}-day streak${g.today_done ? "" : " · do something today"}</div></div></div>
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-top:16px">
-      <div class="card"><div class="head"><h2>Today</h2><span class="pill">${g.today_xp} XP</span></div>
-        <p class="small muted" style="margin-top:0">XP only comes from real work, already recorded by the hub: nothing to tick, nothing to farm.</p>
-        <ul class="list small">${Object.entries({ "Marked question part": `${g.xp_table.question} (+${g.xp_table.full_marks} for full marks)`, "LeetCode Easy / Medium / Hard": `${g.xp_table.lc_Easy} / ${g.xp_table.lc_Medium} / ${g.xp_table.lc_Hard}`,
-          "Course coding problem solved": g.xp_table.problem, "Mistake fixed (two correct retests)": g.xp_table.mistake_fixed, "Roadmap task / deep-dive step / project milestone": `${g.xp_table.roadmap_task} / ${g.xp_table.roadmap_step} / ${g.xp_table.milestone}`,
-          "Day you pushed to GitHub": g.xp_table.push_day, "Flashcard review": g.xp_table.card, "Focused minute in the hub": `${g.xp_table.study_min} (up to 4 h a day)` }).map(([k, v]) => `<li><span>${k}</span><b>${v}</b></li>`).join("")}</ul></div>
-      <div class="card"><div class="head"><h2>Recent XP</h2></div>
-        ${g.recent.length ? `<ul class="list small">${g.recent.slice(0, 12).map((e) => `<li><span>${esc(e.label)}</span><span class="faint">+${e.xp} · ${agoText(e.ts)}</span></li>`).join("")}</ul>` : '<p class="small muted">Nothing yet: answer a question, review cards or solve a problem.</p>'}</div>
-    </div>
-    <div class="card" style="margin-top:16px"><div class="head"><h2>Last 20 weeks</h2><span class="small faint">best streak ${g.best_streak} days</span></div><div class="wd-heat">${days.join("")}</div>
-      ${Object.keys(g.by_kind).length ? `<p class="small muted" style="margin-bottom:0">${Object.entries(g.by_kind).map(([k, v]) => `${esc(k)} <b>${v}</b>`).join(" · ")}</p>` : ""}</div>
-    <div class="card" style="margin-top:16px"><div class="head"><h2>How your world grows</h2></div>
-      <div class="wd-stages">${g.stages.map((s, i) => `<div class="wd-stage ${i > g.stage ? "locked" : ""} ${i === g.stage ? "here" : ""}"><div class="thumb">${worldSVG({ ...g, stage: i, stage_progress: i === g.stage ? g.stage_progress : 0.8, stage_name: s.name }, { hour: 13 })}</div>
-        <div class="cap"><b>${esc(s.name)}</b> <span class="faint">level ${s.level}</span></div></div>`).join("")}</div></div>`;
+  return `<div class="card home-world" title="XP comes only from real work the hub already records: marked answers, flashcards, solved problems, roadmap steps, GitHub pushes.">
+    <div class="hw-art">${worldSVG(g)}</div>
+    <div class="hw-meta"><span class="hw-lv">Level ${g.level} <span class="faint" style="font-weight:400">· ${esc(g.stage_name)}</span></span>
+      <div class="hw-bar"><span class="u-bar"><span style="width:${Math.round(100 * g.level_xp / g.level_need)}%"></span></span>
+        <div class="small faint" style="margin-top:4px">${g.level_xp} / ${g.level_need} XP${nx ? ` · ${esc(nx.name.toLowerCase())} at level ${nx.level}` : ""}${g.today_xp ? ` · +${g.today_xp} today` : ""}</div></div>
+      <span class="hw-streak ${g.today_done ? "" : "off"}" title="Best: ${g.best_streak} days">${icon("flame", 15)} ${g.streak}-day streak</span></div></div>`;
 }
 
 // ---------------------------------------------------------------- LeetCode & more: practice sites, synced from public profiles (tools/coding.py)
@@ -1708,7 +1710,7 @@ async function pageCodingPractice() {
           <ul class="list">${st.github.repos.map((r) => `<li><a href="${r.url}" target="_blank" rel="noopener"><b>${esc(r.name)}</b></a><span class="small faint">${esc(r.lang)} · pushed ${esc(r.pushed)}${r.stars ? ` · ★ ${r.stars}` : ""}</span></li>`).join("") || '<li class="empty small">No public repositories yet.</li>'}</ul>
           <p class="small muted" style="margin-bottom:0">Projects you build in the hub go to GitHub from their page: write and run here or in VS Code, get an AI review of your changes, commit, push.</p></div>`,
   };
-  view.innerHTML = `<div id="cp-root"><div class="head page-head"><div><div class="eyebrow">Beyond the course · every solve earns XP in <a href="#/world">your world</a></div><h1>LeetCode & more</h1></div>
+  view.innerHTML = `<div id="cp-root"><div class="head page-head"><div><div class="eyebrow">Beyond the course · every solve earns XP for <a href="#/home">your world</a></div><h1>LeetCode & more</h1></div>
       <div class="row"><button id="cp-sync">${icon("refresh", 14)} Sync</button></div></div>
     <div class="card cp-accts"><div class="cp-acct-row">${acct("leetcode", "LeetCode", "username")}${acct("codeforces", "Codeforces", "handle")}${acct("github", "GitHub", "username")}<button class="primary" id="cp-save">Link</button></div>
       <div class="small muted" style="margin-top:8px">${st.leetcode ? `LeetCode: <b>${st.leetcode.solved}</b> solved (${st.leetcode.easy} easy · ${st.leetcode.medium} medium · ${st.leetcode.hard} hard) · ` : ""}${st.codeforces ? `Codeforces: <b>${st.codeforces.rating ?? "unrated"}</b> · ` : ""}${st.github ? `GitHub: <b>${st.github.public_repos}</b> repos · ` : ""}Only public profile data is read: no passwords or tokens.
@@ -1985,9 +1987,9 @@ async function pageUsage() {
   };
 }
 loadUsage(); setInterval(loadUsage, 60000);
-loadGame(); setInterval(loadGame, 5 * 60000);
 
-const routes = { practice: pageCodingPractice, world: pageWorld, library: pageLibrary, rmtask: pageRmTask, project: pageProject, "notes-sheet": pageNotesSheet, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, roadmap: pageRoadmap, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
+
+const routes = { practice: pageCodingPractice, library: pageLibrary, rmtask: pageRmTask, project: pageProject, "notes-sheet": pageNotesSheet, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, roadmap: pageRoadmap, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
   code: pageCode, problem: pageProblem, tutor: pageTutor, cards: pageCards, activity: pageActivity };
 const tabOf = { library: "library", rmtask: "roadmap", project: "roadmap", worksheet: "topics", topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
 async function route() {

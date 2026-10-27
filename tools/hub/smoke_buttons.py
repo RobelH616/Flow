@@ -31,7 +31,7 @@ def q(v):
 
 # a sample of every kind of page, using whatever exists in this vault
 pages = ["home", "topics", "slides", "mistakes", "progress", "papers", "code", "tutor", "cards", "activity",
-         "skills", "roadmap", "usage", "board", "session", "world", "library", "practice?tab=leetcode", "practice?tab=sites",
+         "skills", "roadmap", "usage", "board", "session", "library", "practice?tab=leetcode", "practice?tab=sites",
          "practice?tab=github"]
 try:
     pages += [f"project?dir={q(p['dir'])}" for p in get("/api/projects")[:2]]
