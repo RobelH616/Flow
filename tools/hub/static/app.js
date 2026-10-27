@@ -1008,27 +1008,180 @@ async function pagePaper() {
 }
 
 // ---------------------------------------------------------------- Code
+// ---------------------------------------------------------------- Code: course problems, LeetCode & other sites, tracker, GitHub
+const LANGS = [["all", "All"], ["python", "Python"], ["c", "C"], ["haskell", "Haskell"], ["sql", "SQL"], ["bash", "Bash"]];
+const LANG_NAME = Object.fromEntries(LANGS);
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); return true; } catch {   // the phone link is plain http: fall back
+    const a = document.createElement("textarea"); a.value = t; document.body.appendChild(a); a.select();
+    const ok = document.execCommand("copy"); a.remove(); return ok;
+  }
+}
+// copy the solution, then open the site's page to paste and submit it
+async function copyAndSubmit(w) {
+  const c = await api(`/api/coding/code?dir=${encodeURIComponent(w.dir)}`);
+  if (!w.answer && c.content && await copyText(c.content)) toast(`Copied ${c.file}: paste it into ${w.site_name}'s editor and submit`, 5000);
+  else if (w.answer) toast(`${w.site_name} wants the answer your program prints: run it, then paste the number`, 5000);
+  window.open(w.submit || w.url, "_blank", "noopener");
+}
+async function acceptWorkspace(dir) {
+  const r = await api("/api/coding/accept", { dir });
+  toast(`Accepted: +XP${r.linked.length ? `, linked from ${r.linked.join(", ")} in Obsidian` : ""}`, 5000);
+  loadGame();
+}
+
 async function pageCode() {
-  const ps = await api("/api/problems");
-  const codeMods = MODULES.filter((m) => m.language);
-  view.innerHTML = `<div class="head"><h1>Code</h1></div><div class="cols">
-    <div class="card"><ul class="list">${ps.map((p) => `
-      <li><div><a href="#/problem?dir=${encodeURIComponent(p.dir)}">${esc(p.name)}</a><div class="small faint">${esc(p.module)} · ${esc(p.language)} · level ${esc(p.level)}</div></div>
-      <span class="tag ${p.status === "solved" ? "strong" : "untested"}">${esc(p.status)}</span></li>`).join("") || '<li class="empty">No problems yet. Set one →</li>'}</ul></div>
-    <div class="stack"><div class="card"><h2>New problem</h2>
-      <label>Module</label><select id="c-mod" style="width:100%">${codeMods.map((m) => `<option>${esc(m.name)}</option>`).join("")}</select>
-      <label>Topic (optional: default is your weakest)</label><input id="c-topic" list="cn" style="width:100%">
-      <datalist id="cn"></datalist>
-      <label>Anything else?</label><input id="c-notes" placeholder="e.g. harder, use pointers" style="width:100%">
-      <div class="row" style="margin-top:14px"><button class="primary" id="c-go">Set problem</button><button id="c-teach">Teach me this topic</button></div>
-      <p class="small faint" style="margin-bottom:0">Levels: 1 predict · 2 fix the bug · 3 implement · 4 apply · 5 optimise. New techniques start with a <b>reorder</b> problem: put a correct solution's shuffled lines in order and fill the blanks.</p></div>
-      <div id="code-job"></div></div></div>`;
-  linkTopicList($("#c-mod"), $("#c-topic"), $("#cn"));
-  restoreJob("code", $("#code-job"), { compact: true });
-  const refreshList = () => setTimeout(() => { if (location.hash.startsWith("#/code")) route(); }, 600);
-  const val = () => ({ module: $("#c-mod").value, topic: $("#c-topic").value, notes: $("#c-notes").value, context: "code" });
-  $("#c-go").onclick = () => startAction({ action: "problem", ...val() }, $("#code-job"), { compact: true, onDone: refreshList });
-  $("#c-teach").onclick = () => { if (!$("#c-topic").value) return toast("Pick a topic first"); startAction({ action: "teach", ...val() }, $("#code-job"), { compact: true }); };
+  const tab = qs().get("tab") || store.get("code-tab", "course");
+  const lang = store.get("code-lang", "all");
+  const fits = (langs) => lang === "all" || (langs || []).includes(lang);
+  view.innerHTML = `<div class="head page-head"><div><div class="eyebrow">Course problems, LeetCode and more · accepted solves earn XP</div><h1>Code</h1></div></div><div class="card"><span class="spinner"></span> Loading…</div>`;
+  const [ps, c] = await Promise.all([api("/api/problems"), api("/api/coding")]);
+  const solved = (site, id) => !!(c.solved[site] || {})[id];
+  const ws = new Set(c.workspaces);
+  const st = c.stats;
+  const diffTag = (d) => `<span class="tag ${d === "Easy" ? "strong" : d === "Medium" ? "shaky" : "weak"}">${d || "?"}</span>`;
+  const topicChips = (ts) => ts.map((t) => `<a class="chip-link" href="#/topic?path=${encodeURIComponent(t.path)}" title="${esc(t.module)}">${esc(t.name)}</a>`).join("");
+  const pats = c.patterns.filter((g) => fits(g.langs));
+  const lcRow = (q, g) => `<li class="rm-row ${solved("leetcode", q.slug) ? "done" : ""}"><input type="checkbox" data-lc="${esc(q.slug)}" data-title="${esc(q.title)}" ${solved("leetcode", q.slug) ? "checked" : ""} aria-label="Solved on LeetCode">
+      <div class="rm-text"><a href="https://leetcode.com/problems/${q.slug}/" target="_blank" rel="noopener">${q.id ? q.id + ". " : ""}${esc(q.title)} ${icon("external", 11)}</a> ${diffTag(q.diff)}${q.paid ? ' <span class="pill">Premium</span>' : ""}</div>
+      <div class="rm-acts" style="opacity:1">${ws.has("leetcode/" + q.slug) ? `<a class="btn small" href="#/project?dir=${encodeURIComponent("Coding/leetcode/" + q.slug)}">${icon("code", 13)} Open</a>`
+        : `<button class="ghost small" data-solve="${esc(q.slug)}" data-title="${esc(q.title)}" data-langs="${esc((g ? g.langs : ["python", "c"]).join(","))}">${icon("code", 13)} Solve here</button>`}</div></li>`;
+  const lcDone = pats.reduce((n, g) => n + g.problems.filter((q) => solved("leetcode", q.slug)).length, 0), lcTotal = pats.reduce((n, g) => n + g.problems.length, 0);
+  const next = pats.flatMap((g) => g.problems.map((q) => ({ ...q, pattern: g.pattern }))).find((q) => !solved("leetcode", q.slug) && !q.paid);
+  const tracker = c.tracker.filter((w) => fits([w.language]));
+  const statusTag = (s) => `<span class="tag ${s === "accepted" ? "strong" : s === "attempting" ? "shaky" : "untested"}">${s}</span>`;
+  const sites = c.sites.filter((s) => fits(s.langs));
+  const tabs = [["course", "Course problems"], ["leetcode", "LeetCode"], ["sites", "Other sites"], ["tracker", `Tracker <span class="faint">${c.tracker.length || ""}</span>`], ["github", "GitHub"]];
+  const body = {
+    course: () => { const mine = ps.filter((p) => lang === "all" || (p.language || "").toLowerCase().startsWith(lang));
+      return `<div class="cols"><div class="card"><h2>Your course problems</h2><ul class="list">${mine.map((p) => `
+        <li><div><a href="#/problem?dir=${encodeURIComponent(p.dir)}">${esc(p.name)}</a><div class="small faint">${esc(p.module)} · ${esc(p.language)} · level ${esc(p.level)}</div></div>
+        <span class="tag ${p.status === "solved" ? "strong" : "untested"}">${esc(p.status)}</span></li>`).join("") || `<li class="empty">No ${lang === "all" ? "" : esc(LANG_NAME[lang]) + " "}problems yet. Set one →</li>`}</ul></div>
+      <div class="stack"><div class="card"><h2>New problem</h2>
+        <label>Module</label><select id="c-mod" style="width:100%">${MODULES.filter((m) => m.language).map((m) => `<option>${esc(m.name)}</option>`).join("")}</select>
+        <label>Topic (optional: default is your weakest)</label><input id="c-topic" list="cn" style="width:100%"><datalist id="cn"></datalist>
+        <label>Anything else?</label><input id="c-notes" placeholder="e.g. harder, use pointers" style="width:100%">
+        <div class="row" style="margin-top:14px"><button class="primary" id="c-go">Set problem</button><button id="c-teach">Teach me this topic</button></div>
+        <p class="small faint" style="margin-bottom:0">Written in the lecturers' style, from your weakest topics. Levels: 1 predict · 2 fix · 3 implement · 4 apply · 5 optimise; new techniques start with a <b>reorder</b> problem.</p></div>
+        <div id="code-job"></div></div></div>`; },
+    leetcode: () => lang === "haskell" ? `<div class="card empty">LeetCode doesn't accept Haskell. For Haskell practice use <a href="#/code?tab=sites">Codeforces, CSES, Exercism or Advent of Code</a>.</div>`
+      : `<div class="card"><div class="head"><h2>Curated problems by pattern</h2><span class="small faint">${lcDone} of ${lcTotal} solved</span></div>
+        <div class="u-bar" style="margin:0 0 10px"><span style="width:${lcTotal ? Math.round(100 * lcDone / lcTotal) : 0}%"></span></div>
+        <p class="small muted" style="margin-top:0">Each pattern links to the notes in your course that teach the idea. <b>Solve here</b> opens a workspace (your own tests, sandboxed runs, a coach that gives hints not answers); then copy the code to LeetCode and submit. Ticks sync from your LeetCode profile.${next ? ` Next up: <a href="https://leetcode.com/problems/${next.slug}/" target="_blank" rel="noopener">${esc(next.title)}</a> (${esc(next.pattern)}).` : ""}</p>
+        <div class="composer" style="margin-bottom:10px"><input id="cp-q" placeholder="Find any LeetCode problem by number or title" style="flex:1"><button id="cp-go">Find</button></div><ul class="rm-list" id="cp-hits"></ul>
+        ${pats.map((g) => { const d = g.problems.filter((q) => solved("leetcode", q.slug)).length;
+          return `<details class="rm-sec" ${store.get("cp-open-" + g.pattern, g.problems.some((q) => q.slug === next?.slug)) ? "open" : ""} data-k="${esc(g.pattern)}"><summary><b>${esc(g.pattern)}</b><span class="small faint">${g.langs.map((l) => LANG_NAME[l]).join(" / ")}</span><span class="small faint">${d}/${g.problems.length}</span></summary>
+            ${g.topics.length ? `<div class="chips small" style="margin:0 0 6px">${icon("topics", 12)} ${topicChips(g.topics)}</div>` : ""}
+            <ul class="rm-list">${g.problems.map((q) => lcRow(q, g)).join("")}</ul></details>`; }).join("")}</div>`,
+    sites: () => `<div class="cp-sites">${sites.map((s) => { const done = c.solved[s.id] || {}, mine = c.tracker.filter((w) => w.site === s.id);
+        return `<div class="card"><div class="head"><h2><a href="${s.url}" target="_blank" rel="noopener">${esc(s.name)} ${icon("external", 12)}</a></h2><span class="small faint">${(s.langs || []).length >= 5 ? "any language" : (s.langs || []).map((l) => LANG_NAME[l]).join(" / ")}</span></div>
+          <p class="small muted" style="margin-top:0">${esc(s.why)}</p>
+          ${s.links ? `<div class="row small" style="flex-wrap:wrap;margin-bottom:8px">${s.links.map(([n, u]) => `<a class="btn ghost small" href="${u}" target="_blank" rel="noopener">${esc(n)}</a>`).join("")}</div>` : ""}
+          ${s.id === "codeforces" ? (st.codeforces ? `<p class="small">Rating <b>${st.codeforces.rating ?? "unrated"}</b> · <b>${st.codeforces.solved}</b> solved, synced from your profile</p>` : '<p class="small faint">Link your Codeforces handle (top of the page) and solved problems sync by themselves.</p>') : ""}
+          ${s.problem_url ? `<div class="composer"><input data-pid="${s.id}" placeholder="${esc(s.id_hint || "problem")}"><button data-start="${s.id}">${icon("code", 13)} Solve here</button></div>` : ""}
+          ${mine.length ? `<ul class="list small" style="margin-top:6px">${mine.slice(0, 4).map((w) => `<li><a href="#/project?dir=${encodeURIComponent(w.dir)}">${esc(w.title)}</a>${statusTag(w.status)}</li>`).join("")}</ul>` : ""}
+          ${s.items ? `<details style="margin-top:8px"><summary class="small">${Object.keys(done).length} of ${s.items.length} done: tick them off</summary><ul class="cp-items">${s.items.map(([label, u]) => `<li><label><input type="checkbox" data-site="${s.id}" data-item="${esc(label)}" ${done[label] ? "checked" : ""}> <a href="${u}" target="_blank" rel="noopener">${esc(label)}</a></label></li>`).join("")}</ul></details>` : ""}</div>`; }).join("")
+        || `<div class="card empty">No other site here takes ${esc(LANG_NAME[lang])}.</div>`}</div>`,
+    tracker: () => { const by = {}; c.tracker.forEach((w) => { const b = (by[w.site_name] ||= { a: 0, n: 0 }); b.n++; b.a += w.status === "accepted"; });
+      return `<div class="card"><div class="head"><h2>Every problem you've worked on</h2><span class="small faint">${Object.entries(by).map(([k, v]) => `${esc(k)} ${v.a}/${v.n}`).join(" · ")}</span></div>
+        <p class="small muted" style="margin-top:0">Solve it here, <b>Copy & submit</b> (copies your code and opens the site), then press <b>Accepted</b> when the site accepts it: that earns XP and links the problem from its course topics in Obsidian.</p>
+        ${tracker.length ? `<ul class="list trk">${tracker.map((w) => `<li><div style="min-width:0"><a href="#/project?dir=${encodeURIComponent(w.dir)}"><b>${esc(w.title)}</b></a>
+            <div class="small faint">${esc(w.site_name)} · ${esc(LANG_NAME[w.language] || w.language)} · ${w.runs} run${w.runs === 1 ? "" : "s"}${w.runs ? (w.last_ok ? " · last run passed" : " · last run failed") : ""} · ${agoText(w.updated)}</div></div>
+          <div class="row">${statusTag(w.status)}<button class="ghost small" data-submit="${esc(w.dir)}">${w.answer ? "Open to submit" : "Copy & submit"} ${icon("external", 11)}</button>
+            ${w.status === "accepted" ? "" : `<button class="small" data-accept="${esc(w.dir)}">${icon("check", 12)} Accepted</button>`}</div></li>`).join("")}</ul>`
+          : '<p class="small faint" style="margin:0">Nothing yet: press Solve here on any LeetCode problem or site.</p>'}</div>`; },
+    github: () => `<div class="cols"><div class="card" id="cg-repo"><h2>${icon("branch", 15)} Your solutions on GitHub</h2><div class="small faint">Checking…</div></div>
+      <div class="card"><h2>Your GitHub</h2>${st.github ? `<div class="small" style="margin-bottom:8px"><a href="${st.github.url}" target="_blank" rel="noopener">${esc(st.github.login)} ${icon("external", 11)}</a> · ${st.github.public_repos} public repos</div>
+        <ul class="list small">${st.github.repos.map((r) => `<li><a href="${r.url}" target="_blank" rel="noopener">${esc(r.name)}</a><span class="faint">${esc(r.lang)} · ${esc(r.pushed)}</span></li>`).join("") || '<li class="empty">No public repositories yet.</li>'}</ul>`
+        : '<p class="small muted" style="margin:0">Add your GitHub username under Linked accounts (top of the page).</p>'}
+        <p class="small faint" style="margin-bottom:0">Projects from the Roadmap each get their own repository, from their page.</p></div></div>`,
+  };
+  view.innerHTML = `<div id="cp-root"><div class="head page-head"><div><div class="eyebrow">Course problems, LeetCode and more · accepted solves earn XP</div><h1>Code</h1></div>
+      <button class="ghost" id="cp-sync" title="Pull solved problems from your profiles">${icon("refresh", 14)} Sync</button></div>
+    <details class="card cp-accts" ${Object.values(c.accounts).some(Boolean) ? "" : "open"}><summary><b>Linked accounts</b> <span class="small faint">${["leetcode", "codeforces", "github"].map((k) => `${k} ${c.accounts[k] ? "✓" : "–"}`).join(" · ")}${st.leetcode ? ` · LeetCode ${st.leetcode.solved} solved` : ""}</span></summary>
+      <div class="cp-acct-row" style="margin-top:10px">${[["leetcode", "LeetCode", "username"], ["codeforces", "Codeforces", "handle"], ["github", "GitHub", "username"]].map(([k, l, ph]) => `<label class="small">${l}<input data-acct="${k}" value="${esc(c.accounts[k] || "")}" placeholder="${ph}" autocomplete="off" spellcheck="false"></label>`).join("")}<button class="primary" id="cp-save">Link</button></div>
+      <div class="small faint" style="margin-top:6px">Only public profile data is read: no passwords or tokens.${Object.keys(c.errors || {}).length ? ` <span style="color:var(--weak)">${Object.entries(c.errors).map(([k, v]) => `${esc(k)}: ${esc(v)}`).join(" · ")}</span>` : ""}</div></details>
+    <div class="code-bar"><div class="seg" role="tablist">${tabs.map(([k, n]) => `<button role="tab" class="${k === tab ? "on" : ""}" data-tab-cp="${k}">${n}</button>`).join("")}</div>
+      <div class="seg" aria-label="Language">${LANGS.map(([k, n]) => `<button class="${k === lang ? "on" : ""}" data-lang="${k}">${n}</button>`).join("")}</div></div>
+    <div id="cp-body">${body[tab]()}</div></div>`;
+  const root = $("#cp-root");
+  $$("[data-tab-cp]").forEach((b) => (b.onclick = () => { store.set("code-tab", b.dataset.tabCp); location.hash = `#/code?tab=${b.dataset.tabCp}`; }));
+  $$("[data-lang]").forEach((b) => (b.onclick = () => { store.set("code-lang", b.dataset.lang); route(); }));
+  $("#cp-save").onclick = async () => {
+    const accounts = {}; $$("[data-acct]").forEach((i) => (accounts[i.dataset.acct] = i.value.trim()));
+    $("#cp-save").disabled = true;
+    try { await api("/api/coding/accounts", accounts); toast("Linked and synced"); } catch (e) { toast(e.message.replace(/^\d+ /, ""), 5000); }
+    route();
+  };
+  $("#cp-sync").onclick = async () => { $("#cp-sync").disabled = true; await api("/api/coding/sync", {}); route(); };
+  $$("details.rm-sec").forEach((d) => d.addEventListener("toggle", () => store.set("cp-open-" + d.dataset.k, d.open)));
+  const open = (r) => (location.hash = `#/project?dir=${encodeURIComponent(r.dir)}`);
+  root.addEventListener("click", async (e) => {
+    const sv = e.target.closest("[data-solve]"), sb = e.target.closest("[data-submit]"), ac = e.target.closest("[data-accept]"), sg = e.target.closest("[data-start]");
+    if (sv) { const langs = sv.dataset.langs.split(","); const language = langs.includes(lang) ? lang : langs[0];
+      open(await api("/api/coding/workspace", { site: "leetcode", id: sv.dataset.solve, title: sv.dataset.title, url: `https://leetcode.com/problems/${sv.dataset.solve}/`, language })); }
+    if (sb) copyAndSubmit(c.tracker.find((w) => w.dir === sb.dataset.submit));
+    if (ac) { await acceptWorkspace(ac.dataset.accept); route(); }
+    if (sg) { const s = c.sites.find((x) => x.id === sg.dataset.start), inp = $(`[data-pid="${s.id}"]`), id = inp.value.trim(); if (!id) return inp.focus();
+      const language = (s.langs || []).includes(lang) ? lang : (s.langs || ["python"])[0];
+      try { open(await api("/api/coding/workspace", { site: s.id, id, title: `${s.name} ${id}`, language })); } catch (err) { toast(err.message.replace(/^\d+ /, ""), 5000); } }
+  });
+  root.addEventListener("change", async (e) => {
+    const lc = e.target.closest("[data-lc]"), it = e.target.closest("[data-item]");
+    if (lc) { await api("/api/coding/mark", { site: "leetcode", id: lc.dataset.lc, title: lc.dataset.title, done: lc.checked }); lc.closest("li").classList.toggle("done", lc.checked); loadGame(); }
+    if (it) { await api("/api/coding/mark", { site: it.dataset.site, id: it.dataset.item, title: it.dataset.item, done: it.checked }); loadGame(); }
+  });
+  if (tab === "course") {
+    linkTopicList($("#c-mod"), $("#c-topic"), $("#cn"));
+    restoreJob("code", $("#code-job"), { compact: true });
+    const refreshList = () => setTimeout(() => { if (location.hash.startsWith("#/code")) route(); }, 600);
+    const val = () => ({ module: $("#c-mod").value, topic: $("#c-topic").value, notes: $("#c-notes").value, context: "code" });
+    $("#c-go").onclick = () => startAction({ action: "problem", ...val() }, $("#code-job"), { compact: true, onDone: refreshList });
+    $("#c-teach").onclick = () => { if (!$("#c-topic").value) return toast("Pick a topic first"); startAction({ action: "teach", ...val() }, $("#code-job"), { compact: true }); };
+  }
+  if (tab === "leetcode" && $("#cp-go")) {
+    const find = async () => {
+      const q = $("#cp-q").value.trim(); if (!q) return;
+      const hits = await api(`/api/coding/search?q=${encodeURIComponent(q)}`);
+      $("#cp-hits").innerHTML = hits.map((h) => lcRow(h, null)).join("") || '<li class="empty small">No LeetCode problem matches.</li>';
+    };
+    $("#cp-go").onclick = find; $("#cp-q").onkeydown = (e) => { if (e.key === "Enter") find(); };
+  }
+  if (tab === "github") drawRepoPanel($("#cg-repo"), "/api/coding/git", "/api/coding/git", {});
+}
+
+// The GitHub steps for a repository: put it on GitHub → create the empty repo there → connect & push → commit / push
+async function drawRepoPanel(box, statusUrl, actionBase, extra, { onReview, beforeCommit } = {}) {
+  if (!box || !document.body.contains(box)) return;
+  const g = await api(statusUrl);
+  const redraw = () => drawRepoPanel(box, statusUrl, actionBase, extra, { onReview, beforeCommit });
+  const act = async (a, body = {}) => { try { return await api(`${actionBase}/${a}`, { ...extra, ...body }); } catch (e) { toast(e.message.replace(/^\d+ /, ""), 8000); } };
+  const head = `<h2>${icon("branch", 15)} GitHub</h2>${g.shared ? `<p class="small faint" style="margin:-6px 0 8px">All your practice problems share one repository, <b>${esc(g.repo_name)}</b>.</p>` : ""}`;
+  const typed = $("#g-msg", box)?.value || "";
+  if (!g.repo) {
+    box.innerHTML = `${head}<p class="small muted" style="margin-top:0">Publish ${g.repo_name === "coding-practice" ? "all your solutions as one repository (with an index of every problem)" : "this as your own repository"}: commits, history and a link for your CV. Mentor chats (notes.md) and data/ stay private.</p><button class="primary small" data-g="init">Put on GitHub</button>`;
+  } else if (!g.remote) {
+    box.innerHTML = `${head}<ol class="small" style="padding-left:18px;margin:0 0 8px"><li><a href="${g.new_repo}" target="_blank" rel="noopener">Create the empty repository on GitHub ${icon("external", 11)}</a> (name filled in; don't add a README there).</li>
+        <li>Connect and push. The first push opens a GitHub sign-in window.</li></ol>
+      <div class="composer"><input id="g-user" placeholder="GitHub username" value="${esc(g.github_user || "")}"><input id="g-repo" value="${esc(g.repo_name || "")}"><button class="primary" data-g="connect">Connect & push</button></div>`;
+  } else {
+    box.innerHTML = `${head}<div class="small" style="margin:-4px 0 8px"><a href="${g.web}" target="_blank" rel="noopener">${esc(g.web.replace("https://github.com/", ""))} ${icon("external", 11)}</a>${g.ahead ? ` · <b>${g.ahead}</b> commit${g.ahead === 1 ? "" : "s"} to push` : g.pushed ? " · up to date" : ""}</div>
+      ${g.changes.length ? `<div class="small faint">${g.changes.length} changed file${g.changes.length === 1 ? "" : "s"}: ${g.changes.slice(0, 4).map((x) => esc(x.path)).join(", ")}${g.changes.length > 4 ? "…" : ""}</div>
+        ${onReview ? `<div class="row" style="margin:6px 0"><button class="ghost small" data-g="review">Review my changes</button></div>` : ""}
+        <div class="composer" style="margin-top:6px"><input id="g-msg" placeholder="Commit message: what changed and why"><button data-g="commit">Commit</button></div>` : '<div class="small faint">No uncommitted changes.</div>'}
+      ${g.ahead ? `<button class="primary small" data-g="push" style="margin-top:8px">Push to GitHub</button>` : ""}
+      ${g.log.length ? `<ul class="list small" style="margin-top:8px">${g.log.slice(0, 3).map((l) => `<li><span>${esc(l.msg)}</span><span class="faint">${esc(l.when)}</span></li>`).join("")}</ul>` : ""}`;
+    if ($("#g-msg", box)) $("#g-msg", box).value = typed;
+  }
+  $$("[data-g]", box).forEach((b) => (b.onclick = async () => {
+    const a = b.dataset.g;
+    if (a === "review") return onReview();
+    if (a === "commit") { const m = $("#g-msg", box).value.trim(); if (!m) return $("#g-msg", box).focus(); if (beforeCommit) await beforeCommit(); await act("commit", { message: m }); }
+    else if (a === "connect") { b.disabled = true; b.textContent = "Pushing…"; if (await act("connect", { user: $("#g-user", box).value.trim(), repo: $("#g-repo", box).value.trim() })) { if (await act("push")) toast("On GitHub"); } }
+    else if (a === "push") { b.disabled = true; b.textContent = "Pushing…"; if (await act("push")) toast("Pushed"); }
+    else await act(a);
+    redraw();
+  }));
 }
 
 const MONACO = "https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min";
@@ -1670,85 +1823,8 @@ function homeWorld(g) {
       <span class="hw-streak ${g.today_done ? "" : "off"}" title="Best: ${g.best_streak} days">${icon("flame", 15)} ${g.streak}-day streak</span></div></div>`;
 }
 
-// ---------------------------------------------------------------- LeetCode & more: practice sites, synced from public profiles (tools/coding.py)
-async function pageCodingPractice() {
-  const tab = qs().get("tab") || store.get("cp-tab", "leetcode");
-  view.innerHTML = `<div class="head page-head"><div><div class="eyebrow">Beyond the course</div><h1>LeetCode & more</h1></div></div><div class="card"><span class="spinner"></span> Syncing your profiles…</div>`;
-  let c = await api("/api/coding");
-  const lang = store.get("cp-lang", "python");
-  const solved = (site, id) => !!(c.solved[site] || {})[id];
-  const ws = new Set(c.workspaces);
-  const lcSolved = c.patterns.reduce((n, g) => n + g.problems.filter((q) => solved("leetcode", q.slug)).length, 0);
-  const lcTotal = c.patterns.reduce((n, g) => n + g.problems.length, 0);
-  const next = c.patterns.flatMap((g) => g.problems.map((q) => ({ ...q, pattern: g.pattern }))).find((q) => !solved("leetcode", q.slug) && !q.paid);
-  const diffTag = (d) => `<span class="tag ${d === "Easy" ? "strong" : d === "Medium" ? "shaky" : "weak"}">${d || "?"}</span>`;
-  const lcRow = (q) => `<li class="rm-row ${solved("leetcode", q.slug) ? "done" : ""}"><input type="checkbox" data-lc="${esc(q.slug)}" data-title="${esc(q.title)}" ${solved("leetcode", q.slug) ? "checked" : ""} aria-label="Solved">
-      <div class="rm-text"><a href="https://leetcode.com/problems/${q.slug}/" target="_blank" rel="noopener">${q.id ? q.id + ". " : ""}${esc(q.title)} ${icon("external", 11)}</a> ${diffTag(q.diff)}${q.paid ? ' <span class="pill">Premium</span>' : ""}</div>
-      <div class="rm-acts" style="opacity:1">${ws.has("leetcode/" + q.slug) ? `<a class="btn small" href="#/project?dir=${encodeURIComponent("Coding/leetcode/" + q.slug)}">${icon("code", 13)} Open</a>`
-        : `<button class="ghost small" data-solve="${esc(q.slug)}" data-title="${esc(q.title)}">${icon("code", 13)} Solve here</button>`}</div></li>`;
-  const st = c.stats;
-  const acct = (k, label, ph) => `<label class="small">${label}<input data-acct="${k}" value="${esc(c.accounts[k] || "")}" placeholder="${ph}" autocomplete="off" spellcheck="false"></label>`;
-  const tabs = [["leetcode", "LeetCode"], ["sites", "Other sites"], ["github", "GitHub"]];
-  const body = {
-    leetcode: () => `<div class="card"><div class="head"><h2>Curated problems by pattern</h2><span class="small faint">${lcSolved} of ${lcTotal} · Solve in <select id="cp-lang" class="small">${["python", "c", "haskell"].map((l) => `<option ${l === lang ? "selected" : ""}>${l}</option>`).join("")}</select></span></div>
-        <div class="u-bar" style="margin:0 0 10px"><span class="ok" style="width:${Math.round(100 * lcSolved / lcTotal)}%"></span></div>
-        <p class="small muted" style="margin-top:0">Every problem links to LeetCode (read and submit there, so your profile and streak update). <b>Solve here</b> gives you a workspace with your own tests, sandboxed runs and an AI reviewer that gives hints, not answers. Each pattern is tied to the module that teaches the idea.${next ? ` Next up: <a href="https://leetcode.com/problems/${next.slug}/" target="_blank" rel="noopener">${esc(next.title)}</a> (${esc(next.pattern)}).` : ""}</p>
-        <div class="composer" style="margin-bottom:10px"><input id="cp-q" placeholder="Find any LeetCode problem by number or title" style="flex:1"><button id="cp-go">Find</button></div><ul class="rm-list" id="cp-hits"></ul>
-        ${c.patterns.map((g) => { const d = g.problems.filter((q) => solved("leetcode", q.slug)).length;
-          return `<details class="rm-sec" ${store.get("cp-open-" + g.pattern, g.problems.some((q) => q.slug === next?.slug)) ? "open" : ""} data-k="${esc(g.pattern)}"><summary><b>${esc(g.pattern)}</b> <span class="small faint">${esc(g.module)}</span><span class="small faint">${d}/${g.problems.length}</span></summary>
-            <ul class="rm-list">${g.problems.map(lcRow).join("")}</ul></details>`; }).join("")}</div>`,
-    sites: () => `<div class="cp-sites">${c.sites.map((s) => { const done = c.solved[s.id] || {};
-        return `<div class="card"><div class="head"><h2><a href="${s.url}" target="_blank" rel="noopener">${esc(s.name)} ${icon("external", 12)}</a></h2>${s.for ? `<span class="pill">${esc(s.for)}</span>` : ""}</div>
-          <p class="small muted" style="margin-top:0">${esc(s.why)}</p>
-          ${s.links ? `<div class="row small" style="flex-wrap:wrap;margin-bottom:8px">${s.links.map(([n, u]) => `<a class="btn ghost small" href="${u}" target="_blank" rel="noopener">${esc(n)}</a>`).join("")}</div>` : ""}
-          ${s.id === "codeforces" ? (st.codeforces ? `<p class="small">Rating <b>${st.codeforces.rating ?? "unrated"}</b> (max ${st.codeforces.max_rating ?? "–"}, ${esc(st.codeforces.rank || "")}) · <b>${st.codeforces.solved}</b> solved, synced from your profile</p>` : '<p class="small faint">Add your Codeforces handle above and solved problems sync automatically.</p>')
-          : s.items ? `<div class="small faint" style="margin-bottom:6px">${Object.keys(done).length} of ${s.items.length} done</div><ul class="cp-items">${s.items.map(([label, u]) => `<li><label><input type="checkbox" data-site="${s.id}" data-item="${esc(label)}" ${done[label] ? "checked" : ""}> <a href="${u}" target="_blank" rel="noopener">${esc(label)}</a></label></li>`).join("")}</ul>`
-          : `<div class="small faint">${Object.keys(done).length} logged</div><div class="composer" style="margin-top:6px"><input placeholder="Solved one? Name or number" data-log="${s.id}"><button data-logbtn="${s.id}">Log it</button></div>
-             ${Object.keys(done).length ? `<ul class="list small">${Object.entries(done).sort((a, b) => b[1].at - a[1].at).slice(0, 5).map(([k, v]) => `<li><span>${esc(v.title || k)}</span><span class="faint">${agoText(v.at)}</span></li>`).join("")}</ul>` : ""}`}</div>`; }).join("")}</div>`,
-    github: () => !st.github ? `<div class="card empty">Add your GitHub username above to see your repositories and pushes here. Then publish any project from its page (Projects or a LeetCode workspace): <b>Put on GitHub</b>.</div>`
-      : `<div class="card"><div class="head"><h2><a href="${st.github.url}" target="_blank" rel="noopener">${esc(st.github.login)} ${icon("external", 12)}</a></h2><span class="small faint">${st.github.public_repos} public repos · ${Object.keys(st.github.push_days || {}).length} days with pushes</span></div>
-          <ul class="list">${st.github.repos.map((r) => `<li><a href="${r.url}" target="_blank" rel="noopener"><b>${esc(r.name)}</b></a><span class="small faint">${esc(r.lang)} · pushed ${esc(r.pushed)}${r.stars ? ` · ★ ${r.stars}` : ""}</span></li>`).join("") || '<li class="empty small">No public repositories yet.</li>'}</ul>
-          <p class="small muted" style="margin-bottom:0">Projects you build in the hub go to GitHub from their page: write and run here or in VS Code, get an AI review of your changes, commit, push.</p></div>`,
-  };
-  view.innerHTML = `<div id="cp-root"><div class="head page-head"><div><div class="eyebrow">Beyond the course · every solve earns XP for <a href="#/home">your world</a></div><h1>LeetCode & more</h1></div>
-      <div class="row"><button id="cp-sync">${icon("refresh", 14)} Sync</button></div></div>
-    <div class="card cp-accts"><div class="cp-acct-row">${acct("leetcode", "LeetCode", "username")}${acct("codeforces", "Codeforces", "handle")}${acct("github", "GitHub", "username")}<button class="primary" id="cp-save">Link</button></div>
-      <div class="small muted" style="margin-top:8px">${st.leetcode ? `LeetCode: <b>${st.leetcode.solved}</b> solved (${st.leetcode.easy} easy · ${st.leetcode.medium} medium · ${st.leetcode.hard} hard) · ` : ""}${st.codeforces ? `Codeforces: <b>${st.codeforces.rating ?? "unrated"}</b> · ` : ""}${st.github ? `GitHub: <b>${st.github.public_repos}</b> repos · ` : ""}Only public profile data is read: no passwords or tokens.
-        ${Object.keys(c.errors || {}).length ? `<br><span style="color:var(--weak)">${Object.entries(c.errors).map(([k, v]) => `${esc(k)}: ${esc(v)}`).join(" · ")}</span>` : ""}</div></div>
-    <div class="seg" role="tablist">${tabs.map(([k, n]) => `<button role="tab" class="${k === tab ? "on" : ""}" data-tab-cp="${k}">${n}</button>`).join("")}</div>
-    <div id="cp-body">${body[tab]()}</div></div>`;
-  $$("[data-tab-cp]").forEach((b) => (b.onclick = () => { store.set("cp-tab", b.dataset.tabCp); location.hash = `#/practice?tab=${b.dataset.tabCp}`; }));
-  $("#cp-save").onclick = async () => {
-    const accounts = {}; $$("[data-acct]").forEach((i) => (accounts[i.dataset.acct] = i.value.trim()));
-    $("#cp-save").disabled = true;
-    try { await api("/api/coding/accounts", accounts); toast("Linked and synced"); } catch (e) { toast(e.message.replace(/^\d+ /, ""), 5000); }
-    route();
-  };
-  $("#cp-sync").onclick = async () => { $("#cp-sync").disabled = true; await api("/api/coding/sync", {}); route(); };
-  $$("details.rm-sec").forEach((d) => d.addEventListener("toggle", () => store.set("cp-open-" + d.dataset.k, d.open)));
-  $("#cp-lang") && ($("#cp-lang").onchange = (e) => store.set("cp-lang", e.target.value));
-  const solveHere = async (slug, title) => {
-    const r = await api("/api/coding/workspace", { site: "leetcode", id: slug, title, url: `https://leetcode.com/problems/${slug}/`, language: store.get("cp-lang", "python") });
-    location.hash = `#/project?dir=${encodeURIComponent(r.dir)}`;
-  };
-  $("#cp-root").addEventListener("click", (e) => { const b = e.target.closest("[data-solve]"); if (b) solveHere(b.dataset.solve, b.dataset.title); });
-  $("#cp-root").addEventListener("change", async (e) => {
-    const lc = e.target.closest("[data-lc]"), it = e.target.closest("[data-item]");
-    if (lc) { await api("/api/coding/mark", { site: "leetcode", id: lc.dataset.lc, title: lc.dataset.title, done: lc.checked }); lc.closest("li").classList.toggle("done", lc.checked); loadGame(); }
-    if (it) { await api("/api/coding/mark", { site: it.dataset.site, id: it.dataset.item, title: it.dataset.item, done: it.checked }); loadGame(); }
-  });
-  $$("[data-logbtn]").forEach((b) => (b.onclick = async () => {
-    const inp = $(`[data-log="${b.dataset.logbtn}"]`), v = inp.value.trim(); if (!v) return inp.focus();
-    await api("/api/coding/mark", { site: b.dataset.logbtn, id: v, title: v, done: true }); toast("Logged: +XP"); route();
-  }));
-  const find = async () => {
-    const q = $("#cp-q").value.trim(); if (!q) return;
-    const hits = await api(`/api/coding/search?q=${encodeURIComponent(q)}`);
-    $("#cp-hits").innerHTML = hits.map(lcRow).join("") || '<li class="empty small">No LeetCode problem matches.</li>';
-  };
-  $("#cp-go") && ($("#cp-go").onclick = find);
-  $("#cp-q") && ($("#cp-q").onkeydown = (e) => { if (e.key === "Enter") find(); });
-}
+// old links to the separate LeetCode page land on the Code page's matching tab
+function pageCodingPractice() { location.replace(`#/code?tab=${qs().get("tab") || "leetcode"}`); }
 
 // ---------------------------------------------------------------- Library: the student's own books (Library/, page-indexed)
 async function uploadBook(file, task = "") {
@@ -1792,14 +1868,16 @@ async function pageLibrary() {
 async function pageProject() {
   const dir = qs().get("dir");
   let pj = await api(`/api/project?dir=${encodeURIComponent(dir)}`);
-  let cur = qs().get("file") || store.get("pj-file-" + dir, pj.files.find((f) => /^main\./.test(f.path))?.path || pj.files.find((f) => f.text && f.path !== "README.md")?.path || "README.md");
+  let cur = qs().get("file") || store.get("pj-file-" + dir, pj.files.find((f) => /^(main|solution|Solution)\./.test(f.path))?.path || pj.files.find((f) => f.text && f.path !== "README.md")?.path || "README.md");
   let lastRun = "";
   const practice = pj.kind === "practice";
-  view.innerHTML = `<div class="head"><div><div class="eyebrow">${practice ? `<a href="#/practice">LeetCode & more</a> · problem` : `<a href="#/roadmap">Roadmap</a> · project`}</div><h1>${esc(pj.title)}</h1></div>
-      <div class="row">${pj.meta.url ? `<a class="btn primary" href="${esc(pj.meta.url)}" target="_blank" rel="noopener">Open the problem ${icon("external", 13)}</a>` : ""}
+  view.innerHTML = `<div class="head"><div><div class="eyebrow">${practice ? `<a href="#/code?tab=tracker">Code</a> · problem` : `<a href="#/roadmap">Roadmap</a> · project`}</div><h1>${esc(pj.title)}</h1></div>
+      <div class="row">${practice ? `<span id="pj-status"></span><button class="ghost" id="pj-copy">Copy code</button><button class="primary" id="pj-submit">Copy & submit ${icon("external", 13)}</button>` : ""}
+        ${pj.meta.url && !practice ? `<a class="btn primary" href="${esc(pj.meta.url)}" target="_blank" rel="noopener">Open the problem ${icon("external", 13)}</a>` : ""}
         ${ON_PC ? `<a class="btn ghost" href="vscode://file/${encodeURI(pj.abs)}/" title="Opens this folder in VS Code; the hub picks up your edits">${icon("code", 14)} Open in VS Code</a>` : ""}
         <a class="btn ghost" href="#/note?path=${encodeURIComponent(dir + "/notes.md")}" title="Mentor chats are saved here">Notes</a></div></div>
     ${pj.meta.from_task ? `<p class="small muted" style="margin-top:-12px">From the roadmap: ${window.marked.parseInline(String(pj.meta.from_task))}</p>` : ""}
+    ${practice ? `<p class="small muted" style="margin-top:-12px"><a href="${esc(pj.meta.url || "#")}" target="_blank" rel="noopener">Read the problem on the site ${icon("external", 11)}</a> · write and test it here · <b>Copy & submit</b> · then mark it accepted for XP${pj.meta.pattern ? ` · pattern: ${esc(pj.meta.pattern)}` : ""}</p>` : ""}
     <div class="pj">
       <div class="stack pj-left">
         ${practice ? "" : `<div class="card"><h2>Milestones</h2><ul class="rm-list" id="pj-ms"></ul><p class="small faint" style="margin:6px 0 0">Plan them with the mentor: each needs a "done when" test.</p></div>`}
@@ -1833,7 +1911,8 @@ async function pageProject() {
   const ed = monaco.editor.create($("#editor"), { value: "", language: "python", theme: dark ? "vs-dark" : "vs", automaticLayout: true, fontSize: 14,
     fontFamily: "JetBrains Mono, Consolas, monospace", minimap: { enabled: false }, scrollBeyondLastLine: false, tabSize: 4 });
   let timer, loading = false;
-  const save = async () => { await api("/api/project/file", { dir, path: cur, content: ed.getValue() }); $("#pj-save").textContent = "saved"; if (typeof drawGit === "function") drawGit(); };
+  let gitTimer;   // refresh the GitHub panel's changed-files list a little after saving
+  const save = async () => { await api("/api/project/file", { dir, path: cur, content: ed.getValue() }); $("#pj-save").textContent = "saved"; clearTimeout(gitTimer); gitTimer = setTimeout(() => drawGit(), 1500); };
   async function open(path) {
     if (timer) { clearTimeout(timer); await save(); }
     cur = path; store.set("pj-file-" + dir, cur);
@@ -1864,60 +1943,32 @@ async function pageProject() {
     await api("/api/project/file", { dir, path: p.trim(), content: "" }); pj = await api(`/api/project?dir=${encodeURIComponent(dir)}`); open(p.trim()); };
   const chat = await chatPanel($("#pj-chatbox"), {
     key: "pj:" + dir, mode: "project", note: dir + "/notes.md",
-    about: async () => (practice ? `Coding practice problem (${pj.meta.url || pj.title}), NOT coursework: the student is training for problem solving. Folder: ${dir}. Coach it: ask for their idea first, then give hints in increasing order (pattern, invariant, data structure, complexity target, edge cases). Never write the solution unless they've made a real attempt and explicitly ask. You can't see the problem statement unless they paste it; work from the title and their code. `
+    about: async () => (practice ? `Coding practice problem (${pj.meta.url || pj.title}), NOT coursework: the student is training for problem solving. Folder: ${dir}. Coach it: ask for their idea first, then give hints in increasing order (pattern, invariant, data structure, complexity target, edge cases). Never write the solution unless they've made a real attempt and explicitly ask. You can't see the problem statement unless they paste it; work from the title and their code. ${(pj.meta.topics || []).length ? `It practises these notes from their course (read them first and teach the lecture's approach, linking them as [[Note]]): ${pj.meta.topics.join(", ")}. ` : ""}`
       : `Project folder: ${dir} (read README.md, notes.md and the code files before answering). `) + `The student is looking at ${cur}.${lastRun ? ` Their last run:\n${lastRun.slice(-2500)}` : ""}`,
     starters: practice ? ["What pattern fits this problem?", "Give me a first hint, not the answer", "Check my approach and its complexity", "What edge cases should I test?"] : pj.milestones.length ? ["What's the next step on my current milestone?", "I'm stuck: give me a hint, not the answer", "Explain the maths behind this milestone"]
       : ["Help me plan the milestones for this project", "What will this project prove, and how do I show it?", "What should I set up first?"],
     empty: "Your mentor for this project. It reads your code and run output; you do the core work.",
   });
-  const drawGit = async () => {
-    const g = await api(`/api/project/git?dir=${encodeURIComponent(dir)}`), box = $("#pj-git");
-    if (!box) return;
-    const typed = $("#g-msg")?.value || "", focused = document.activeElement?.id === "g-msg";
-    const head = `<h2>${icon("branch", 15)} GitHub</h2>`;
-    if (!g.repo) {
-      box.innerHTML = `${head}<p class="small muted" style="margin-top:0">Put this on GitHub as your own repository: commits, history and a portfolio link. Your mentor chats (notes.md) and data/ stay private.</p><button class="primary small" id="g-init">Put on GitHub</button>`;
-      $("#g-init").onclick = async () => { try { await api("/api/project/git/init", { dir }); } catch (e) { toast(e.message.replace(/^\d+ /, ""), 6000); } drawGit(); };
-      return;
-    }
-    if (!g.remote) {
-      box.innerHTML = `${head}<ol class="small" style="padding-left:18px;margin:0 0 8px">
-          <li><a href="${g.new_repo}" target="_blank" rel="noopener">Create the empty repository on GitHub ${icon("external", 11)}</a> (name pre-filled; don't add a README there).</li>
-          <li>Then connect it here and push. The first push opens a GitHub sign-in window.</li></ol>
-        <div class="composer"><input id="g-user" placeholder="GitHub username" value="${esc(g.github_user || "")}"><input id="g-repo" value="${esc(dir.split("/").pop())}" placeholder="repository"><button class="primary" id="g-connect">Connect & push</button></div>`;
-      $("#g-connect").onclick = async () => {
-        const b = $("#g-connect"); b.disabled = true; b.textContent = "Pushing…";
-        try { await api("/api/project/git/connect", { dir, user: $("#g-user").value.trim(), repo: $("#g-repo").value.trim() }); await api("/api/project/git/push", { dir }); toast("On GitHub"); }
-        catch (e) { toast(e.message.replace(/^\d+ /, ""), 8000); }
-        drawGit();
-      };
-      return;
-    }
-    box.innerHTML = `${head}<div class="small" style="margin:-4px 0 8px"><a href="${g.web}" target="_blank" rel="noopener">${esc(g.web.replace("https://github.com/", ""))} ${icon("external", 11)}</a>
-        ${g.ahead ? ` · <b>${g.ahead}</b> commit${g.ahead === 1 ? "" : "s"} to push` : g.pushed ? " · up to date" : ""}</div>
-      ${g.changes.length ? `<div class="small faint">${g.changes.length} changed file${g.changes.length === 1 ? "" : "s"}: ${g.changes.slice(0, 4).map((c) => esc(c.path)).join(", ")}${g.changes.length > 4 ? "…" : ""}</div>
-        <div class="row" style="margin:6px 0"><button class="ghost small" id="g-review">Review my changes</button></div>
-        <div class="composer"><input id="g-msg" placeholder="Commit message: what changed and why"><button id="g-commit">Commit</button></div>` : '<div class="small faint">No uncommitted changes.</div>'}
-      ${g.ahead ? `<button class="primary small" id="g-push" style="margin-top:8px">Push to GitHub</button>` : ""}
-      ${g.log.length ? `<ul class="list small" style="margin-top:8px">${g.log.slice(0, 3).map((l) => `<li><span>${esc(l.msg)}</span><span class="faint">${esc(l.when)}</span></li>`).join("")}</ul>` : ""}`;
-    if ($("#g-msg")) { $("#g-msg").value = typed; if (focused) $("#g-msg").focus(); }
-    $("#g-commit") && ($("#g-commit").onclick = async () => {
-      const m = $("#g-msg").value.trim(); if (!m) return $("#g-msg").focus();
-      if (timer) { clearTimeout(timer); timer = null; await save(); }
-      try { await api("/api/project/git/commit", { dir, message: m }); } catch (e) { toast(e.message.replace(/^\d+ /, ""), 6000); }
-      drawGit();
-    });
-    $("#g-push") && ($("#g-push").onclick = async () => {
-      $("#g-push").disabled = true; $("#g-push").textContent = "Pushing…";
-      try { await api("/api/project/git/push", { dir }); toast("Pushed"); } catch (e) { toast(e.message.replace(/^\d+ /, ""), 8000); }
-      drawGit();
-    });
-    $("#g-review") && ($("#g-review").onclick = async () => {
+  const drawGit = () => drawRepoPanel($("#pj-git"), `/api/project/git?dir=${encodeURIComponent(dir)}`, "/api/project/git", { dir }, {
+    beforeCommit: async () => { if (timer) { clearTimeout(timer); timer = null; await save(); } },
+    onReview: async () => {
       const { diff } = await api(`/api/project/diff?dir=${encodeURIComponent(dir)}`);
       chat.send(`Review my uncommitted changes before I commit, like a pull request review: correctness, naming, tests, anything to fix first, and suggest a good commit message. Don't rewrite the code for me.\n\n\`\`\`diff\n${diff}\n\`\`\``);
-    });
-  };
+    } });
   drawGit();
+  if (practice) {
+    const w = () => ({ dir, title: pj.title, url: pj.meta.url, site_name: pj.meta.site, submit: "", answer: ["euler", "aoc"].includes(pj.meta.site) });
+    const drawStatus = async () => {
+      const t = (await api("/api/coding?sync=0")).tracker.find((x) => x.dir === dir) || {};
+      Object.assign(pjw, t);
+      $("#pj-status").innerHTML = t.status === "accepted" ? `<span class="tag strong">${icon("check", 12)} accepted</span>` : `<button class="ghost" id="pj-acc">${icon("check", 13)} Accepted</button>`;
+      $("#pj-acc") && ($("#pj-acc").onclick = async () => { await acceptWorkspace(dir); drawStatus(); });
+    };
+    const pjw = w();
+    $("#pj-copy").onclick = async () => { if (timer) { clearTimeout(timer); timer = null; await save(); } const c = await api(`/api/coding/code?dir=${encodeURIComponent(dir)}`); if (await copyText(c.content)) toast(`Copied ${c.file}`); };
+    $("#pj-submit").onclick = async () => { if (timer) { clearTimeout(timer); timer = null; await save(); } copyAndSubmit(pjw); };
+    drawStatus();
+  }
   // edits made in VS Code (or Obsidian) show up here when you come back to the tab
   window.onfocus = async () => {
     if (!location.hash.startsWith("#/project") || timer) return;
@@ -1991,14 +2042,15 @@ loadUsage(); setInterval(loadUsage, 60000);
 
 const routes = { practice: pageCodingPractice, library: pageLibrary, rmtask: pageRmTask, project: pageProject, "notes-sheet": pageNotesSheet, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, roadmap: pageRoadmap, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
   code: pageCode, problem: pageProblem, tutor: pageTutor, cards: pageCards, activity: pageActivity };
-const tabOf = { library: "library", rmtask: "roadmap", project: "roadmap", worksheet: "topics", topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
+const tabOf = { practice: "code", library: "library", rmtask: "roadmap", project: "roadmap", worksheet: "topics", topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
 async function route() {
-  alive++;
+  const me = ++alive;
   const name = (location.hash.replace(/^#\//, "").split("?")[0]) || "home";
   $$("#tabs a").forEach((x) => x.classList.toggle("active", x.dataset.tab === (tabOf[name] ?? name)));
   try {
     CONCEPTS = await api("/api/concepts");
     if (!MODULES.length) { const o = await api("/api/overview"); MODULES = o.modules; VAULT_ABS = o.vault_path || ""; }
+    if (me !== alive) return;   // the user has already moved on: don't draw this page over the next one
     await (routes[name] || pageHome)();
     sessionBar();
   } catch (e) { view.innerHTML = `<div class="card"><b>Something went wrong.</b><pre>${esc(e.message)}</pre></div>`; }

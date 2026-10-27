@@ -1148,10 +1148,10 @@ def api_coding():
     stale = [s for s, u in d["accounts"].items() if u and time.time() - d.get("tried", {}).get(s, 0) > 15 * 60]
     if stale and request.args.get("sync") != "0":
         d = coding.sync(VAULT)    # quick: three small public API calls
-    ws = {f"{p.parent.name}/{p.name}" for p in (VAULT / "Coding").glob("*/*") if (p / "README.md").exists()}
+    ws = coding.workspaces(VAULT)
     return jsonify({"accounts": d["accounts"], "stats": d["stats"], "solved": d["solved"], "synced": d["synced"],
                     "errors": d.get("errors", {}), "patterns": coding.catalog(VAULT), "sites": coding.SITES,
-                    "workspaces": sorted(ws)})
+                    "workspaces": sorted(w["dir"].split("/", 1)[1] for w in ws), "tracker": ws})
 
 
 @app.post("/api/coding/accounts")
@@ -1189,30 +1189,85 @@ def api_coding_search():
 @app.post("/api/coding/workspace")
 def api_coding_workspace():
     b = request.get_json()
-    d = coding.workspace(VAULT, str(b["site"]), str(b["id"]), str(b.get("title") or b["id"]), str(b.get("url", "")),
+    if not str(b.get("id", "")).strip():
+        abort(400, "Give the problem's id or name.")
+    d = coding.workspace(VAULT, str(b["site"]), str(b["id"]).strip(), str(b.get("title") or b["id"]).strip(), str(b.get("url") or ""),
                          str(b.get("language") or "python"))
     return jsonify({"dir": rel(d)})
 
 
+@app.post("/api/coding/accept")
+def api_coding_accept():
+    """The site accepted the solution: solved (XP), and linked from the concept notes it practises."""
+    d = project_dir(request.get_json()["dir"])
+    if not rel(d).startswith("Coding/"):
+        abort(400)
+    return jsonify(coding.accept(VAULT, d))
+
+
+@app.get("/api/coding/code")
+def api_coding_code():
+    """The solution file's text, to copy into the site's editor."""
+    d = project_dir(request.args["dir"])
+    f = coding.solution_file(d)
+    return jsonify({"file": f.name if f else "", "content": f.read_text(encoding="utf-8") if f else ""})
+
+
 # ---------------------------------------------------------------- GitHub for projects (tools/gitpub.py)
+def git_root(d: Path) -> tuple[Path, str, str]:
+    """(repository folder, default repo name, description): a project is its own repo; every practice workspace
+    lives in one shared Coding/ repo, so solutions go to GitHub together."""
+    if rel(d).startswith("Coding/") and not ((d / ".git").exists() and gitpub.status(d).get("remote")):
+        return VAULT / "Coding", "coding-practice", "My solutions to LeetCode, Codeforces and other problems"
+    return d, d.name, str(load(d / "README.md").get("title") or "")
+
+
+def git_status(d: Path) -> dict:
+    root, name, desc = git_root(d)
+    return gitpub.status(root) | {"github_user": coding.load(VAULT)["accounts"].get("github", ""),
+                                  "new_repo": gitpub.new_repo_url(name, desc), "repo_name": name, "shared": root != d}
+
+
 @app.get("/api/project/git")
 def api_project_git():
-    d = project_dir(request.args["dir"])
-    acct = coding.load(VAULT)["accounts"].get("github", "")
-    return jsonify(gitpub.status(d) | {"github_user": acct, "new_repo": gitpub.new_repo_url(d.name, str(load(d / "README.md").get("title") or ""))})
+    return jsonify(git_status(project_dir(request.args["dir"])))
+
+
+@app.get("/api/coding/git")
+def api_coding_git():
+    (VAULT / "Coding").mkdir(exist_ok=True)
+    root = VAULT / "Coding"
+    return jsonify(gitpub.status(root) | {"github_user": coding.load(VAULT)["accounts"].get("github", ""), "repo_name": "coding-practice",
+                                          "new_repo": gitpub.new_repo_url("coding-practice", "My solutions to LeetCode, Codeforces and other problems")})
+
+
+@app.post("/api/coding/git/<action>")
+def api_coding_git_action(action):
+    """The same git actions on the shared Coding/ repo, from the Code page."""
+    return git_action(VAULT / "Coding", action, request.get_json() or {})
 
 
 @app.post("/api/project/git/<action>")
 def api_project_git_action(action):
     b = request.get_json()
-    d = project_dir(b["dir"])
+    return git_action(project_dir(b["dir"]), action, b)
+
+
+def git_action(d: Path, action: str, b: dict):
+    root, name, _ = git_root(d) if d != VAULT / "Coding" else (d, "coding-practice", "")
+    if root == VAULT / "Coding" and action in ("init", "commit"):
+        root.mkdir(exist_ok=True)
+        if action == "init":
+            coding.adopt_nested_repos(VAULT)
+        coding.write_repo_readme(VAULT)   # the repo's front page: every problem, its language and status
+    d = root
     try:
         if action == "init":
             st = gitpub.init(VAULT, d)
         elif action == "commit":
             st = gitpub.commit(d, str(b.get("message", "")))
         elif action == "connect":
-            st = gitpub.connect(d, str(b["user"]), str(b.get("repo") or d.name))
+            st = gitpub.connect(d, str(b["user"]), str(b.get("repo") or name))
         elif action == "push":
             st = gitpub.push(d)
         else:
@@ -1224,7 +1279,7 @@ def api_project_git_action(action):
 
 @app.get("/api/project/diff")
 def api_project_diff():
-    return jsonify({"diff": gitpub.diff(project_dir(request.args["dir"]))})
+    return jsonify({"diff": gitpub.diff(git_root(project_dir(request.args["dir"]))[0])})
 
 
 @app.get("/api/game")

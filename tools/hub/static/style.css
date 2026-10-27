@@ -470,26 +470,41 @@ a.ts { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric
 .dropzone { display: flex; gap: var(--s3); align-items: center; cursor: pointer; border: 1.5px dashed var(--line); color: var(--muted); }
 .dropzone:hover, .dropzone.over { border-color: var(--accent); color: var(--text); }
 
-/* world (gamification): static/world.js, monochrome line art in the theme's colours */
+/* world (gamification): static/world.js. Tones are mixed from the ink into the panel colour, so it follows the theme */
 .world { display: block; width: 100%; height: 100%; color: var(--ink); }
-.world .ws { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-.world .wo { fill: var(--panel); stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
-.world .wf { fill: currentColor; }
-.world .wp { fill: var(--panel); }
-.world .wm { fill: none; stroke: var(--faint); stroke-width: 1.2; stroke-linecap: round; }
-.world rect.wm { fill: var(--line); stroke: none; }
+.world .k { fill: var(--ink); }
+.world .t1 { fill: color-mix(in srgb, var(--ink) 5%, var(--panel)); }
+.world .t2 { fill: color-mix(in srgb, var(--ink) 10%, var(--panel)); }
+.world .t3 { fill: color-mix(in srgb, var(--ink) 32%, var(--panel)); }
+.world .hole { fill: var(--panel); opacity: .9; }
+.world .lit { fill: var(--panel); }
+.world .ks { fill: none; stroke: var(--ink); stroke-width: 1.6; stroke-linecap: round; }
+.world .ts { fill: none; stroke: color-mix(in srgb, var(--ink) 30%, var(--panel)); stroke-width: 1; }
+.world .shore { stroke: color-mix(in srgb, var(--ink) 45%, var(--panel)); stroke-width: 1; }
+.world .rip { stroke: color-mix(in srgb, var(--ink) 18%, var(--panel)); stroke-width: 1; stroke-linecap: round; }
 .world .w-sway, .world .w-rocket { transform-box: view-box; }
-.w-sway { animation: w-sway 7s ease-in-out infinite alternate; }
-@keyframes w-sway { from { transform: rotate(-1deg); } to { transform: rotate(1deg); } }
-.w-twinkle { animation: w-twinkle 3.5s ease-in-out infinite alternate; }
-@keyframes w-twinkle { from { opacity: .2; } }
-.w-pulse { animation: w-pulse 2.6s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
-@keyframes w-pulse { 50% { transform: scale(1.1); } }
-.w-rocket { animation: w-rocket 16s ease-in infinite; }
-@keyframes w-rocket { 0%, 60% { transform: translateY(0); } 100% { transform: translateY(-320px); } }
+.w-sway { animation: w-sway 8s ease-in-out infinite alternate; }
+@keyframes w-sway { from { transform: rotate(-.8deg); } to { transform: rotate(.8deg); } }
+.w-twinkle { animation: w-twinkle 4s ease-in-out infinite alternate; }
+@keyframes w-twinkle { to { opacity: .15; } }
+.w-pulse { animation: w-pulse 2.8s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+@keyframes w-pulse { 50% { transform: scale(1.12); } }
+.w-bird { animation: w-bird 30s linear infinite; }
+@keyframes w-bird { from { transform: translateX(-260px); } to { transform: translateX(760px); } }
+.w-rocket { animation: w-rocket 18s ease-in infinite; }
+@keyframes w-rocket { 0%, 62% { transform: translateY(0); } 100% { transform: translateY(-260px); } }
 @media (prefers-reduced-motion: reduce) { .world * { animation: none !important; } }
+.world .moon { fill: var(--ink); }
+/* dark mode: soft grey silhouettes under a dark sky, so only the moon, stars and lit windows are bright */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .world .k { fill: color-mix(in srgb, var(--ink) 52%, var(--panel)); }
+  :root:not([data-theme="light"]) .world .t3 { fill: color-mix(in srgb, var(--ink) 24%, var(--panel)); }
+  :root:not([data-theme="light"]) .world .ks { stroke: color-mix(in srgb, var(--ink) 52%, var(--panel)); }
+  :root:not([data-theme="light"]) .world .lit { fill: var(--ink); }
+  :root:not([data-theme="light"]) .world .w-twinkle { fill: var(--ink); }
+}
 .home-world { display: grid; grid-template-columns: 1fr auto; gap: var(--s4); align-items: end; padding: 0; overflow: hidden; margin-bottom: var(--s4); }
-.home-world .hw-art { height: 170px; grid-column: 1 / -1; border-bottom: 1px solid var(--line-soft); }
+.home-world .hw-art { height: 180px; grid-column: 1 / -1; }
 .home-world .hw-meta { padding: 0 var(--s4) var(--s4); display: flex; gap: var(--s5); align-items: center; flex-wrap: wrap; grid-column: 1 / -1; }
 .hw-lv { font-weight: 600; font-size: 1.05em; }
 .hw-bar { flex: 1; min-width: 160px; }
@@ -503,7 +518,6 @@ a.ts { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric
 .cp-items { list-style: none; padding: 0; margin: 0; columns: 2; font-size: .86em; max-height: 260px; overflow: auto; }
 .cp-items li { break-inside: avoid; padding: 2px 0; }
 .rm-sec summary .faint:last-child { margin-left: auto; }
-#cp-root .seg { margin: 16px 0 12px; }
 #cp-root .rm-sec { border-top: 1px solid var(--line-soft); }
 #cp-root .rm-sec summary { display: flex; gap: 10px; align-items: baseline; padding: 10px 0; cursor: pointer; }
 .plan-why { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
@@ -547,3 +561,11 @@ a.ts { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric
 .rmd-dot:hover { box-shadow: 0 0 0 3px var(--line); }
 .rmd-node.up { flex-direction: column-reverse; transform: translate(-50%, calc(-100% + 14px)); }
 .rmd-node.up span { margin: 0 0 5px; }
+
+/* Code page: tabs + language filter, topic chips, tracker */
+.code-bar { display: flex; gap: var(--s3); justify-content: space-between; align-items: center; flex-wrap: wrap; margin: var(--s4) 0 var(--s3); }
+.cp-accts summary { cursor: pointer; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.chip-link { display: inline-block; padding: 2px 8px; margin: 2px 4px 2px 0; border: 1px solid var(--line); border-radius: 99px; color: var(--ink-2); font-size: .82em; }
+.chip-link:hover { border-color: var(--ink); text-decoration: none; }
+.trk li { gap: var(--s3); }
+.trk .row { flex: none; gap: 6px; }

@@ -48,17 +48,54 @@ PATTERNS = [
     ("Shell", "Software Tools", ["word-frequency", "valid-phone-numbers", "transpose-file", "tenth-line"]),
 ]
 
-# The other sites, each its own track. `items` ([label, url]) makes each level/day tickable; otherwise solved ones are logged.
+# Which of the student's own concept notes each pattern exercises (matched on note names in Modules/*/Concepts, so new
+# notes are picked up automatically). Careful with false friends: "heap" in the C notes means heap memory.
+PATTERN_TOPICS = {
+    "Arrays & Hashing": [r"\barray", r"\bhash"], "Two Pointers": [r"\barray", r"edge cases in loops"],
+    "Sliding Window": [r"\barray", r"for loops"], "Stack": [r"(?<!abstraction )\bstack\b", r"reverse polish"],
+    "Binary Search": [r"binary search"], "Linked List": [r"linked list", r"pointer-to-pointer", r"malloc", r"dynamically allocating"],
+    "Trees": [r"\btree", r"recursive data"], "Tries": [r"\btree"], "Heap / Priority Queue": [r"\bsort"],
+    "Backtracking": [r"recurs"], "Graphs": [r"\bgraph", r"\brelations?\b"], "Advanced Graphs": [r"\bgraph", r"orders\b"],
+    "1-D Dynamic Programming": [r"recurs", r"\bfold"], "2-D Dynamic Programming": [r"recurs", r"\barray"],
+    "Greedy": [r"\bsort"], "Intervals": [r"\bsort", r"orders\b"], "Math & Geometry": [r"integer", r"\bfunction composition"],
+    "Bit Manipulation": [r"\bbit", r"two's complement", r"integer representation", r"hexadecimal"],
+    "SQL (Database)": [r"\bsql\b", r"database", r"relational"], "Shell": [r"(?<!secure )\bshell", r"pipeline", r"\bgrep", r"\bsed\b", r"regular expression"],
+}
+# LeetCode accepts these course languages per pattern (it has no Haskell: use Codeforces, CSES, Exercism, AoC for that)
+def pattern_langs(name: str) -> list[str]:
+    return ["sql"] if name.startswith("SQL") else ["bash"] if name == "Shell" else ["python", "c"]
+
+
+# The other sites, each its own track. `items` ([label, url]) makes each level/day tickable; `problem_url` turns a
+# problem id into its page (for "Solve here" workspaces); `langs` are the course languages the site accepts.
+ANY = ["python", "c", "haskell", "sql", "bash"]
 SITES = [
-    {"id": "codeforces", "name": "Codeforces", "url": "https://codeforces.com/problemset", "sync": True,
-     "why": "Timed contests and rated problems: the best measure of raw problem-solving speed. Start with Div. 3/4 contests."},
-    {"id": "exercism", "name": "Exercism", "url": "https://exercism.org/tracks", "for": "C, Haskell, Python, Bash",
+    {"id": "codeforces", "name": "Codeforces", "url": "https://codeforces.com/problemset", "sync": True, "langs": ["python", "c", "haskell"],
+     "id_hint": "e.g. 1700A", "problem_url": "https://codeforces.com/problemset/problem/{contest}/{index}", "submit": "https://codeforces.com/problemset/submit",
+     "why": "Timed contests and rated problems: the best measure of raw problem-solving speed. Start with Div. 3/4 contests. Accepts Haskell."},
+    {"id": "exercism", "name": "Exercism", "url": "https://exercism.org/tracks", "for": "C, Haskell, Python, Bash", "langs": ["python", "c", "haskell", "bash"],
+     "id_hint": "track/exercise, e.g. haskell/leap", "problem_url": "https://exercism.org/tracks/{track}/exercises/{exercise}",
      "why": "Free exercises in exactly your course languages (C and Haskell tracks) with human mentoring. Best match to IFP.",
      "links": [["C track", "https://exercism.org/tracks/c"], ["Haskell track", "https://exercism.org/tracks/haskell"], ["Bash track", "https://exercism.org/tracks/bash"], ["Python track", "https://exercism.org/tracks/python"]]},
-    {"id": "bandit", "name": "OverTheWire: Bandit", "url": "https://overthewire.org/wargames/bandit/", "for": "Software Tools",
+    {"id": "cses", "name": "CSES Problem Set", "url": "https://cses.fi/problemset/", "for": "algorithms", "langs": ["python", "c", "haskell"],
+     "id_hint": "task number, e.g. 1068", "problem_url": "https://cses.fi/problemset/task/{id}",
+     "why": "300 classic algorithm problems in a clean order (sorting, DP, graphs, trees). The step after LeetCode."},
+    {"id": "codingame", "name": "CodinGame", "url": "https://www.codingame.com/training", "for": "bots & puzzles", "langs": ["python", "c", "haskell", "bash"],
+     "id_hint": "puzzle name, e.g. the-descent", "problem_url": "https://www.codingame.com/training/easy/{id}",
+     "why": "Puzzles and multiplayer bot arenas: refine a bot daily against others (a gentle way into search, heuristics and RL).",
+     "links": [["Puzzles", "https://www.codingame.com/training"], ["Bot arenas", "https://www.codingame.com/multiplayer/bot-programming"]]},
+    {"id": "euler", "name": "Project Euler", "url": "https://projecteuler.net/archives", "for": "Mathematics A", "langs": ANY,
+     "id_hint": "problem number, e.g. 12", "problem_url": "https://projecteuler.net/problem={id}", "answer": True,
+     "why": "Maths-heavy programming problems: number theory, combinatorics, the habit of proving before coding."},
+    {"id": "aoc", "name": "Advent of Code", "url": "https://adventofcode.com/", "for": "any language", "langs": ANY,
+     "id_hint": "year-day, e.g. 2024-5", "problem_url": "https://adventofcode.com/{year}/day/{day}", "answer": True,
+     "why": "Puzzles every December (12 days from 2025, 25 before). Try them in Haskell or C to make the course languages stick.",
+     "items": [[f"2025 day {n}", f"https://adventofcode.com/2025/day/{n}"] for n in range(1, 13)]
+              + [[f"2024 day {n}", f"https://adventofcode.com/2024/day/{n}"] for n in range(1, 26)]},
+    {"id": "bandit", "name": "OverTheWire: Bandit", "url": "https://overthewire.org/wargames/bandit/", "for": "Software Tools", "langs": ["bash"],
      "why": "A shell game over SSH: each level teaches a Unix tool (find, grep, pipes, permissions, ssh, git). Perfect for Software Tools.",
      "items": [[f"Level {n} → {n + 1}", f"https://overthewire.org/wargames/bandit/bandit{n + 1}.html"] for n in range(0, 34)]},
-    {"id": "sqlbolt", "name": "SQLBolt", "url": "https://sqlbolt.com/", "for": "Software Tools",
+    {"id": "sqlbolt", "name": "SQLBolt", "url": "https://sqlbolt.com/", "for": "Software Tools", "langs": ["sql"],
      "why": "Interactive SQL lessons from SELECT to joins and aggregates, in the browser.",
      "items": [[name.replace("_", " ").capitalize(), f"https://sqlbolt.com/lesson/{name}"] for name in (
          "select_queries_introduction", "select_queries_with_constraints", "select_queries_with_constraints_pt_2",
@@ -66,19 +103,55 @@ SITES = [
          "select_queries_with_nulls", "select_queries_with_expressions", "select_queries_with_aggregates",
          "select_queries_with_aggregates_pt_2", "select_queries_order_of_execution", "inserting_rows", "updating_rows",
          "deleting_rows", "creating_tables", "altering_tables", "dropping_tables")]},
-    {"id": "aoc", "name": "Advent of Code", "url": "https://adventofcode.com/", "for": "any language",
-     "why": "Puzzles every December (12 days from 2025, 25 before). Try them in Haskell or C to make the course languages stick.",
-     "items": [[f"2025 day {n}", f"https://adventofcode.com/2025/day/{n}"] for n in range(1, 13)]
-              + [[f"2024 day {n}", f"https://adventofcode.com/2024/day/{n}"] for n in range(1, 26)]},
-    {"id": "euler", "name": "Project Euler", "url": "https://projecteuler.net/archives", "for": "Mathematics A",
-     "why": "Maths-heavy programming problems: number theory, combinatorics, proof-flavoured thinking."},
-    {"id": "cses", "name": "CSES Problem Set", "url": "https://cses.fi/problemset/", "for": "algorithms",
-     "why": "300 classic algorithm problems in a clean order (sorting, DP, graphs, trees). The step after LeetCode."},
-    {"id": "deepml", "name": "Deep-ML", "url": "https://www.deep-ml.com/problems", "for": "AI/ML roadmap",
+    {"id": "deepml", "name": "Deep-ML", "url": "https://www.deep-ml.com/problems", "for": "AI/ML roadmap", "langs": ["python"],
+     "id_hint": "problem number, e.g. 1", "problem_url": "https://www.deep-ml.com/problems/{id}",
      "why": "Implement ML from scratch in NumPy (linear algebra, gradients, attention). Directly feeds the master's roadmap."},
-    {"id": "kaggle", "name": "Kaggle Learn", "url": "https://www.kaggle.com/learn", "for": "AI/ML roadmap",
-     "why": "Short free courses (pandas, ML, deep learning) with notebooks, then the competitions for Project 2."},
+    {"id": "kaggle", "name": "Kaggle", "url": "https://www.kaggle.com/competitions", "for": "AI/ML roadmap", "langs": ["python"],
+     "id_hint": "competition, e.g. titanic", "problem_url": "https://www.kaggle.com/competitions/{id}",
+     "why": "Playground and community competitions with rolling leaderboards: predictive data science end to end (Project 2).",
+     "links": [["Competitions", "https://www.kaggle.com/competitions"], ["Learn", "https://www.kaggle.com/learn"]]},
+    {"id": "huggingface", "name": "Hugging Face", "url": "https://huggingface.co/spaces", "for": "AI/ML roadmap", "langs": ["python"],
+     "id_hint": "model or space, e.g. you/my-space", "problem_url": "https://huggingface.co/{id}",
+     "why": "The model hub and Spaces: fine-tune and evaluate open models, deploy demos, and use the free courses (Project 5).",
+     "links": [["Spaces", "https://huggingface.co/spaces"], ["Models", "https://huggingface.co/models"], ["Courses", "https://huggingface.co/learn"]]},
+    {"id": "drivendata", "name": "DrivenData", "url": "https://www.drivendata.org/competitions/", "for": "AI/ML roadmap", "langs": ["python"],
+     "id_hint": "competition slug", "problem_url": "https://www.drivendata.org/competitions/{id}/",
+     "why": "Applied data science competitions on health, development and conservation: real data, real stakes."},
+    {"id": "numerai", "name": "Numerai", "url": "https://numer.ai/tournament", "for": "AI/ML roadmap", "langs": ["python"],
+     "id_hint": "round or model name", "problem_url": "https://numer.ai/tournament",
+     "why": "A weekly ML tournament on obfuscated data: practice model building and honest validation (participating is free; staking is optional and not needed).",
+     "links": [["Tournament", "https://numer.ai/tournament"], ["Docs", "https://docs.numer.ai/"]]},
 ]
+SITE = {x["id"]: x for x in SITES} | {"leetcode": {"id": "leetcode", "name": "LeetCode", "url": "https://leetcode.com/problemset/",
+                                                   "langs": ["python", "c", "sql", "bash"], "problem_url": "https://leetcode.com/problems/{id}/"}}
+
+
+def problem_url(site: str, pid: str) -> str:
+    """The page for a problem id on a site (Codeforces 1700A, Exercism haskell/leap, Advent of Code 2024-5, …)."""
+    s = SITE.get(site, {})
+    tpl, pid = s.get("problem_url", ""), pid.strip()
+    if not tpl:
+        return s.get("url", "")
+    if "{contest}" in tpl and (m := re.fullmatch(r"(\d+)\s*([A-Za-z]\d?)", pid)):
+        return tpl.format(contest=m[1], index=m[2].upper())
+    if "{track}" in tpl and (m := re.fullmatch(r"([\w-]+)/([\w-]+)", pid)):
+        return tpl.format(track=m[1], exercise=m[2])
+    if "{year}" in tpl and (m := re.fullmatch(r"(\d{4})\D+(\d{1,2})", pid)):
+        return tpl.format(year=m[1], day=int(m[2]))
+    return tpl.format(id=pid) if "{id}" in tpl else s.get("url", "")
+
+
+def concept_links(vault: Path, pattern: str, k: int = 4) -> list[dict]:
+    """The student's concept notes this pattern exercises, best matches first."""
+    pats = [re.compile(x, re.I) for x in PATTERN_TOPICS.get(pattern, [])]
+    if not pats:
+        return []
+    hits = []
+    for n in (vault / "Modules").glob("*/Concepts/*.md"):
+        score = sum(bool(x.search(n.stem)) for x in pats)
+        if score:
+            hits.append((-score, len(n.stem), {"name": n.stem, "module": n.parent.parent.name, "path": n.relative_to(vault).as_posix()}))
+    return [h[2] for h in sorted(hits, key=lambda h: h[:2])[:k]]
 
 
 def path(vault: Path) -> Path:
@@ -149,7 +222,7 @@ def catalog(vault: Path) -> list[dict]:
                 continue
             qs.append({"slug": s, "id": q["id"] if q else None, "title": q["title"] if q else s.replace("-", " ").title(),
                        "diff": q["diff"] if q else "", "paid": q["paid"] if q else False})
-        out.append({"pattern": name, "module": module, "problems": qs})
+        out.append({"pattern": name, "module": module, "problems": qs, "langs": pattern_langs(name), "topics": concept_links(vault, name)})
     return out
 
 
@@ -233,37 +306,174 @@ def set_accounts(vault: Path, accounts: dict) -> dict:
 
 
 # ---------------------------------------------------------------- per-problem workspace (Coding/<site>/<slug>/)
-STARTERS = {
+STARTERS = {   # main file, extra file, run command, main body, extra body
     "python": ("solution.py", "test_solution.py", "python3 -m pytest -q",
-               "# {title}: {url}\n# Write your solution here (paste the function signature from LeetCode).\n\n",
+               "# {title}: {url}\n# Write your solution here (paste the function signature from the site).\n\n",
                "from solution import *\n\n\n# Your own test cases: think of edge cases before you submit.\ndef test_example():\n    pass\n"),
-    "c": ("solution.c", None, "gcc -Wall -std=c11 -o solution solution.c && ./solution",
+    "c": ("solution.c", None, "gcc -Wall -std=c11 -o solution solution.c -lm && ./solution",
           "// {title}: {url}\n#include <stdio.h>\n\nint main(void) {{\n    // test your function on the examples here\n    return 0;\n}}\n", None),
     "haskell": ("Solution.hs", None, "runghc Solution.hs",
                 "-- {title}: {url}\nmodule Main where\n\nmain :: IO ()\nmain = do\n  -- test your function on the examples here\n  return ()\n", None),
+    "sql": ("solution.sql", "schema.sql", "cat schema.sql solution.sql | sqlite3 -header -column",
+            "-- {title}: {url}\n-- Your query. Recreate the problem's tables with a few test rows in schema.sql.\n\n",
+            "-- CREATE TABLE ... ; INSERT INTO ... VALUES ...;  (the example tables from the problem)\n"),
+    "bash": ("solution.sh", "file.txt", "bash solution.sh",
+             "#!/bin/bash\n# {title}: {url}\n# LeetCode's shell problems read file.txt; put the example input there.\n\n", ""),
 }
+MAIN_FILES = [v[0] for v in STARTERS.values()]
+SITE_LABEL = lambda site: SITE.get(site, {}).get("name", site)  # noqa: E731
 
 
-def workspace(vault: Path, site: str, pid: str, title: str, url: str, language: str = "python") -> Path:
-    """A folder to solve one problem in the hub's editor (sandboxed runs, your own tests, AI review)."""
+def _pattern_of(slug: str) -> str:
+    return next((name for name, _, slugs in PATTERNS if slug in slugs), "")
+
+
+def workspace(vault: Path, site: str, pid: str, title: str, url: str = "", language: str = "python") -> Path:
+    """A folder to solve one problem in the hub's editor (sandboxed runs, your own tests, an AI coach), linked in
+    Obsidian to the course topics it exercises."""
     site = re.sub(r"[^a-z0-9-]", "", site.lower()) or "other"
-    slug = re.sub(r"[^a-z0-9-]", "", pid.lower()) or "problem"
+    slug = re.sub(r"-+", "-", re.sub(r"[^a-z0-9-]", "-", pid.lower())).strip("-") or "problem"
     d = vault / "Coding" / site / slug
     if (d / "README.md").exists():
         return d
-    main, test, run, body, tbody = STARTERS.get(language, STARTERS["python"])
+    language = language if language in STARTERS else "python"
+    url = url or problem_url(site, pid)
+    main, extra, run, body, ebody = STARTERS[language]
+    pattern = _pattern_of(pid) if site == "leetcode" else ""
+    topics = concept_links(vault, pattern) if pattern else []
+    links = " · ".join("[[" + t["name"] + "]]" for t in topics)
+    paths = ", ".join(json.dumps(t["path"]) for t in topics)
     d.mkdir(parents=True, exist_ok=True)
     (d / "README.md").write_text(
         f"---\ntitle: \"{title.replace(chr(34), chr(39))}\"\nsite: {site}\nproblem: \"{pid}\"\nurl: \"{url}\"\nlanguage: {language}\n"
-        f"run_cmd: \"{run}\"\nstatus: active\ncreated: {dt.date.today()}\ntags: [coding-practice]\n---\n# {title}\n\n"
-        f"[Open the problem]({url}) (read it there; submit there too, so your profile and streak update).\n\n"
-        f"## Approach\n_Before coding: the pattern, the idea in one sentence, time and space complexity._\n\n"
-        f"## What I learned\n", encoding="utf-8")
+        f"run_cmd: \"{run}\"\nstatus: attempting\npattern: \"{pattern}\"\ntopics: [{paths}]\n"
+        f"created: {dt.date.today()}\ntags: [coding-practice, {site}]\n---\n# {title}\n\n"
+        f"[Open the problem on {SITE_LABEL(site)}]({url}): read it there, and submit there so your profile updates.\n"
+        + (f"\nPattern: **{pattern}**. Course topics: {links}\n" if topics else "")
+        + "\n## Approach\n_Before coding: the idea in one sentence, then time and space complexity._\n\n## What I learned\n", encoding="utf-8")
     (d / main).write_text(body.format(title=title, url=url), encoding="utf-8")
-    if test:
-        (d / test).write_text(tbody, encoding="utf-8")
+    if extra:
+        (d / extra).write_text(ebody, encoding="utf-8")
     (d / "notes.md").write_text(f"---\ntags: [coding-notes]\n---\n# {title}: notes\n", encoding="utf-8")
     return d
+
+
+def solution_file(d: Path) -> Path | None:
+    return next((d / f for f in MAIN_FILES if (d / f).exists()), None)
+
+
+def _meta(readme: Path) -> dict:
+    text = readme.read_text(encoding="utf-8")
+    m = re.match(r"---\n(.*?)\n---", text.replace("\r\n", "\n"), re.S)
+    out = {}
+    for line in (m[1].splitlines() if m else []):
+        if ":" in line:
+            k, v = line.split(":", 1)
+            out[k.strip()] = v.strip().strip('"')
+    return out
+
+
+def workspaces(vault: Path) -> list[dict]:
+    """Every practice workspace with its status, for the tracker (newest activity first)."""
+    solved = load(vault)["solved"]
+    out = []
+    for rd in (vault / "Coding").glob("*/*/README.md"):
+        d, m = rd.parent, _meta(rd)
+        site, pid = m.get("site", d.parent.name), m.get("problem", d.name)
+        files = [f for f in d.rglob("*") if f.is_file() and ".git" not in f.parts]
+        runs = (d / ".runs.log").read_text(encoding="utf-8").splitlines() if (d / ".runs.log").exists() else []
+        accepted = m.get("status") == "accepted" or pid in solved.get(site, {})
+        out.append({"dir": d.relative_to(vault).as_posix(), "site": site, "site_name": SITE_LABEL(site), "id": pid,
+                    "title": m.get("title", d.name), "url": m.get("url", ""), "language": m.get("language", ""),
+                    "status": "accepted" if accepted else ("attempting" if runs or len(files) > 4 else "new"),
+                    "runs": len(runs), "last_ok": bool(runs) and " exit 0 " in runs[-1],
+                    "updated": max((f.stat().st_mtime for f in files), default=rd.stat().st_mtime),
+                    "submit": SITE.get(site, {}).get("submit") or m.get("url", ""), "answer": bool(SITE.get(site, {}).get("answer"))})
+    return sorted(out, key=lambda w: -w["updated"])
+
+
+def _add_practice_line(note: Path, line: str) -> None:
+    """Append a line under `## Practice problems` in a concept note (created at the end if missing)."""
+    raw = note.read_text(encoding="utf-8")
+    eol = "\r\n" if "\r\n" in raw else "\n"
+    text = raw.replace("\r\n", "\n")
+    key = line.split("]]")[0]
+    if key in text:
+        return
+    if "\n## Practice problems\n" in text:
+        a = text.index("\n## Practice problems\n") + len("\n## Practice problems\n")
+        nxt = text.find("\n## ", a)
+        nxt = len(text) if nxt < 0 else nxt
+        text = text[:nxt].rstrip("\n") + "\n" + line + "\n" + text[nxt:]
+    else:
+        text = text.rstrip("\n") + "\n\n## Practice problems\n" + line + "\n"
+    note.write_text(text.replace("\n", eol), encoding="utf-8", newline="")
+
+
+def accept(vault: Path, d: Path) -> dict:
+    """The student says the site accepted their solution: mark it solved (XP), and link it from the concept notes it
+    exercises, so Obsidian shows which real problems back each topic."""
+    rd = d / "README.md"
+    m = _meta(rd)
+    raw = rd.read_text(encoding="utf-8")
+    raw = re.sub(r"^status: .*$", "status: accepted", raw, count=1, flags=re.M)
+    if not re.search(r"^accepted: ", raw, re.M):
+        raw = re.sub(r"^status: accepted$", f"status: accepted\naccepted: {dt.date.today()}", raw, count=1, flags=re.M)
+    rd.write_text(raw, encoding="utf-8")
+    site, pid, title = m.get("site", d.parent.name), m.get("problem", d.name), m.get("title", d.name)
+    mark(vault, site, pid, True, title)
+    rel = d.relative_to(vault).as_posix()
+    linked = []
+    topics = re.findall(r'"([^"]+\.md)"', m.get("topics", ""))
+    if not topics and site == "leetcode":   # workspaces made before topic links existed
+        topics = [t["path"] for t in concept_links(vault, _pattern_of(pid))]
+    for t in topics:
+        note = vault / t
+        if note.exists():
+            _add_practice_line(note, f"- {dt.date.today()} [[{rel}/README|{title}]] ({SITE_LABEL(site)}, {m.get('language', '')})")
+            linked.append(Path(t).stem)
+    return {"ok": True, "linked": linked}
+
+
+def adopt_nested_repos(vault: Path) -> list[str]:
+    """Before Coding/ becomes one repository: a workspace that was published on its own (older hub) would nest.
+    Ones never pushed (no remote) join the shared repo; their old .git is moved to .hub/old-gitdirs/ (kept, not
+    deleted). Ones with a remote stay separate and are left out of the shared repo."""
+    import shutil
+    import subprocess
+    kept = []
+    gi = vault / "Coding" / ".gitignore"
+    for g in (vault / "Coding").glob("*/*/.git"):
+        d = g.parent
+        rel = d.relative_to(vault / "Coding").as_posix()
+        remote = subprocess.run(["git", "remote"], cwd=d, capture_output=True, text=True).stdout.strip()
+        if remote:
+            kept.append(rel)
+            lines = gi.read_text(encoding="utf-8").splitlines() if gi.exists() else []
+            if f"/{rel}/" not in lines:
+                gi.write_text("\n".join(lines + [f"/{rel}/"]) + "\n", encoding="utf-8")
+        else:
+            dest = vault / ".hub" / "old-gitdirs" / rel.replace("/", "__")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(g), str(dest))
+    # the vault's own .gitignore had one line per published workspace; "/Coding/" now covers them all
+    vg = vault / ".gitignore"
+    if vg.exists():
+        lines = vg.read_text(encoding="utf-8").splitlines()
+        vg.write_text("\n".join(x for x in lines if not (x.startswith("/Coding/") and x != "/Coding/")) + "\n", encoding="utf-8")
+    return kept
+
+
+def write_repo_readme(vault: Path) -> None:
+    """Coding/README.md: the index of the student's solutions repository on GitHub."""
+    ws = workspaces(vault)
+    rows = [f"| {w['site_name']} | [{w['title']}]({w['url']}) | {w['language']} | {'✅ accepted' if w['status'] == 'accepted' else w['status']} | [code]({w['dir'].split('/', 1)[1]}/) |"
+            for w in sorted(ws, key=lambda w: (w["site"], w["title"]))]
+    done = sum(w["status"] == "accepted" for w in ws)
+    (vault / "Coding" / "README.md").write_text(
+        "# Coding practice\n\nMy solutions to LeetCode, Codeforces, Project Euler and other problems, written while studying "
+        f"Computer Science at the University of Bristol. {done} accepted of {len(ws)} attempted.\n\n"
+        "| Site | Problem | Language | Status | Code |\n| --- | --- | --- | --- | --- |\n" + "\n".join(rows) + "\n", encoding="utf-8")
 
 
 def write_summary(vault: Path, d: dict) -> None:
@@ -285,11 +495,15 @@ def write_summary(vault: Path, d: dict) -> None:
     if lc:
         lines += ["", "## LeetCode solved (latest first)"]
         for slug, v in sorted(lc.items(), key=lambda kv: -kv[1]["at"])[:60]:
+            ws = vault / "Coding" / "leetcode" / slug / "README.md"
             lines.append(f"- {dt.date.fromtimestamp(v['at'])} [{v.get('title') or slug}](https://leetcode.com/problems/{slug}/)"
-                         + (f" · {by_pattern[slug]}" if slug in by_pattern else ""))
+                         + (f" · {by_pattern[slug]}" if slug in by_pattern else "")
+                         + (f" · [[Coding/leetcode/{slug}/README|my solution]]" if ws.exists() else ""))
     others = {k: v for k, v in d["solved"].items() if k != "leetcode" and v}
     for site, items in others.items():
-        lines += ["", f"## {site}: {len(items)} done"]
+        lines += ["", f"## {SITE_LABEL(site)}: {len(items)} done"]
+        for pid, v in sorted(items.items(), key=lambda kv: -kv[1]["at"])[:20]:
+            lines.append(f"- {dt.date.fromtimestamp(v['at'])} {v.get('title') or pid}")
     vault.joinpath("Progress", "Coding practice.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

@@ -137,3 +137,69 @@ def test_xp_levels_streak_and_world_stage(tmp_path, monkeypatch):
     assert [s["name"] for s in g["stages"]][-1] == "Space age"
     assert game.streak({str(today - dt.timedelta(days=1))})[0] == 1      # yesterday's streak is alive until midnight
     assert game.streak({str(today - dt.timedelta(days=2))})[0] == 0
+
+
+def test_practice_flow_end_to_end(tmp_path, monkeypatch):
+    """Solve here → run in the sandbox → copy the code → accepted: XP, the tracker, and a link from the course topic in Obsidian."""
+    v = vault(tmp_path, monkeypatch)
+    note = v / "Modules" / "Imperative and Functional Programming" / "Concepts" / "Array Lists.md"
+    note.parent.mkdir(parents=True)
+    note.write_text("---\nmastery: 0\n---\n# Array Lists\n\nBody.\n", encoding="utf-8")
+    pats = client.get("/api/coding?sync=0").get_json()["patterns"]
+    arrays = next(p for p in pats if p["pattern"] == "Arrays & Hashing")
+    assert arrays["topics"][0]["name"] == "Array Lists" and arrays["langs"] == ["python", "c"]
+    assert next(p for p in pats if p["pattern"].startswith("SQL"))["langs"] == ["sql"]
+    d = client.post("/api/coding/workspace", json={"site": "leetcode", "id": "two-sum", "title": "Two Sum", "language": "python"}).get_json()["dir"]
+    readme = (v / d / "README.md").read_text(encoding="utf-8")
+    assert "[[Array Lists]]" in readme and "https://leetcode.com/problems/two-sum/" in readme
+    client.post("/api/project/file", json={"dir": d, "path": "solution.py", "content": "def two_sum(a, t):\n    return [0, 1]\n"})
+    client.post("/api/project/file", json={"dir": d, "path": "test_solution.py", "content": "from solution import *\n\ndef test_it():\n    assert two_sum([2, 7], 9) == [0, 1]\n"})
+    out = client.post("/api/project/run", json={"dir": d}).get_json()
+    assert out["ok"] and "1 passed" in out["output"], out
+    w = client.get("/api/coding?sync=0").get_json()["tracker"][0]
+    assert w["status"] == "attempting" and w["last_ok"] and w["site_name"] == "LeetCode"
+    assert "two_sum" in client.get(f"/api/coding/code?dir={d}").get_json()["content"]
+    xp0 = client.get("/api/game").get_json()["xp"]
+    r = client.post("/api/coding/accept", json={"dir": d}).get_json()
+    assert r["linked"] == ["Array Lists"]
+    assert "## Practice problems\n- " in note.read_text(encoding="utf-8") and "[[Coding/leetcode/two-sum/README|Two Sum]]" in note.read_text(encoding="utf-8")
+    client.post("/api/coding/accept", json={"dir": d})                       # twice: still one line in the note
+    assert note.read_text(encoding="utf-8").count("Coding/leetcode/two-sum") == 1
+    assert client.get("/api/coding?sync=0").get_json()["tracker"][0]["status"] == "accepted"
+    assert client.get("/api/game").get_json()["xp"] == xp0 + 20                # Two Sum is Easy
+    # all practice shares one repository, with an index of every problem
+    subprocess.run(["git", "init", "-q"], cwd=v, check=True)
+    g = client.get(f"/api/project/git?dir={d}").get_json()
+    assert g["shared"] and g["repo_name"] == "coding-practice" and "name=coding-practice" in g["new_repo"]
+    assert client.post("/api/coding/git/init", json={}).get_json()["repo"]
+    assert "Two Sum" in (v / "Coding" / "README.md").read_text(encoding="utf-8") and (v / "Coding" / ".git").exists()
+    assert "/Coding/" in (v / ".gitignore").read_text(encoding="utf-8")
+
+
+def test_every_language_runs_in_the_sandbox(tmp_path, monkeypatch):
+    v = vault(tmp_path, monkeypatch)
+    progs = {"c": ("solution.c", '#include <stdio.h>\nint main(void) { printf("%d\\n", 6 * 7); return 0; }\n'),
+             "haskell": ("Solution.hs", "main :: IO ()\nmain = print (6 * 7)\n"),
+             "sql": ("solution.sql", "SELECT 6 * 7 AS answer;\n"),
+             "bash": ("solution.sh", "echo $((6 * 7))\n")}
+    for lang, (f, code) in progs.items():
+        d = client.post("/api/coding/workspace", json={"site": "codeforces", "id": f"1{lang}A", "language": lang}).get_json()["dir"]
+        assert d.startswith("Coding/codeforces/")
+        client.post("/api/project/file", json={"dir": d, "path": f, "content": code})
+        out = client.post("/api/project/run", json={"dir": d}).get_json()
+        assert out["ok"] and "42" in out["output"], (lang, out)
+    assert coding.problem_url("codeforces", "1700a") == "https://codeforces.com/problemset/problem/1700/A"
+    assert coding.problem_url("aoc", "2024-5") == "https://adventofcode.com/2024/day/5"
+
+
+def test_shared_repo_adopts_a_workspace_published_on_its_own(tmp_path, monkeypatch):
+    v = vault(tmp_path, monkeypatch)
+    subprocess.run(["git", "init", "-q"], cwd=v, check=True)
+    d = client.post("/api/coding/workspace", json={"site": "leetcode", "id": "two-sum", "title": "Two Sum"}).get_json()["dir"]
+    subprocess.run(["git", "init", "-q"], cwd=v / d, check=True)                 # the older per-workspace "Put on GitHub"
+    (v / ".gitignore").write_text(f"*.pdf\n/{d}/\n", encoding="utf-8")
+    assert client.post("/api/coding/git/init", json={}).get_json()["repo"]
+    assert not (v / d / ".git").exists() and list((v / ".hub" / "old-gitdirs").iterdir())   # moved, not deleted
+    tracked = subprocess.run(["git", "ls-files"], cwd=v / "Coding", capture_output=True, text=True).stdout
+    assert "leetcode/two-sum/solution.py" in tracked and "notes.md" not in tracked
+    assert (v / ".gitignore").read_text(encoding="utf-8").splitlines() == ["*.pdf", "# published to GitHub as its own repo (tools/gitpub.py)", "/Coding/"]
