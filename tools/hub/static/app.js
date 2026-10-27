@@ -1412,7 +1412,8 @@ async function pageSkills() {
 }
 
 // ---------------------------------------------------------------- Embedded chat: one remembered thread per task/project
-// opts: key (what the thread belongs to), mode (tutor mode), about() → context sent with each message, starters, placeholder
+// opts: key (what the thread belongs to), mode (tutor mode), about() → context sent with each message, starters, placeholder,
+//   noteTask (roadmap task text: the chat is also kept in that task's Obsidian note) or note (a project's notes.md)
 async function chatPanel(el, opts) {
   const threads = store.get("threads", {});
   let chatId = threads[opts.key] || null;
@@ -1432,7 +1433,7 @@ async function chatPanel(el, opts) {
     ta.value = ""; $(".empty", msgs)?.remove();
     addMe(m);
     const about = opts.about ? await opts.about() : "";
-    const r = await api("/api/chat", { message: m, chat_id: chatId, module: opts.module || "", mode: opts.mode || "project", about });
+    const r = await api("/api/chat", { message: m, chat_id: chatId, module: opts.module || "", mode: opts.mode || "project", about, note_task: opts.noteTask || "", note: opts.note || "" });
     if (!chatId) { chatId = r.chat_id; const t = store.get("threads", {}); t[opts.key] = chatId; store.set("threads", t); }
     addBot(r.job); msgs.scrollTop = msgs.scrollHeight;
   };
@@ -1469,7 +1470,6 @@ async function pageRoadmap() {
         <input type="checkbox" aria-label="Done" data-tick="${t.i}" ${t.done ? "checked" : ""}>
         <div class="rm-text">${rmLink(t)}${t.guide ? ` <span class="pill small" title="Deep dive written: open it">deep dive</span>` : ""}${p ?`<div class="small faint">${icon("code", 12)} ${esc(p.title)} · ${p.done}/${p.milestones} milestones</div>` : ""}</div>
         <div class="rm-acts"><button class="ghost small" data-chat="${t.i}" title="Chat about this with the mentor">${icon("tutor", 13)}<span>Chat</span></button>
-          <button class="ghost small" data-note="${t.i}" title="Notes for this in Obsidian">${icon("file", 13)}<span>Notes</span></button>
           ${isBuild(t) ? (p ? `<a class="btn small" href="#/project?dir=${encodeURIComponent(p.dir)}">${icon("code", 13)}<span>Open</span></a>` : `<button class="small" data-build="${t.i}">${icon("code", 13)}<span>Build</span></button>`) : ""}</div></li>`;
     };
     const groups = [];   // the rest of the roadmap, section by section (terms are in the timeline)
@@ -1501,6 +1501,7 @@ async function pageRoadmap() {
       </div></div>`;
     const ctx = focus ? `Roadmap task (${r.path}, under "${focus.h2}${focus.h3 ? " / " + focus.h3 : ""}"): ${focus.text}` : `The student's master's roadmap is ${r.path}; current term: ${now ? now.heading : "?"}.`;
     chatPanel($("#rm-chat"), {
+      noteTask: focus ? focus.text : "",
       key: focus ? "rm:" + hash(plain(focus.text)) : "rm:general", mode: "project", about: async () => ctx + " Degree marks come first: fit roadmap work around coursework and exams.",
       starters: focus ? ["How do I start this?", "Break it into steps with a 'done' test each", "What should I read or watch first?", "How does this help my master's application?"]
         : ["Plan my week around coursework and exams", "What should I do next on the roadmap?", "Am I on track for this term?"],
@@ -1510,7 +1511,6 @@ async function pageRoadmap() {
     $$("details.rm-sec").forEach((d) => d.addEventListener("toggle", () => store.set("rm-open-" + d.dataset.k, d.open)));
     $$("[data-chat]").forEach((b) => (b.onclick = () => { focus = r.tasks[+b.dataset.chat]; store.set("rm-focus", focus); draw().then(() => $("#rm-chat textarea")?.focus()); if (innerWidth < 900) $(".rm-chat").scrollIntoView({ behavior: "smooth" }); }));
     $("#rm-unfocus") && ($("#rm-unfocus").onclick = () => { focus = null; store.set("rm-focus", null); draw(); });
-    $$("[data-note]").forEach((b) => (b.onclick = async () => { const n = await api("/api/roadmap/note", { text: r.tasks[+b.dataset.note].text }); location.hash = `#/note?path=${encodeURIComponent(n.path)}`; }));
     $$("[data-build]").forEach((b) => (b.onclick = async () => {
       const t = r.tasks[+b.dataset.build];
       const p = await api("/api/project/new", { title: projTitle(t.text), from_task: t.text, language: "python" });
@@ -1585,6 +1585,7 @@ async function pageRmTask() {
     location.hash = `#/project?dir=${encodeURIComponent(np.dir)}`;
   });
   chatPanel($("#rmt-chat"), {
+    noteTask: t.text,
     key: "rm:" + rmHash(rmPlain(t.text)), mode: "project",
     about: async () => `Roadmap task (${"Progress/Roadmap.md"}, under "${t.h2}${t.h3 ? " / " + t.h3 : ""}"): ${t.text}. Its deep-dive note is ${d.note} (read it; if the student asks to change the guide or steps, edit that note). Degree marks come first: fit roadmap work around coursework and exams.`,
     starters: d.has_guide ? ["Explain the first step in more depth", "I'm stuck on a step", "Quiz me on the Check yourself questions", "Fit this into my week"]
@@ -1667,7 +1668,7 @@ async function pageProject() {
   $("#pj-new").onclick = async () => { const p = prompt("New file name (e.g. model.py or tests/test_model.py)?"); if (!p) return;
     await api("/api/project/file", { dir, path: p.trim(), content: "" }); pj = await api(`/api/project?dir=${encodeURIComponent(dir)}`); open(p.trim()); };
   const chat = await chatPanel($("#pj-chatbox"), {
-    key: "pj:" + dir, mode: "project",
+    key: "pj:" + dir, mode: "project", note: dir + "/notes.md",
     about: async () => `Project folder: ${dir} (read README.md, notes.md and the code files before answering). The student is looking at ${cur}.${lastRun ? ` Their last run:\n${lastRun.slice(-2500)}` : ""}`,
     starters: pj.milestones.length ? ["What's the next step on my current milestone?", "I'm stuck: give me a hint, not the answer", "Explain the maths behind this milestone"]
       : ["Help me plan the milestones for this project", "What will this project prove, and how do I show it?", "What should I set up first?"],

@@ -49,6 +49,7 @@ import readiness  # noqa: E402  (predicted mark, coverage and weak spots per ass
 import timelog  # noqa: E402  (study time vs time spent building the hub)
 import projects  # noqa: E402  (the student's own projects in Projects/)
 import roadmap  # noqa: E402  (the master's roadmap checklist in Progress/Roadmap.md)
+import library  # noqa: E402  (the student's own books in Library/)
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -641,7 +642,16 @@ def save_result(job: dict):
 
 
 def append_chat_transcript(job: dict):
-    """Every tutor turn is written to Chats/ so Claude can recall it later (the vault is the memory)."""
+    """Every tutor turn is written to Chats/ so Claude can recall it later (the vault is the memory).
+    Mentor chats about a roadmap task or a project are also kept in that task's note / the project's notes.md."""
+    if job.get("note") and job.get("result"):
+        n = VAULT / job["note"]
+        if n.exists():
+            raw = n.read_text(encoding="utf-8")
+            head = "" if "\n## Mentor chats" in raw else "\n## Mentor chats\n"
+            with n.open("a", encoding="utf-8") as fh:
+                fh.write(f"{head}\n### {dt.datetime.now():%Y-%m-%d %H:%M}\n**You:** {job['user_message']}\n\n"
+                         f"**Mentor:** {autolink(job['result'].strip())}\n")
     f = VAULT / "Chats" / f"{job['chat_file']}.md"
     f.parent.mkdir(exist_ok=True)
     if not f.exists():
@@ -683,7 +693,7 @@ def static_files(name):
 def raw_file(relpath):
     """Serve original course files (slides, PDFs, labs) so they open in the browser."""
     p = safe_path(relpath)
-    if not p.is_file() or not ({"Sources", "working"} & set(p.parts)):
+    if not p.is_file() or not ({"Sources", "working"} & set(p.parts) or rel(p).startswith("Library/")):
         abort(404)
     return send_from_directory(p.parent, p.name)
 
@@ -867,7 +877,7 @@ def api_roadmap():
     terms, now = roadmap.terms(post.get("terms"), ts)
     return jsonify({"exists": True, "path": roadmap.NOTE, "title": str(post.get("title") or p.stem),
                     "goal": str(post.get("goal") or ""), "content": post.content,
-                    "tasks": [{k: t[k] for k in ("i", "text", "done", "h2", "h3")} | {"guide": has_guide(t["text"])} for t in ts],
+                    "tasks": [{k: t[k] for k in ("i", "text", "done", "h2", "h3")} | {"guide": has_guide(t["text"]), "note": f"Roadmap notes/{roadmap_note(t['text']).name}"} for t in ts],
                     "sections": roadmap.sections(ts), "terms": terms, "now": now})
 
 
@@ -977,6 +987,50 @@ def api_roadmap_step():
 
 # ---------------------------------------------------------------- Projects (the student's own builds; tools/projects.py)
 TOOLS = Path(__file__).resolve().parents[1]   # sandbox script + project libraries (not per-vault)
+
+
+# ---------------------------------------------------------------- Library (the student's own books; tools/library.py)
+def index_library():
+    """Index new library files in the background (page search for Find and the mentor)."""
+    def run():
+        subprocess.run([sys.executable, str(TOOLS / "course_index.py"), "--build"], cwd=VAULT,
+                       capture_output=True, timeout=1800)
+    threading.Thread(target=run, daemon=True).start()
+
+
+@app.get("/api/library")
+def api_library():
+    return jsonify(library.load(VAULT))
+
+
+@app.post("/api/library/upload")
+def api_library_upload():
+    f = request.files.get("file") or abort(400)
+    try:
+        item = library.add(VAULT, f.filename or "book.pdf", f.read(), request.form.get("title", ""), request.form.get("task", ""))
+    except ValueError as e:
+        abort(400, str(e))
+    index_library()
+    return jsonify(item)
+
+
+@app.post("/api/library/attach")
+def api_library_attach():
+    b = request.get_json()
+    try:
+        library.attach(VAULT, str(b["file"]), str(b["task"]), bool(b.get("on", True)))
+    except FileNotFoundError:
+        abort(404)
+    return jsonify({"ok": True})
+
+
+@app.get("/api/library/search")
+def api_library_search():
+    q = request.args.get("q", "")
+    return jsonify([{"path": h["path"], "page": h["page"], "text": " ".join(h["text"].split())[:300]}
+                    for h in library.search(q, k=12)] if q.strip() else [])
+
+
 def project_dir(d: str) -> Path:
     p = safe_path(d)
     if p.parent != VAULT / projects.ROOT or not (p / "README.md").exists():
@@ -2018,9 +2072,14 @@ def api_chat():
         + vault_index.context(msg, focus or "") + topic_history_for(msg, focus or "") \
         + (f"({mode})\n" if mode else "") + (f"(Module in focus: {focus}.) " if focus else "") \
         + (f"({str(d['about'])[:6000]})\n" if d.get("about") else "") + msg
+    note = None
+    if d.get("note_task"):    # a roadmap task's chat: kept in its note (created on the first message)
+        note = rel(roadmap_note(str(d["note_task"]), create=True))
+    elif str(d.get("note") or "").startswith("Projects/") and str(d["note"]).endswith(".md"):
+        note = rel(safe_path(str(d["note"])))
     jid = start_job(msg[:60], prompt, kind="chat", context=f"chat:{chat_id}", resume=resume,
                     system="tutor", chat_id=chat_id, on_done="append_chat_transcript",
-                    extra={"user_message": msg})
+                    extra={"user_message": msg, "note": note})
     first = prev[0] if prev else None
     JOBS[jid]["chat_file"] = first["chat_file"] if first else f"{dt.datetime.now():%Y-%m-%d %H%M} {slug(msg, 40)}"
     JOBS[jid]["user_message"] = msg
