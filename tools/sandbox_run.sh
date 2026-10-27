@@ -13,13 +13,20 @@ WORK=$(mktemp -d /tmp/sbx.XXXXXX)
 trap 'rm -rf "$WORK"' EXIT
 cp -r "$SRC"/. "$WORK"/
 [ "${4:-}" = hidden ] || rm -rf "$WORK/.tests"
-rm -rf "$WORK/.pytest_cache" "$WORK/__pycache__" "$WORK/.runs.log"
-cp -r "$PYLIB" "$WORK/.pylib"
-export WORK CMD SBX_TIME SBX_MEM SBX_CPU   # limits: practice defaults; projects pass longer ones
+rm -rf "$WORK/.pytest_cache" "$WORK/__pycache__" "$WORK/.runs.log" "$WORK/.git"
+# Python libraries: copied once into WSL's own disk (re-copied only when the folder changes), then mounted
+# read-only inside the sandbox. Copying 140 MB of NumPy/Matplotlib into every run took ~45 s.
+LIB="/var/tmp/sbx-libs/$(basename "$PYLIB")"
+STAMP=$(ls -la --time-style=+%s "$PYLIB" | md5sum | cut -c1-12)
+if [ ! -f "$LIB/.stamp-$STAMP" ]; then
+  rm -rf "$LIB"; mkdir -p "$LIB"; cp -r "$PYLIB"/. "$LIB"/; touch "$LIB/.stamp-$STAMP"
+fi
+export WORK CMD LIB SBX_TIME SBX_MEM SBX_CPU   # limits: practice defaults; projects pass longer ones
 unshare -rnm sh -c '
   mount -t tmpfs -o size=1m none /mnt
   mount -t tmpfs -o size=1m none /home 2>/dev/null || true
+  mount --bind "$LIB" "$LIB" && mount -o remount,bind,ro "$LIB"
   cd "$WORK"
-  PYTHONPATH="$WORK/.pylib" PYTHONDONTWRITEBYTECODE=1 HOME="$WORK" \
+  PYTHONPATH="$LIB" PYTHONDONTWRITEBYTECODE=1 HOME="$WORK" MPLBACKEND=Agg \
     timeout -k 2 "${SBX_TIME:-30}" prlimit --as="${SBX_MEM:-2000000000}" --fsize=50000000 --nproc=256 --cpu="${SBX_CPU:-25}" sh -c "$CMD"
 '
