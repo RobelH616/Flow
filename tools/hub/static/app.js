@@ -68,6 +68,11 @@ const ICON_PATHS = {
   arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   map: '<path d="M14.1 6.3 9.9 3.7a2 2 0 0 0-1.8 0L3.6 6A1 1 0 0 0 3 7v13a1 1 0 0 0 1.4.9l4.7-2.3a2 2 0 0 1 1.8 0l4.2 2.6a2 2 0 0 0 1.8 0l4.5-2.3A1 1 0 0 0 21 18V5a1 1 0 0 0-1.4-.9l-4.7 2.3a2 2 0 0 1-1.8-.1z"/><path d="M15 5.8v15M9 3.2v15"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
+  book: '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>',
+  tree: '<path d="M12 22v-7"/><path d="M8 15h8l-2.5-3.5H16L12 5l-4 6.5h2.5z"/><path d="M12 5 9 2.5M12 5l3-2.5"/>',
+  trophy: '<path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/>',
+  branch: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9a6 6 0 0 1-6 6H6"/>',
+  flame: '<path d="M12 22c4 0 7-3 7-7 0-4-3-6-4-9-1 2-2 3-4 3 0-2-1-4-2-6-2 3-4 6-4 12 0 4 3 7 7 7z"/>',
 };
 const icon = (name, size = 16) => `<svg class="i" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name] || ""}</svg>`; // bumps on every navigation so stale pollers stop
 
@@ -1535,10 +1540,11 @@ async function pageRoadmap() {
 // ---------------------------------------------------------------- One roadmap task in depth (its Obsidian note: guide, steps, resources)
 async function pageRmTask() {
   const i = +qs().get("i");
-  const [d, ps] = await Promise.all([api(`/api/roadmap/task?i=${i}`), api("/api/projects")]);
+  const [d, ps, lib] = await Promise.all([api(`/api/roadmap/task?i=${i}`), api("/api/projects"), api("/api/library")]);
+  const books = lib.filter((b) => b.tasks.includes(d.task.text));
   const t = d.task, p = rmIsBuild(t) ? rmProjOf(ps, t) : null;
   // the steps get their own tickable card, so the note body is shown without them (and without its title lines)
-  const body = d.content.replace(/^# .*\n+(From the \[\[Roadmap\]\].*\n+)?/, "").replace(/^## Steps\n[\s\S]*?(?=^## |(?![\s\S]))/m, "");
+  const body = d.content.replace(/^# .*\n+(From the \[\[Roadmap\]\].*\n+)?/, "").replace(/^## Steps\n[\s\S]*?(?=^## |(?![\s\S]))/m, "").replace(/^## Mentor chats\n[\s\S]*$/m, "");
   const done = d.steps.filter((s) => s.done).length;
   view.innerHTML = `<div id="rmt">
     <div class="seqbar small"><a href="#/roadmap">Roadmap</a><span class="faint">· ${esc(t.h2)}${t.h3 ? " · " + esc(t.h3) : ""} · ${d.pos[0]} of ${d.pos[1]}</span>
@@ -1555,7 +1561,12 @@ async function pageRmTask() {
           <div class="composer"><textarea id="rmt-ask" rows="2" placeholder="What should be different?"></textarea><button id="rmt-redo">Rewrite</button></div></details>` : ""}
       </div>
       <div class="stack rm-side"><div class="card rm-chat"><div class="head"><h2>Mentor</h2></div>
-        <div class="small muted" style="margin:-6px 0 8px">Knows this task and its deep dive. Same thread as the task's Chat button on the Roadmap.</div><div id="rmt-chat"></div></div></div>
+        <div class="small muted" style="margin:-6px 0 8px">Knows this task, its deep dive and your books for it. Every chat is saved in this task's Obsidian note.</div><div id="rmt-chat"></div></div>
+        <div class="card"><div class="head"><h2>Books & reading</h2><a class="small" href="#/library">Library</a></div>
+          ${books.length ? `<ul class="list small">${books.map((b) => `<li><a href="${fileUrl(b.path)}" target="_blank" rel="noopener">${fileIcon(b.file)} ${esc(b.title)}</a><button class="ghost small" data-unbook="${esc(b.file)}" title="Detach from this task">${icon("x", 12)}</button></li>`).join("")}</ul>`
+            : `<p class="small muted" style="margin:0 0 8px">Add the book or PDF you're using for this. The mentor can then read and cite it, and the Library search finds it.</p>`}
+          <div class="row"><label class="btn ghost small">${icon("file", 13)} Upload<input type="file" id="rmt-up" accept=".pdf,.txt,.md,.html,.htm,.epub" hidden></label>
+            ${lib.some((b) => !books.includes(b)) ? `<select id="rmt-pick" class="small"><option value="">Attach from library…</option>${lib.filter((b) => !books.includes(b)).map((b) => `<option value="${esc(b.file)}">${esc(b.title)}</option>`).join("")}</select>` : ""}</div></div></div>
     </div></div>`;
   const g = $("#rmt-guide");
   const runGuide = (jid) => jobCard(g, jid, { onDone: () => route() });
@@ -1571,6 +1582,14 @@ async function pageRmTask() {
     const ask = $("#rmt-ask").value.trim(); if (!ask) return $("#rmt-ask").focus();
     runGuide((await api("/api/roadmap/deepen", { i: t.i, text: t.text, ask })).job); g.scrollIntoView({ behavior: "smooth" });
   });
+  $("#rmt-up").onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    toast(`Uploading ${f.name}…`);
+    try { await uploadBook(f, t.text); toast("Added: it's being indexed so the mentor can search it"); route(); }
+    catch (err) { toast(err.message, 5000); }
+  };
+  $("#rmt-pick") && ($("#rmt-pick").onchange = async (e) => { if (e.target.value) { await api("/api/library/attach", { file: e.target.value, task: t.text }); route(); } });
+  $$("[data-unbook]").forEach((b) => (b.onclick = async () => { await api("/api/library/attach", { file: b.dataset.unbook, task: t.text, on: false }); route(); }));
   $("#rmt-done").onchange = async (e) => {
     try { await api("/api/roadmap/toggle", { index: t.i, text: t.text, done: e.target.checked }); }
     catch (err) { toast("The roadmap was edited in Obsidian: reloaded", 4000); route(); }
@@ -1587,7 +1606,7 @@ async function pageRmTask() {
   chatPanel($("#rmt-chat"), {
     noteTask: t.text,
     key: "rm:" + rmHash(rmPlain(t.text)), mode: "project",
-    about: async () => `Roadmap task (${"Progress/Roadmap.md"}, under "${t.h2}${t.h3 ? " / " + t.h3 : ""}"): ${t.text}. Its deep-dive note is ${d.note} (read it; if the student asks to change the guide or steps, edit that note). Degree marks come first: fit roadmap work around coursework and exams.`,
+    about: async () => `Roadmap task (${"Progress/Roadmap.md"}, under "${t.h2}${t.h3 ? " / " + t.h3 : ""}"): ${t.text}. Its deep-dive note is ${d.note} (read it; if the student asks to change the guide or steps, edit that note).${books.length ? ` Their books for it (read the relevant pages with Read, or search them with \`python tools/library.py --search "<terms>"\`): ${books.map((b) => b.path).join(", ")}.` : ""} Degree marks come first: fit roadmap work around coursework and exams.`,
     starters: d.has_guide ? ["Explain the first step in more depth", "I'm stuck on a step", "Quiz me on the Check yourself questions", "Fit this into my week"]
       : ["How do I start this?", "What should I read or watch first?", "How does this help my master's application?"],
     empty: "Ask about this task: the mentor has read its deep dive.",
@@ -1595,6 +1614,44 @@ async function pageRmTask() {
   document.onkeydown = (e) => { if (location.hash.startsWith("#/rmtask") && !e.target.closest("input,textarea,[contenteditable]")) {
     if (e.key === "ArrowLeft" && d.prev !== null) location.hash = `#/rmtask?i=${d.prev}`;
     if (e.key === "ArrowRight" && d.next !== null) location.hash = `#/rmtask?i=${d.next}`; } };
+}
+
+// ---------------------------------------------------------------- Library: the student's own books (Library/, page-indexed)
+async function uploadBook(file, task = "") {
+  const fd = new FormData(); fd.append("file", file); if (task) fd.append("task", task);
+  const res = await fetch("/api/library/upload", { method: "POST", body: fd });
+  if (!res.ok) throw new Error((await res.text()).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 160));
+  return res.json();
+}
+async function pageLibrary() {
+  const [lib, rm] = await Promise.all([api("/api/library"), api("/api/roadmap").catch(() => ({ tasks: [] }))]);
+  const taskLink = (txt) => { const t = (rm.tasks || []).find((x) => x.text === txt); return t ? `<a href="#/rmtask?i=${t.i}">${esc(rmPlain(txt).slice(0, 60))}</a>` : esc(rmPlain(txt).slice(0, 60)); };
+  view.innerHTML = `<div class="head page-head"><div><div class="eyebrow">Your books and reading</div><h1>Library</h1></div></div>
+    <p class="small muted" style="margin-top:-12px;max-width:720px">PDFs and saved pages of the books you're reading for the roadmap (free online editions like <em>Mathematics for Machine Learning</em> or <em>Understanding Deep Learning</em>). Every page is indexed, so you can search here, and the mentor can read and cite them. Attach a book to a roadmap task from that task's page. Files stay on this PC (<code>Library/</code>, not in git).</p>
+    <label class="dropzone card" id="lib-drop">${icon("book", 22)}<div><b>Drop a PDF here</b> or click to choose<div class="small faint">.pdf, .txt, .md, .html, .epub · up to 200 MB</div></div><input type="file" id="lib-up" accept=".pdf,.txt,.md,.html,.htm,.epub" multiple hidden></label>
+    <div class="composer" style="margin:14px 0"><input id="lib-q" placeholder="Search inside your books, e.g. chain rule backpropagation" style="flex:1"><button id="lib-go">Search</button></div>
+    <div id="lib-hits"></div>
+    <div class="card"><div class="head"><h2>Books</h2><span class="pill">${lib.length}</span></div>
+      ${lib.length ? `<ul class="list">${lib.map((b) => `<li><a href="${fileUrl(b.path)}" target="_blank" rel="noopener">${fileIcon(b.file)} ${esc(b.title)}</a>
+        <span class="small faint">${b.tasks.length ? b.tasks.map(taskLink).join(" · ") : "not attached to a task"} · added ${esc(b.added || "")}</span></li>`).join("")}</ul>`
+        : '<p class="small muted" style="margin:0">Nothing yet. Drop in the first book you\'re using.</p>'}</div>`;
+  const up = async (files) => {
+    for (const f of files) { toast(`Uploading ${f.name}…`); try { await uploadBook(f); } catch (e) { return toast(e.message, 5000); } }
+    toast("Added: indexing in the background, searchable in a minute or two"); route();
+  };
+  $("#lib-up").onchange = (e) => up([...e.target.files]);
+  const dz = $("#lib-drop");
+  dz.ondragover = (e) => { e.preventDefault(); dz.classList.add("over"); };
+  dz.ondragleave = () => dz.classList.remove("over");
+  dz.ondrop = (e) => { e.preventDefault(); dz.classList.remove("over"); up([...e.dataTransfer.files]); };
+  const search = async () => {
+    const q = $("#lib-q").value.trim(); if (!q) return;
+    const hits = await api(`/api/library/search?q=${encodeURIComponent(q)}`);
+    $("#lib-hits").innerHTML = `<div class="card" style="margin-bottom:14px"><div class="head"><h2>Results</h2><span class="pill">${hits.length}</span></div>
+      ${hits.length ? `<ul class="list">${hits.map((h) => `<li style="display:block"><a href="${fileUrl(h.path)}#page=${h.page}" target="_blank" rel="noopener"><b>${esc(h.path.split("/").pop())}</b> p.${h.page}</a><div class="small muted">${esc(h.text)}</div></li>`).join("")}</ul>` : '<p class="small muted" style="margin:0">No matches (new books take a minute or two to index).</p>'}</div>`;
+  };
+  $("#lib-go").onclick = search;
+  $("#lib-q").onkeydown = (e) => { if (e.key === "Enter") search(); };
 }
 
 // ---------------------------------------------------------------- Project workspace: milestones, files + editor + run, mentor chat
