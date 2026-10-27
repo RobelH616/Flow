@@ -1435,11 +1435,16 @@ async function chatPanel(el, opts) {
 }
 
 // ---------------------------------------------------------------- Master's roadmap (Progress/Roadmap.md is the source; ticks save back to it)
+const rmHash = (s) => [...s].reduce((h, c) => (Math.imul(31, h) + c.charCodeAt(0)) | 0, 0).toString(36);
+const rmPlain = (t) => t.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, "");
+const rmProjTitle = (t) => { const m = rmPlain(t).match(/^\s*\d+\s*·\s*([^(]+?)\s*(\(|$)/); return (m ? m[1] : rmPlain(t).split(/[:;(]/)[0]).trim().slice(0, 70); };
+const rmIsBuild = (t) => t.h2 === "Project ladder" || /\b(build|project \d|from scratch|reproduce|fine-tune|kaggle|implement)\b/i.test(t.text);
+const rmProjOf = (ps, t) => ps.find((p) => p.from_task && rmPlain(p.from_task) === rmPlain(t.text)) || ps.find((p) => p.title === rmProjTitle(t.text));
+// the task's text as a link to its deep-dive page (inner links in the task stay clickable on that page instead)
+const rmLink = (t) => `<a class="rm-link" href="#/rmtask?i=${t.i}">${window.marked.parseInline(rmPlain(t.text))}</a>`;
+
 async function pageRoadmap() {
-  const hash = (s) => [...s].reduce((h, c) => (Math.imul(31, h) + c.charCodeAt(0)) | 0, 0).toString(36);
-  const plain = (t) => t.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, "");
-  const projTitle = (t) => { const m = plain(t).match(/^\s*\d+\s*·\s*([^(]+?)\s*(\(|$)/); return (m ? m[1] : plain(t).split(/[:;(]/)[0]).trim().slice(0, 70); };
-  const isBuild = (t) => t.h2 === "Project ladder" || /\b(build|project \d|from scratch|reproduce|fine-tune|kaggle|implement)\b/i.test(t.text);
+  const hash = rmHash, plain = rmPlain, projTitle = rmProjTitle, isBuild = rmIsBuild;
   let r, ps, focus = store.get("rm-focus", null);
 
   const draw = async () => {
@@ -1448,12 +1453,12 @@ async function pageRoadmap() {
     const done = r.tasks.filter((t) => t.done).length, total = r.tasks.length;
     const now = r.terms.find((t) => t.state === "now") || r.terms.find((t) => t.state === "ahead");
     const daysLeft = now ? Math.max(0, Math.ceil((new Date(now.to + "T23:59:59") - new Date()) / 864e5)) : 0;
-    const projOf = (t) => ps.find((p) => p.from_task && plain(p.from_task) === plain(t.text)) || ps.find((p) => p.title === projTitle(t.text));
+    const projOf = (t) => rmProjOf(ps, t);
     const row = (t) => {
       const p = isBuild(t) ? projOf(t) : null;
       return `<li class="rm-row ${t.done ? "done" : ""} ${focus && focus.i === t.i ? "focus" : ""}" data-ti="${t.i}">
         <input type="checkbox" aria-label="Done" data-tick="${t.i}" ${t.done ? "checked" : ""}>
-        <div class="rm-text">${window.marked.parseInline(t.text)}${p ? `<div class="small faint">${icon("code", 12)} ${esc(p.title)} · ${p.done}/${p.milestones} milestones</div>` : ""}</div>
+        <div class="rm-text">${rmLink(t)}${t.guide ? ` <span class="pill small" title="Deep dive written: open it">deep dive</span>` : ""}${p ?`<div class="small faint">${icon("code", 12)} ${esc(p.title)} · ${p.done}/${p.milestones} milestones</div>` : ""}</div>
         <div class="rm-acts"><button class="ghost small" data-chat="${t.i}" title="Chat about this with the mentor">${icon("tutor", 13)}<span>Chat</span></button>
           <button class="ghost small" data-note="${t.i}" title="Notes for this in Obsidian">${icon("file", 13)}<span>Notes</span></button>
           ${isBuild(t) ? (p ? `<a class="btn small" href="#/project?dir=${encodeURIComponent(p.dir)}">${icon("code", 13)}<span>Open</span></a>` : `<button class="small" data-build="${t.i}">${icon("code", 13)}<span>Build</span></button>`) : ""}</div></li>`;
@@ -1472,6 +1477,7 @@ async function pageRoadmap() {
       <div class="rm-grid">
         <div class="stack">
           <div class="card"><div class="head"><h2>${selTerm ? esc(selTerm.heading) : "Term"}</h2>${selTerm && selTerm.state === "now" ? `<span class="small faint">${daysLeft} days left</span>` : ""}</div>
+            <p class="small faint" style="margin:-8px 0 4px">Click any task to go in depth: guide, steps, resources and a mentor for it.</p>
             <ul class="rm-list">${termTasks.map(row).join("") || '<li class="empty">Nothing listed for this term.</li>'}</ul></div>
           ${groups.map((g) => `<details class="card rm-sec" ${store.get("rm-open-" + g.k, g.h2 === "Project ladder") ? "open" : ""} data-k="${esc(g.k)}"><summary><b>${esc(g.k)}</b><span class="small faint">${g.ts.filter((t) => t.done).length}/${g.ts.length}</span></summary>
             <ul class="rm-list">${g.ts.map(row).join("")}</ul></details>`).join("")}
@@ -1515,6 +1521,70 @@ async function pageRoadmap() {
     });
   };
   await draw();
+}
+
+// ---------------------------------------------------------------- One roadmap task in depth (its Obsidian note: guide, steps, resources)
+async function pageRmTask() {
+  const i = +qs().get("i");
+  const [d, ps] = await Promise.all([api(`/api/roadmap/task?i=${i}`), api("/api/projects")]);
+  const t = d.task, p = rmIsBuild(t) ? rmProjOf(ps, t) : null;
+  // the steps get their own tickable card, so the note body is shown without them (and without its title lines)
+  const body = d.content.replace(/^# .*\n+(From the \[\[Roadmap\]\].*\n+)?/, "").replace(/^## Steps\n[\s\S]*?(?=^## |(?![\s\S]))/m, "");
+  const done = d.steps.filter((s) => s.done).length;
+  view.innerHTML = `<div id="rmt">
+    <div class="seqbar small"><a href="#/roadmap">Roadmap</a><span class="faint">· ${esc(t.h2)}${t.h3 ? " · " + esc(t.h3) : ""} · ${d.pos[0]} of ${d.pos[1]}</span>
+      <span class="seqbar-btns">${d.prev !== null ? `<a class="btn ghost" href="#/rmtask?i=${d.prev}" title="Previous (←)">←</a>` : ""}${d.next !== null ? `<a class="btn ghost" href="#/rmtask?i=${d.next}" title="Next (→)">→</a>` : ""}</span></div>
+    <div class="head page-head"><label class="rmt-title"><input type="checkbox" id="rmt-done" ${t.done ? "checked" : ""} aria-label="Done"><h1>${window.marked.parseInline(t.text)}</h1></label>
+      <div class="row">${rmIsBuild(t) ? (p ? `<a class="btn primary" href="#/project?dir=${encodeURIComponent(p.dir)}">${icon("code", 14)} Open project</a>` : `<button class="primary" id="rmt-build">${icon("code", 14)} Build it</button>`) : ""}
+        ${d.exists && ON_PC ? `<a class="btn ghost" href="${obsidianLink(d.note)}">Edit in Obsidian</a>` : ""}</div></div>
+    <div class="rm-grid">
+      <div class="stack">
+        ${d.steps.length ? `<div class="card"><div class="head"><h2>Steps</h2><span class="small faint">${done} of ${d.steps.length}</span></div>
+          <ul class="rm-list">${d.steps.map((s) => `<li class="rm-row ${s.done ? "done" : ""}"><input type="checkbox" data-step="${s.i}" ${s.done ? "checked" : ""} aria-label="Done"><div class="rm-text">${window.marked.parseInline(s.text)}</div></li>`).join("")}</ul></div>` : ""}
+        <div class="card"><div id="rmt-guide"></div></div>
+        ${d.has_guide ? `<details class="card"><summary><b>Change the deep dive</b></summary><p class="small muted">Say what to change (e.g. "more maths", "shorter steps", "only free resources"). It's rewritten in the same note; your Notes and Takeaways stay.</p>
+          <div class="composer"><textarea id="rmt-ask" rows="2" placeholder="What should be different?"></textarea><button id="rmt-redo">Rewrite</button></div></details>` : ""}
+      </div>
+      <div class="stack rm-side"><div class="card rm-chat"><div class="head"><h2>Mentor</h2></div>
+        <div class="small muted" style="margin:-6px 0 8px">Knows this task and its deep dive. Same thread as the task's Chat button on the Roadmap.</div><div id="rmt-chat"></div></div></div>
+    </div></div>`;
+  const g = $("#rmt-guide");
+  const runGuide = (jid) => jobCard(g, jid, { onDone: () => route() });
+  if (d.job) runGuide(d.job);
+  else if (d.has_guide) renderMd(body, g);
+  else {
+    g.innerHTML = `<div class="empty"><p><b>No deep dive yet.</b> Claude writes one into this task's Obsidian note: what it is and why it matters for your application, steps with a "done when" test each, checked resources, and questions to test yourself. It builds on what's already in your vault and is written once, then kept.</p>
+      <button class="primary" id="rmt-go">${icon("bulb", 14)} Write the deep dive</button></div>${body.trim() ? `<div id="rmt-body"></div>` : ""}`;
+    if (body.trim()) renderMd(body, $("#rmt-body"));
+    $("#rmt-go").onclick = async () => runGuide((await api("/api/roadmap/deepen", { i: t.i, text: t.text })).job);
+  }
+  $("#rmt-redo") && ($("#rmt-redo").onclick = async () => {
+    const ask = $("#rmt-ask").value.trim(); if (!ask) return $("#rmt-ask").focus();
+    runGuide((await api("/api/roadmap/deepen", { i: t.i, text: t.text, ask })).job); g.scrollIntoView({ behavior: "smooth" });
+  });
+  $("#rmt-done").onchange = async (e) => {
+    try { await api("/api/roadmap/toggle", { index: t.i, text: t.text, done: e.target.checked }); }
+    catch (err) { toast("The roadmap was edited in Obsidian: reloaded", 4000); route(); }
+  };
+  $$("[data-step]").forEach((b) => (b.onchange = async () => {
+    const s = d.steps.find((x) => x.i === +b.dataset.step);
+    try { await api("/api/roadmap/step", { path: d.note, index: s.i, text: s.text, done: b.checked }); b.closest("li").classList.toggle("done", b.checked); }
+    catch { toast("The note was edited in Obsidian: reloaded", 4000); route(); }
+  }));
+  $("#rmt-build") && ($("#rmt-build").onclick = async () => {
+    const np = await api("/api/project/new", { title: rmProjTitle(t.text), from_task: t.text, language: "python" });
+    location.hash = `#/project?dir=${encodeURIComponent(np.dir)}`;
+  });
+  chatPanel($("#rmt-chat"), {
+    key: "rm:" + rmHash(rmPlain(t.text)), mode: "project",
+    about: async () => `Roadmap task (${"Progress/Roadmap.md"}, under "${t.h2}${t.h3 ? " / " + t.h3 : ""}"): ${t.text}. Its deep-dive note is ${d.note} (read it; if the student asks to change the guide or steps, edit that note). Degree marks come first: fit roadmap work around coursework and exams.`,
+    starters: d.has_guide ? ["Explain the first step in more depth", "I'm stuck on a step", "Quiz me on the Check yourself questions", "Fit this into my week"]
+      : ["How do I start this?", "What should I read or watch first?", "How does this help my master's application?"],
+    empty: "Ask about this task: the mentor has read its deep dive.",
+  });
+  document.onkeydown = (e) => { if (location.hash.startsWith("#/rmtask") && !e.target.closest("input,textarea,[contenteditable]")) {
+    if (e.key === "ArrowLeft" && d.prev !== null) location.hash = `#/rmtask?i=${d.prev}`;
+    if (e.key === "ArrowRight" && d.next !== null) location.hash = `#/rmtask?i=${d.next}`; } };
 }
 
 // ---------------------------------------------------------------- Project workspace: milestones, files + editor + run, mentor chat
@@ -1657,9 +1727,9 @@ async function pageUsage() {
 }
 loadUsage(); setInterval(loadUsage, 60000);
 
-const routes = { project: pageProject, "notes-sheet": pageNotesSheet, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, roadmap: pageRoadmap, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
+const routes = { rmtask: pageRmTask, project: pageProject, "notes-sheet": pageNotesSheet, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, roadmap: pageRoadmap, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
   code: pageCode, problem: pageProblem, tutor: pageTutor, cards: pageCards, activity: pageActivity };
-const tabOf = { project: "roadmap", worksheet: "topics", topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
+const tabOf = { rmtask: "roadmap", project: "roadmap", worksheet: "topics", topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
 async function route() {
   alive++;
   const name = (location.hash.replace(/^#\//, "").split("?")[0]) || "home";

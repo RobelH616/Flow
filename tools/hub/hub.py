@@ -564,7 +564,7 @@ def launch(job_id: str):
     job = JOBS[job_id]
     job["before"] = HISTORY.checkpoint(f"Before: {job['title']}")
     cmd = [CLAUDE, "-p", job["prompt"], "--model", MODEL, "--output-format", "stream-json", "--verbose",
-           "--include-partial-messages", "--allowedTools", *ALLOWED_TOOLS]
+           "--include-partial-messages", "--allowedTools", *ALLOWED_TOOLS, *job.get("tools", [])]
     if job.get("system"):
         cmd += ["--append-system-prompt", SYSTEM_PROMPTS[job["system"]]]
     if job.get("resume"):
@@ -851,6 +851,11 @@ def api_skills():
 
 
 
+def has_guide(text: str) -> bool:
+    p = roadmap_note(text)
+    return p.exists() and "\n## Guide" in p.read_text(encoding="utf-8")
+
+
 @app.get("/api/roadmap")
 def api_roadmap():
     """The master's roadmap note, its tasks in order, progress per section and which term is now."""
@@ -862,7 +867,7 @@ def api_roadmap():
     terms, now = roadmap.terms(post.get("terms"), ts)
     return jsonify({"exists": True, "path": roadmap.NOTE, "title": str(post.get("title") or p.stem),
                     "goal": str(post.get("goal") or ""), "content": post.content,
-                    "tasks": [{k: t[k] for k in ("i", "text", "done", "h2", "h3")} for t in ts],
+                    "tasks": [{k: t[k] for k in ("i", "text", "done", "h2", "h3")} | {"guide": has_guide(t["text"])} for t in ts],
                     "sections": roadmap.sections(ts), "terms": terms, "now": now})
 
 
@@ -878,19 +883,96 @@ def api_roadmap_toggle():
     return jsonify({"ok": True})
 
 
-@app.post("/api/roadmap/note")
-def api_roadmap_note():
-    """An Obsidian note for one roadmap task (reading notes, paper summaries, plans), created on first use."""
-    text = str(request.get_json()["text"]).strip()
-    title = re.sub(r"[*_`]", "", re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text))
+def roadmap_note(text: str, create: bool = False) -> Path:
+    """The Obsidian note for one roadmap task (deep-dive guide, steps, reading notes), created on request."""
+    title = re.sub(r"[*_`]", "", re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text.strip()))
     name = slug(re.split(r"[:(·]| - ", title)[0].strip() or title, 70)
     p = VAULT / "Roadmap notes" / f"{name}.md"
-    if not p.exists():
+    if create and not p.exists():
         p.parent.mkdir(exist_ok=True)
         p.write_text(f"---\ntags: [roadmap-note]\ntask: \"{title.replace(chr(34), chr(39))}\"\nroadmap: \"[[Roadmap]]\"\n"
                      f"created: {dt.date.today()}\n---\n# {name}\n\nFrom the [[Roadmap]]: {title}\n\n## Notes\n\n## Takeaways\n",
                      encoding="utf-8")
-    return jsonify({"path": rel(p)})
+    return p
+
+
+@app.post("/api/roadmap/note")
+def api_roadmap_note():
+    """An Obsidian note for one roadmap task (reading notes, paper summaries, plans), created on first use."""
+    return jsonify({"path": rel(roadmap_note(str(request.get_json()["text"]), create=True))})
+
+
+GUIDE_PROMPT = """Write the deep dive for one task on the student's AI/ML master's roadmap ({roadmap}), into the Obsidian note {note}.
+The task, under "{where}": {task}
+Read the roadmap note first (the goal, the term this sits in, what comes before and after it), then the task note, then run `python tools/vault_index.py "<terms>"` once for what the student already has in the vault (modules, concept notes and mastery, Projects/, other roadmap notes), so the guide starts from where they are now.{ask}
+Edit the note: keep its frontmatter (add `guide: {today}`), its title line and everything under `## Notes` and `## Takeaways` exactly as they are, and put these sections ABOVE `## Notes` (replace them if they already exist):
+## Guide
+In plain words: what this is, and why it matters for the master's application (which programmes care, and why). What "done well" looks like, concretely. Prerequisites, linked to their own vault notes as [[Note]] where those exist. An honest time estimate (hours per week alongside the degree). How it connects to their Bristol modules. The traps people fall into.
+## Steps
+5-10 checkbox items `- [ ] ...` in order, each small enough for one or two sessions and ending with a "done when ..." test they can check themselves. For build tasks the core code is theirs to write: steps say what to build and how to test it, never the code.
+## Resources
+The best 3-6 resources (courses, book chapters, lectures, papers, docs): what to use each for and roughly how long. Confirm every link with WebSearch/WebFetch before including it, and leave out any you couldn't confirm. Prefer free, official sources.
+## Check yourself
+3-5 questions that show they've really understood it (no answers).
+Tight and skimmable, no filler. Degree marks come first: say how to fit this around coursework and exams. Don't create other files. Reply with two lines: what you wrote, and the first step to take."""
+
+
+def guide_job(ctx: str) -> str | None:
+    return next((j["id"] for j in JOBS.values() if j.get("context") == ctx and j["status"] == "running"), None)
+
+
+@app.get("/api/roadmap/task")
+def api_roadmap_task():
+    """One roadmap task in depth: its note (guide, steps, resources), the steps' progress, and a guide job if one is running."""
+    ts = roadmap.tasks((VAULT / roadmap.NOTE).read_text(encoding="utf-8"))
+    i = int(request.args.get("i", -1))
+    if not 0 <= i < len(ts):
+        abort(404)
+    t = {k: ts[i][k] for k in ("i", "text", "done", "h2", "h3")}
+    same = [x for x in ts if (x["h2"], x["h3"]) == (t["h2"], t["h3"])]
+    k = [x["i"] for x in same].index(i)
+    p = roadmap_note(t["text"])
+    raw = p.read_text(encoding="utf-8") if p.exists() else ""
+    steps = [{f: x[f] for f in ("i", "text", "done")} for x in roadmap.tasks(raw) if x["h2"] == "Steps"]
+    note = f"Roadmap notes/{p.name}"
+    return jsonify({"task": t, "note": note, "exists": p.exists(), "content": load(p).content if raw else "",
+                    "has_guide": "\n## Guide" in raw, "steps": steps, "job": guide_job(f"rmguide:{note}"),
+                    "prev": same[k - 1]["i"] if k else None, "next": same[k + 1]["i"] if k + 1 < len(same) else None,
+                    "pos": [k + 1, len(same)]})
+
+
+@app.post("/api/roadmap/deepen")
+def api_roadmap_deepen():
+    """Claude writes the task's deep-dive guide into its Obsidian note (or rewrites it the way the student asks)."""
+    b = request.get_json()
+    ts = roadmap.tasks((VAULT / roadmap.NOTE).read_text(encoding="utf-8"))
+    t = next((x for x in ts if x["i"] == int(b["i"]) and x["text"] == str(b["text"]).strip()), None)
+    if not t:
+        abort(409, "The roadmap changed since this page loaded.")
+    p = roadmap_note(t["text"], create=True)
+    ctx = f"rmguide:{rel(p)}"
+    if jid := guide_job(ctx):
+        return jsonify({"job": jid})
+    ask = str(b.get("ask") or "").strip()[:1000]
+    prompt = GUIDE_PROMPT.format(roadmap=roadmap.NOTE, note=rel(p), where=t["h2"] + (" / " + t["h3"] if t["h3"] else ""),
+                                 task=t["text"], today=dt.date.today(),
+                                 ask=f"\nThe guide exists already; the student wants it changed: {ask}" if ask else "")
+    return jsonify({"job": start_job(f"Deep dive: {p.stem}", prompt, kind="roadmap_guide", context=ctx,
+                                     extra={"tools": ["WebSearch", "WebFetch"]})})
+
+
+@app.post("/api/roadmap/step")
+def api_roadmap_step():
+    """Tick a step in a task note's ## Steps (saved in Obsidian)."""
+    b = request.get_json(force=True)
+    p = safe_path(str(b["path"]))
+    if not rel(p).startswith("Roadmap notes/"):
+        abort(400)
+    try:
+        roadmap.toggle(p, int(b["index"]), str(b["text"]), bool(b["done"]))
+    except roadmap.Conflict as e:
+        abort(409, str(e))
+    return jsonify({"ok": True})
 
 
 # ---------------------------------------------------------------- Projects (the student's own builds; tools/projects.py)
@@ -1983,7 +2065,7 @@ def api_job_retry(jid):
         return api_sync()
     new = start_job(j["title"], j["prompt"], j["kind"], j.get("context", ""), resume=j.get("resume"),
                     system=j.get("system"), chat_id=j.get("chat_id"), on_done=j.get("on_done"),
-                    extra={k: j[k] for k in ("user_message", "chat_file") if k in j})
+                    extra={k: j[k] for k in ("user_message", "chat_file", "tools") if k in j})
     j["retried_as"] = new
     save_jobs()
     return jsonify({"job": new})
