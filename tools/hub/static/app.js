@@ -1057,7 +1057,7 @@ async function problemBrowser(el, site, siteName, siteLangs, lang, title = "All 
       <div class="rm-text"><a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.title)} ${icon("external", 11)}</a>
         <span class="small faint">${esc(i.meta)}${i.tags.length ? " · " + i.tags.slice(0, 4).map(esc).join(", ") : ""}</span></div>
       <div class="rm-acts" style="opacity:1">${i.ws ? `<a class="btn small" href="#/project?dir=${encodeURIComponent(i.ws.dir)}">${icon("code", 13)} Open</a>`
-        : `<button class="ghost small" data-pbw="${esc(i.id)}" data-title="${esc(i.title)}" data-url="${esc(i.url)}">${icon("code", 13)} Solve here</button>`}</div></li>`;
+        : `<button class="ghost small" data-pbw="${esc(i.id)}" data-title="${esc(i.title)}" data-url="${esc(i.url)}" data-tags="${esc([...i.tags, i.meta].join("|"))}">${icon("code", 13)} Solve here</button>`}</div></li>`;
   const fill = (ul, items) => {
     const shown = items.filter(keep);
     let n = 100;
@@ -1100,7 +1100,7 @@ async function problemBrowser(el, site, siteName, siteLangs, lang, title = "All 
   el.addEventListener("click", async (e) => {
     const b = e.target.closest("[data-pbw]"); if (!b) return;
     b.disabled = true;
-    try { const r = await api("/api/coding/workspace", { site, id: b.dataset.pbw, title: b.dataset.title, url: b.dataset.url, language }); location.hash = `#/project?dir=${encodeURIComponent(r.dir)}`; }
+    try { const r = await api("/api/coding/workspace", { site, id: b.dataset.pbw, title: b.dataset.title, url: b.dataset.url, language, tags: (b.dataset.tags || "").split("|").filter(Boolean) }); location.hash = `#/project?dir=${encodeURIComponent(r.dir)}`; }
     catch (err) { toast(err.message.replace(/^\d+ /, ""), 6000); b.disabled = false; }
   });
 }
@@ -1181,7 +1181,7 @@ async function pageCode() {
         <p class="small muted" style="margin-top:0">Solve it here, <b>Copy & submit</b> (copies your code and opens the site), then press <b>Accepted</b> when the site accepts it: that earns XP and links the problem from its course topics in Obsidian.</p>
         ${tracker.length ? `<ul class="list trk">${tracker.map((w) => trkRow(w)).join("")}</ul>`
           : '<p class="small faint" style="margin:0">Nothing yet: press Solve here on any LeetCode problem or site.</p>'}</div>`; },
-    github: () => `<div class="cols"><div class="card" id="cg-repo"><h2>${icon("branch", 15)} Your solutions on GitHub</h2><div class="small faint">Checking…</div></div>
+    github: () => `<div class="cols"><div class="stack" id="cg-repos"><div class="card"><h2>${icon("branch", 15)} Your solutions on GitHub</h2><div class="small faint">Checking…</div></div></div>
       <div class="card"><h2>Your GitHub</h2>${st.github ? `<div class="small" style="margin-bottom:8px"><a href="${st.github.url}" target="_blank" rel="noopener">${esc(st.github.login)} ${icon("external", 11)}</a> · ${st.github.public_repos} public repos</div>
         <ul class="list small">${st.github.repos.map((r) => `<li><a href="${r.url}" target="_blank" rel="noopener">${esc(r.name)}</a><span class="faint">${esc(r.lang)} · ${esc(r.pushed)}</span></li>`).join("") || '<li class="empty">No public repositories yet.</li>'}</ul>`
         : '<p class="small muted" style="margin:0">Add your GitHub username under Linked accounts (top of the page).</p>'}
@@ -1250,7 +1250,13 @@ async function pageCode() {
   }
   if ($("#pb")) { const sx = cur === "leetcode" ? { name: "LeetCode", langs: ["python", "c", "sql", "bash"] } : SITE_BY[cur];
     problemBrowser($("#pb"), cur, sx.name, sx.langs || ["python"], lang, cur === "leetcode" ? "All LeetCode problems" : "All problems"); }
-  if (cur === "github") drawRepoPanel($("#cg-repo"), "/api/coding/git", "/api/coding/git", {});
+  if (cur === "github") (async () => {   // one repository per site: leetcode-solutions, codeforces-solutions, …
+    const { sites } = await api("/api/coding/git"), box = $("#cg-repos");
+    if (!box) return;
+    box.innerHTML = sites.length ? sites.map((s) => `<div class="card" id="cg-repo-${esc(s.site)}"><h2>${icon("branch", 15)} ${esc(s.site_name)}</h2><div class="small faint">Checking…</div></div>`).join("")
+      : `<div class="card"><h2>${icon("branch", 15)} Your solutions on GitHub</h2><p class="small muted" style="margin:0">Each site gets its own repository once you've started a problem there (Solve here).</p></div>`;
+    sites.forEach((s) => drawRepoPanel($(`#cg-repo-${s.site}`), `/api/coding/git?site=${s.site}`, "/api/coding/git", { site: s.site }));
+  })();
 }
 
 // The GitHub steps for a repository: put it on GitHub → create the empty repo there → connect & push → commit / push
@@ -1259,10 +1265,10 @@ async function drawRepoPanel(box, statusUrl, actionBase, extra, { onReview, befo
   const g = await api(statusUrl);
   const redraw = () => drawRepoPanel(box, statusUrl, actionBase, extra, { onReview, beforeCommit });
   const act = async (a, body = {}) => { try { return await api(`${actionBase}/${a}`, { ...extra, ...body }); } catch (e) { toast(e.message.replace(/^\d+ /, ""), 8000); } };
-  const head = `<h2>${icon("branch", 15)} GitHub</h2>${g.shared ? `<p class="small faint" style="margin:-6px 0 8px">All your practice problems share one repository, <b>${esc(g.repo_name)}</b>.</p>` : ""}`;
+  const head = `<h2>${icon("branch", 15)} GitHub</h2>${g.site ? `<p class="small faint" style="margin:-6px 0 8px">All your ${esc(g.site_name)} solutions share one repository, <b>${esc(g.repo_name)}</b>.</p>` : ""}`;
   const typed = $("#g-msg", box)?.value || "";
   if (!g.repo) {
-    box.innerHTML = `${head}<p class="small muted" style="margin-top:0">Publish ${g.repo_name === "coding-practice" ? "all your solutions as one repository (with an index of every problem)" : "this as your own repository"}: commits, history and a link for your CV. Mentor chats (notes.md) and data/ stay private.</p><button class="primary small" data-g="init">Put on GitHub</button>`;
+    box.innerHTML = `${head}<p class="small muted" style="margin-top:0">Publish ${g.site ? `your ${esc(g.site_name)} solutions as one repository (with an index of every problem)` : "this as your own repository"}: commits, history and a link for your CV. Mentor chats (notes.md) and data/ stay private.</p><button class="primary small" data-g="init">Put on GitHub</button>`;
   } else if (!g.remote) {
     box.innerHTML = `${head}<ol class="small" style="padding-left:18px;margin:0 0 8px"><li><a href="${g.new_repo}" target="_blank" rel="noopener">Create the empty repository on GitHub ${icon("external", 11)}</a> (name filled in; don't add a README there).</li>
         <li>Connect and push. The first push opens a GitHub sign-in window.</li></ol>
@@ -1682,6 +1688,10 @@ async function chatPanel(el, opts) {
     const r = await api("/api/chat", { message: m, chat_id: chatId, module: opts.module || "", mode: opts.mode || "project", about, note_task: opts.noteTask || "", note: opts.note || "" });
     if (!chatId) { chatId = r.chat_id; const t = store.get("threads", {}); t[opts.key] = chatId; store.set("threads", t); }
     addBot(r.job); msgs.scrollTop = msgs.scrollHeight;
+    if (opts.onReply) (async () => {   // tell the page once the reply has finished (it was saved to Obsidian by then)
+      for (let k = 0; k < 120; k++) { await new Promise((ok) => setTimeout(ok, 3000));
+        const jb = await api(`/api/job/${r.job}`).catch(() => null); if (jb && jb.status !== "running") return opts.onReply(jb); }
+    })();
   };
   $(".cp-comp button", el).onclick = () => send();
   ta.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } };
@@ -2037,6 +2047,7 @@ async function pageProject() {
         ${practice ? "" : `<div class="card"><h2>Milestones</h2><ul class="rm-list" id="pj-ms"></ul><p class="small faint" style="margin:6px 0 0">Plan them with the mentor: each needs a "done when" test.</p></div>`}
         <div class="card"><div class="head"><h2>Files</h2><button class="ghost small" id="pj-new">+ File</button></div><ul class="pj-files" id="pj-files"></ul>
           <div id="pj-outs"></div></div>
+        ${practice ? `<div class="card" id="pj-obs"><h2>In Obsidian</h2><div class="small faint">Loading…</div></div>` : ""}
         <div class="card" id="pj-git"><h2>${icon("branch", 15)} GitHub</h2><div class="small faint">Checking…</div></div>
       </div>
       <div class="pj-mid">
@@ -2047,7 +2058,7 @@ async function pageProject() {
           <span style="flex:1"></span><button id="pj-review">Review my code</button><button id="pj-err" disabled>Explain this error</button></div>
         <div class="results hidden" id="pj-out"></div>
       </div>
-      <div class="card pj-chat"><h2>${practice ? "Coach" : "Mentor"}</h2><p class="small muted" style="margin:-6px 0 8px">${practice ? "Sees your code and last run. Hints first: it won't hand you the answer, so the solve is yours." : "Sees this project's README, notes, code and your last run. You write the core; it helps with everything around it."} Chats are saved to notes.md.</p><div id="pj-chatbox"></div></div>
+      <div class="card pj-chat"><h2>${practice ? "Coach" : "Mentor"}</h2><p class="small muted" style="margin:-6px 0 8px">${practice ? "Sees your code and last run. Hints first: it won't hand you the answer, so the solve is yours." : "Sees this project's README, notes, code and your last run. You write the core; it helps with everything around it."} ${practice ? "It reads this problem's Obsidian note and your coding profile first; every exchange, run and lesson is saved there." : "Chats are saved to notes.md."}</p><div id="pj-chatbox"></div></div>
     </div>`;
   const drawSide = () => {
     if ($("#pj-ms")) $("#pj-ms").innerHTML = pj.milestones.map((m, k) => `<li class="rm-row ${m.done ? "done" : ""}"><input type="checkbox" data-m="${k}" ${m.done ? "checked" : ""}><div class="rm-text">${window.marked.parseInline(m.text)}</div></li>`).join("") || '<li class="empty small">None yet: ask the mentor to plan them.</li>';
@@ -2085,7 +2096,7 @@ async function pageProject() {
       lastRun = `$ ${r.cmd}\n${r.output}`;
       out.innerHTML = `<div class="res-head ${r.ok ? "ok" : "bad"}">${icon(r.ok ? "check" : "x", 15)} ${r.ok ? "Finished" : `Exit code ${r.code}`} · ${r.secs}s</div><pre class="pj-pre">${esc(r.output || "(no output)")}</pre>`;
       $("#pj-err").disabled = r.ok;
-      pj = await api(`/api/project?dir=${encodeURIComponent(dir)}`); drawSide();
+      pj = await api(`/api/project?dir=${encodeURIComponent(dir)}`); drawSide(); drawObs();
     } catch (e) { out.innerHTML = `<p class="small">Couldn't run: ${esc(e.message)}</p>`; }
     $("#pj-run").disabled = false;
   };
@@ -2102,6 +2113,7 @@ async function pageProject() {
     starters: practice ? ["What pattern fits this problem?", "Give me a first hint, not the answer", "Check my approach and its complexity", "What edge cases should I test?"] : pj.milestones.length ? ["What's the next step on my current milestone?", "I'm stuck: give me a hint, not the answer", "Explain the maths behind this milestone"]
       : ["Help me plan the milestones for this project", "What will this project prove, and how do I show it?", "What should I set up first?"],
     empty: "Your mentor for this project. It reads your code and run output; you do the core work.",
+    onReply: () => drawObs(),
   });
   const drawGit = () => drawRepoPanel($("#pj-git"), `/api/project/git?dir=${encodeURIComponent(dir)}`, "/api/project/git", { dir }, {
     beforeCommit: async () => { if (timer) { clearTimeout(timer); timer = null; await save(); } },
@@ -2110,6 +2122,15 @@ async function pageProject() {
       chat.send(`Review my uncommitted changes before I commit, like a pull request review: correctness, naming, tests, anything to fix first, and suggest a good commit message. Don't rewrite the code for me.\n\n\`\`\`diff\n${diff}\n\`\`\``);
     } });
   drawGit();
+  const drawObs = async () => {
+    const box = $("#pj-obs"); if (!box) return;
+    const o = await api(`/api/coding/note?dir=${encodeURIComponent(dir)}`).catch(() => null); if (!o) return;
+    box.innerHTML = `<div class="head"><h2>In Obsidian</h2><a class="small" href="#/note?path=${encodeURIComponent(o.note)}">Open note</a></div>
+      <div class="small faint">${o.runs} run${o.runs === 1 ? "" : "s"} · ${o.hints} hint${o.hints === 1 ? "" : "s"} · ${o.reviews} review${o.reviews === 1 ? "" : "s"}</div>
+      ${o.lessons.length ? `<ul class="list small" style="margin-top:6px">${o.lessons.slice(-5).map((l) => `<li><span>${esc(l)}</span></li>`).join("")}</ul>` : '<p class="small muted" style="margin:6px 0 0">Lessons the coach spots on this problem land here and in your coding profile.</p>'}
+      ${o.focus.length ? `<div class="small" style="margin-top:8px"><b>Coach focus</b> (<a href="#/note?path=${encodeURIComponent(o.profile)}">your profile</a>): ${o.focus.slice(0, 2).map(esc).join("; ")}</div>` : ""}`;
+  };
+  drawObs();
   if (practice) {
     const w = () => ({ dir, title: pj.title, url: pj.meta.url, site_name: pj.meta.site, submit: "", answer: ["euler", "aoc"].includes(pj.meta.site) });
     const drawStatus = async () => {
