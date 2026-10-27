@@ -12,7 +12,11 @@ async function api(path, body) {
   const opts = body instanceof FormData ? { method: "POST", body }
     : body !== undefined ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
   const r = await fetch(path, opts);
-  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  if (!r.ok) {   // Flask's error pages are HTML: keep just the message
+    const t = await r.text();
+    const msg = t.trimStart().startsWith("<") ? (new DOMParser().parseFromString(t, "text/html").querySelector("p")?.textContent || r.statusText) : t;
+    throw new Error(`${r.status} ${msg}`);
+  }
   return r.json();
 }
 function toast(msg, ms = 2800) {
@@ -21,7 +25,7 @@ function toast(msg, ms = 2800) {
 }
 const obsidianLink = (path) => `obsidian://open?vault=${encodeURIComponent(VAULT_NAME)}&file=${encodeURIComponent(path.replace(/\.md$/, ""))}`;
 // obsidian:// and vscode:// links only work on this PC (with the app installed), never on the phone
-const ON_PC = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
+const ON_PC = window.HUB_ON_PC ?? ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);   // set by the server
 // a hub page for any vault file (Obsidian can't open code or data files, so those links used to do nothing)
 const hubLink = (path) => {
   const proj = path.match(/^(Projects\/[^/]+)\//), prob = path.match(/^(Practice\/[^/]+\/[^/]+)\//);
@@ -1011,6 +1015,7 @@ async function pagePaper() {
 // ---------------------------------------------------------------- Code: course problems, LeetCode & other sites, tracker, GitHub
 const LANGS = [["all", "All"], ["python", "Python"], ["c", "C"], ["haskell", "Haskell"], ["sql", "SQL"], ["bash", "Bash"]];
 const LANG_NAME = Object.fromEntries(LANGS);
+const SUGGESTS = ["codeforces", "exercism", "cses", "euler", "aoc", "deepml"];   // sites coding.suggest can pick from
 async function copyText(t) {
   try { await navigator.clipboard.writeText(t); return true; } catch {   // the phone link is plain http: fall back
     const a = document.createElement("textarea"); a.value = t; document.body.appendChild(a); a.select();
@@ -1050,8 +1055,34 @@ async function pageCode() {
   const next = pats.flatMap((g) => g.problems.map((q) => ({ ...q, pattern: g.pattern }))).find((q) => !solved("leetcode", q.slug) && !q.paid);
   const tracker = c.tracker.filter((w) => fits([w.language]));
   const statusTag = (s) => `<span class="tag ${s === "accepted" ? "strong" : s === "attempting" ? "shaky" : "untested"}">${s}</span>`;
-  const sites = c.sites.filter((s) => fits(s.langs));
-  const tabs = [["course", "Course problems"], ["leetcode", "LeetCode"], ["sites", "Other sites"], ["tracker", `Tracker <span class="faint">${c.tracker.length || ""}</span>`], ["github", "GitHub"]];
+  const SITE_BY = Object.fromEntries(c.sites.map((x) => [x.id, x]));
+  const GROUPS = [["Algorithms", ["codeforces", "cses", "codingame"]], ["Course languages", ["exercism"]], ["Maths & puzzles", ["euler", "aoc"]],
+    ["Unix & SQL", ["bandit", "sqlbolt"]], ["Machine learning", ["deepml", "kaggle", "huggingface", "drivendata", "numerai"]]];
+  const cur = tab === "sites" ? "codeforces" : tab;   // old links to the combined sites tab
+  const vsLink = (dir) => ON_PC && VAULT_ABS ? `<a class="btn ghost small" href="vscode://file/${encodeURI(VAULT_ABS + "/" + dir)}/" title="Open this problem's folder in VS Code">${icon("code", 12)} VS Code</a>` : "";
+  const trkRow = (w, showSite = true) => `<li><div style="min-width:0"><a href="#/project?dir=${encodeURIComponent(w.dir)}"><b>${esc(w.title)}</b></a>
+      <div class="small faint">${showSite ? esc(w.site_name) + " · " : ""}${esc(LANG_NAME[w.language] || w.language)} · ${w.runs} run${w.runs === 1 ? "" : "s"}${w.runs ? (w.last_ok ? " · last run passed" : " · last run failed") : ""} · ${agoText(w.updated)}</div></div>
+    <div class="row">${statusTag(w.status)}${vsLink(w.dir)}<button class="ghost small" data-submit="${esc(w.dir)}">${w.answer ? "Open to submit" : "Copy & submit"} ${icon("external", 11)}</button>
+      ${w.status === "accepted" ? "" : `<button class="small" data-accept="${esc(w.dir)}">${icon("check", 12)} Accepted</button>`}</div></li>`;
+  const siteCount = (id) => { const mine = c.tracker.filter((w) => w.site === id), items = Object.keys(c.solved[id] || {}).length;
+    return id === "leetcode" ? (st.leetcode ? st.leetcode.solved : items) : Math.max(items, mine.filter((w) => w.status === "accepted").length); };
+  const sitePage = (x) => { const done = c.solved[x.id] || {}, mine = c.tracker.filter((w) => w.site === x.id);
+    const langs = (x.langs || []).length >= 5 ? "any language" : (x.langs || []).map((l) => LANG_NAME[l]).join(" / ");
+    return `<div class="card"><div class="head"><div><div class="eyebrow">${esc(x.for || "")}${x.for ? " · " : ""}${esc(langs)}</div><h2 style="margin:2px 0 0">${esc(x.name)}</h2></div>
+        <a class="btn" href="${x.url}" target="_blank" rel="noopener">Open ${esc(x.name)} ${icon("external", 12)}</a></div>
+      <p class="muted" style="max-width:720px">${esc(x.why)}</p>
+      ${x.links ? `<div class="row small" style="flex-wrap:wrap;margin-bottom:10px">${x.links.map(([n, u]) => `<a class="btn ghost small" href="${u}" target="_blank" rel="noopener">${esc(n)} ${icon("external", 11)}</a>`).join("")}</div>` : ""}
+      ${!fits(x.langs) ? `<p class="small" style="color:var(--weak)">${esc(x.name)} doesn't take ${esc(LANG_NAME[lang])}.</p>` : ""}
+      ${x.id === "codeforces" ? (st.codeforces ? `<p>Rating <b>${st.codeforces.rating ?? "unrated"}</b> (best ${st.codeforces.max_rating ?? "–"}${st.codeforces.rank ? ", " + esc(st.codeforces.rank) : ""}) · <b>${st.codeforces.solved}</b> solved, synced from your profile</p>` : '<p class="small faint">Add your Codeforces handle under Linked accounts and your solved problems sync by themselves.</p>') : ""}
+      ${x.problem_url ? `<div class="composer" style="max-width:640px"><input data-pid="${x.id}" style="flex:1;min-width:0" placeholder="Paste the problem's link, or its id (${esc(x.id_hint || "")})"><button class="primary" data-start="${x.id}">${icon("code", 13)} Solve here</button>
+        ${SUGGESTS.includes(x.id) ? `<button data-suggest="${x.id}" title="An easy one you haven't done${["exercism"].includes(x.id) ? ", in your language" : ""}">Suggest one</button>` : ""}</div>
+        <p class="small faint" style="margin:6px 0 0">Opens a workspace: write and run it here (or in VS Code), get hints from the coach, then <b>Copy & submit</b> to ${esc(x.name)}${x.answer ? " (it wants the answer your program prints)" : ""}.</p>` : ""}</div>
+    ${mine.length ? `<div class="card"><div class="head"><h2>Your ${esc(x.name)} problems</h2><span class="small faint">${mine.filter((w) => w.status === "accepted").length} accepted of ${mine.length}</span></div><ul class="list trk">${mine.map((w) => trkRow(w, false)).join("")}</ul></div>` : ""}
+    ${x.items ? `<div class="card"><div class="head"><h2>Progress</h2><span class="small faint">${Object.keys(done).length} of ${x.items.length} done</span></div>
+      <div class="u-bar" style="margin:0 0 10px"><span style="width:${Math.round(100 * Object.keys(done).length / x.items.length)}%"></span></div>
+      <ul class="cp-items wide">${x.items.map(([label, u]) => `<li><label><input type="checkbox" data-site="${x.id}" data-item="${esc(label)}" ${done[label] ? "checked" : ""}> <a href="${u}" target="_blank" rel="noopener">${esc(label)}</a></label></li>`).join("")}</ul></div>`
+      : !x.problem_url && Object.keys(done).length ? `<div class="card"><h2>Done</h2><ul class="list small">${Object.entries(done).map(([k, v]) => `<li><span>${esc(v.title || k)}</span><span class="faint">${agoText(v.at)}</span></li>`).join("")}</ul></div>` : ""}`; };
+  const navItem = (k, n, count, ok) => `<button class="${k === cur ? "on" : ""}${ok ? "" : " off"}" data-tab-cp="${k}">${esc(n)}${count ? `<span>${count}</span>` : ""}</button>`;
   const body = {
     course: () => { const mine = ps.filter((p) => lang === "all" || (p.language || "").toLowerCase().startsWith(lang));
       return `<div class="cols"><div class="card"><h2>Your course problems</h2><ul class="list">${mine.map((p) => `
@@ -1073,22 +1104,10 @@ async function pageCode() {
           return `<details class="rm-sec" ${store.get("cp-open-" + g.pattern, g.problems.some((q) => q.slug === next?.slug)) ? "open" : ""} data-k="${esc(g.pattern)}"><summary><b>${esc(g.pattern)}</b><span class="small faint">${g.langs.map((l) => LANG_NAME[l]).join(" / ")}</span><span class="small faint">${d}/${g.problems.length}</span></summary>
             ${g.topics.length ? `<div class="chips small" style="margin:0 0 6px">${icon("topics", 12)} ${topicChips(g.topics)}</div>` : ""}
             <ul class="rm-list">${g.problems.map((q) => lcRow(q, g)).join("")}</ul></details>`; }).join("")}</div>`,
-    sites: () => `<div class="cp-sites">${sites.map((s) => { const done = c.solved[s.id] || {}, mine = c.tracker.filter((w) => w.site === s.id);
-        return `<div class="card"><div class="head"><h2><a href="${s.url}" target="_blank" rel="noopener">${esc(s.name)} ${icon("external", 12)}</a></h2><span class="small faint">${(s.langs || []).length >= 5 ? "any language" : (s.langs || []).map((l) => LANG_NAME[l]).join(" / ")}</span></div>
-          <p class="small muted" style="margin-top:0">${esc(s.why)}</p>
-          ${s.links ? `<div class="row small" style="flex-wrap:wrap;margin-bottom:8px">${s.links.map(([n, u]) => `<a class="btn ghost small" href="${u}" target="_blank" rel="noopener">${esc(n)}</a>`).join("")}</div>` : ""}
-          ${s.id === "codeforces" ? (st.codeforces ? `<p class="small">Rating <b>${st.codeforces.rating ?? "unrated"}</b> · <b>${st.codeforces.solved}</b> solved, synced from your profile</p>` : '<p class="small faint">Link your Codeforces handle (top of the page) and solved problems sync by themselves.</p>') : ""}
-          ${s.problem_url ? `<div class="composer"><input data-pid="${s.id}" placeholder="${esc(s.id_hint || "problem")}"><button data-start="${s.id}">${icon("code", 13)} Solve here</button></div>` : ""}
-          ${mine.length ? `<ul class="list small" style="margin-top:6px">${mine.slice(0, 4).map((w) => `<li><a href="#/project?dir=${encodeURIComponent(w.dir)}">${esc(w.title)}</a>${statusTag(w.status)}</li>`).join("")}</ul>` : ""}
-          ${s.items ? `<details style="margin-top:8px"><summary class="small">${Object.keys(done).length} of ${s.items.length} done: tick them off</summary><ul class="cp-items">${s.items.map(([label, u]) => `<li><label><input type="checkbox" data-site="${s.id}" data-item="${esc(label)}" ${done[label] ? "checked" : ""}> <a href="${u}" target="_blank" rel="noopener">${esc(label)}</a></label></li>`).join("")}</ul></details>` : ""}</div>`; }).join("")
-        || `<div class="card empty">No other site here takes ${esc(LANG_NAME[lang])}.</div>`}</div>`,
     tracker: () => { const by = {}; c.tracker.forEach((w) => { const b = (by[w.site_name] ||= { a: 0, n: 0 }); b.n++; b.a += w.status === "accepted"; });
       return `<div class="card"><div class="head"><h2>Every problem you've worked on</h2><span class="small faint">${Object.entries(by).map(([k, v]) => `${esc(k)} ${v.a}/${v.n}`).join(" · ")}</span></div>
         <p class="small muted" style="margin-top:0">Solve it here, <b>Copy & submit</b> (copies your code and opens the site), then press <b>Accepted</b> when the site accepts it: that earns XP and links the problem from its course topics in Obsidian.</p>
-        ${tracker.length ? `<ul class="list trk">${tracker.map((w) => `<li><div style="min-width:0"><a href="#/project?dir=${encodeURIComponent(w.dir)}"><b>${esc(w.title)}</b></a>
-            <div class="small faint">${esc(w.site_name)} · ${esc(LANG_NAME[w.language] || w.language)} · ${w.runs} run${w.runs === 1 ? "" : "s"}${w.runs ? (w.last_ok ? " · last run passed" : " · last run failed") : ""} · ${agoText(w.updated)}</div></div>
-          <div class="row">${statusTag(w.status)}<button class="ghost small" data-submit="${esc(w.dir)}">${w.answer ? "Open to submit" : "Copy & submit"} ${icon("external", 11)}</button>
-            ${w.status === "accepted" ? "" : `<button class="small" data-accept="${esc(w.dir)}">${icon("check", 12)} Accepted</button>`}</div></li>`).join("")}</ul>`
+        ${tracker.length ? `<ul class="list trk">${tracker.map((w) => trkRow(w)).join("")}</ul>`
           : '<p class="small faint" style="margin:0">Nothing yet: press Solve here on any LeetCode problem or site.</p>'}</div>`; },
     github: () => `<div class="cols"><div class="card" id="cg-repo"><h2>${icon("branch", 15)} Your solutions on GitHub</h2><div class="small faint">Checking…</div></div>
       <div class="card"><h2>Your GitHub</h2>${st.github ? `<div class="small" style="margin-bottom:8px"><a href="${st.github.url}" target="_blank" rel="noopener">${esc(st.github.login)} ${icon("external", 11)}</a> · ${st.github.public_repos} public repos</div>
@@ -1101,9 +1120,14 @@ async function pageCode() {
     <details class="card cp-accts" ${Object.values(c.accounts).some(Boolean) ? "" : "open"}><summary><b>Linked accounts</b> <span class="small faint">${["leetcode", "codeforces", "github"].map((k) => `${k} ${c.accounts[k] ? "✓" : "–"}`).join(" · ")}${st.leetcode ? ` · LeetCode ${st.leetcode.solved} solved` : ""}</span></summary>
       <div class="cp-acct-row" style="margin-top:10px">${[["leetcode", "LeetCode", "username"], ["codeforces", "Codeforces", "handle"], ["github", "GitHub", "username"]].map(([k, l, ph]) => `<label class="small">${l}<input data-acct="${k}" value="${esc(c.accounts[k] || "")}" placeholder="${ph}" autocomplete="off" spellcheck="false"></label>`).join("")}<button class="primary" id="cp-save">Link</button></div>
       <div class="small faint" style="margin-top:6px">Only public profile data is read: no passwords or tokens.${Object.keys(c.errors || {}).length ? ` <span style="color:var(--weak)">${Object.entries(c.errors).map(([k, v]) => `${esc(k)}: ${esc(v)}`).join(" · ")}</span>` : ""}</div></details>
-    <div class="code-bar"><div class="seg" role="tablist">${tabs.map(([k, n]) => `<button role="tab" class="${k === tab ? "on" : ""}" data-tab-cp="${k}">${n}</button>`).join("")}</div>
-      <div class="seg" aria-label="Language">${LANGS.map(([k, n]) => `<button class="${k === lang ? "on" : ""}" data-lang="${k}">${n}</button>`).join("")}</div></div>
-    <div id="cp-body">${body[tab]()}</div></div>`;
+    <div class="code-bar"><span class="small faint">Language</span><div class="seg" aria-label="Language">${LANGS.map(([k, n]) => `<button class="${k === lang ? "on" : ""}" data-lang="${k}">${n}</button>`).join("")}</div></div>
+    <div class="code-layout">
+      <nav class="code-nav" aria-label="Practice sources">
+        ${[["course", "Course problems", ps.length], ["leetcode", "LeetCode", siteCount("leetcode")]].map(([k, n, x]) => navItem(k, n, x, true)).join("")}
+        ${GROUPS.map(([g, ids]) => `<div class="code-nav-h">${g}</div>` + ids.filter((id) => SITE_BY[id]).map((id) => navItem(id, SITE_BY[id].name, siteCount(id), fits(SITE_BY[id].langs))).join("")).join("")}
+        <div class="code-nav-h">You</div>${navItem("tracker", "Tracker", c.tracker.length, true)}${navItem("github", "GitHub", "", true)}
+      </nav>
+      <div id="cp-body">${body[cur] ? body[cur]() : SITE_BY[cur] ? sitePage(SITE_BY[cur]) : body.course()}</div></div></div>`;
   const root = $("#cp-root");
   $$("[data-tab-cp]").forEach((b) => (b.onclick = () => { store.set("code-tab", b.dataset.tabCp); location.hash = `#/code?tab=${b.dataset.tabCp}`; }));
   $$("[data-lang]").forEach((b) => (b.onclick = () => { store.set("code-lang", b.dataset.lang); route(); }));
@@ -1124,14 +1148,19 @@ async function pageCode() {
     if (ac) { await acceptWorkspace(ac.dataset.accept); route(); }
     if (sg) { const s = c.sites.find((x) => x.id === sg.dataset.start), inp = $(`[data-pid="${s.id}"]`), id = inp.value.trim(); if (!id) return inp.focus();
       const language = (s.langs || []).includes(lang) ? lang : (s.langs || ["python"])[0];
-      try { open(await api("/api/coding/workspace", { site: s.id, id, title: `${s.name} ${id}`, language })); } catch (err) { toast(err.message.replace(/^\d+ /, ""), 5000); } }
+      try { open(await api("/api/coding/workspace", { site: s.id, id, language })); } catch (err) { toast(err.message.replace(/^\d+ /, ""), 7000); } }
+    const su = e.target.closest("[data-suggest]");
+    if (su) { const s = c.sites.find((x) => x.id === su.dataset.suggest), language = (s.langs || []).includes(lang) ? lang : (s.langs || ["python"])[0];
+      su.disabled = true; su.textContent = "Finding one…";
+      try { const r = await api("/api/coding/suggest", { site: s.id, language }); toast(`${r.title}: it's open, read it on ${s.name}`, 5000); open(r); }
+      catch (err) { toast(err.message.replace(/^\d+ /, ""), 7000); su.disabled = false; su.textContent = "Suggest one"; } }
   });
   root.addEventListener("change", async (e) => {
     const lc = e.target.closest("[data-lc]"), it = e.target.closest("[data-item]");
     if (lc) { await api("/api/coding/mark", { site: "leetcode", id: lc.dataset.lc, title: lc.dataset.title, done: lc.checked }); lc.closest("li").classList.toggle("done", lc.checked); loadGame(); }
     if (it) { await api("/api/coding/mark", { site: it.dataset.site, id: it.dataset.item, title: it.dataset.item, done: it.checked }); loadGame(); }
   });
-  if (tab === "course") {
+  if (cur === "course") {
     linkTopicList($("#c-mod"), $("#c-topic"), $("#cn"));
     restoreJob("code", $("#code-job"), { compact: true });
     const refreshList = () => setTimeout(() => { if (location.hash.startsWith("#/code")) route(); }, 600);
@@ -1139,7 +1168,7 @@ async function pageCode() {
     $("#c-go").onclick = () => startAction({ action: "problem", ...val() }, $("#code-job"), { compact: true, onDone: refreshList });
     $("#c-teach").onclick = () => { if (!$("#c-topic").value) return toast("Pick a topic first"); startAction({ action: "teach", ...val() }, $("#code-job"), { compact: true }); };
   }
-  if (tab === "leetcode" && $("#cp-go")) {
+  if (cur === "leetcode" && $("#cp-go")) {
     const find = async () => {
       const q = $("#cp-q").value.trim(); if (!q) return;
       const hits = await api(`/api/coding/search?q=${encodeURIComponent(q)}`);
@@ -1147,7 +1176,7 @@ async function pageCode() {
     };
     $("#cp-go").onclick = find; $("#cp-q").onkeydown = (e) => { if (e.key === "Enter") find(); };
   }
-  if (tab === "github") drawRepoPanel($("#cg-repo"), "/api/coding/git", "/api/coding/git", {});
+  if (cur === "github") drawRepoPanel($("#cg-repo"), "/api/coding/git", "/api/coding/git", {});
 }
 
 // The GitHub steps for a repository: put it on GitHub → create the empty repo there → connect & push → commit / push

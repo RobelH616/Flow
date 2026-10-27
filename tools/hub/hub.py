@@ -682,9 +682,17 @@ def set_token_cookie(resp):
     return resp
 
 
+LOCAL_ADDRS = {"127.0.0.1", "::1"}
+
+
 @app.get("/")
 def index():
-    return send_from_directory(STATIC, "index.html")
+    """The page, told whether it's open on this PC (so it can offer VS Code / Obsidian links) even when opened
+    through the network address rather than 127.0.0.1."""
+    on_pc = request.remote_addr in LOCAL_ADDRS | {lan_ip()}
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    html = html.replace("<head>", f"<head><script>window.HUB_ON_PC = {'true' if on_pc else 'false'};</script>", 1)
+    return html, 200, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache"}
 
 
 @app.get("/static/<path:name>")
@@ -1189,11 +1197,27 @@ def api_coding_search():
 @app.post("/api/coding/workspace")
 def api_coding_workspace():
     b = request.get_json()
-    if not str(b.get("id", "")).strip():
-        abort(400, "Give the problem's id or name.")
-    d = coding.workspace(VAULT, str(b["site"]), str(b["id"]).strip(), str(b.get("title") or b["id"]).strip(), str(b.get("url") or ""),
-                         str(b.get("language") or "python"))
+    site = str(b["site"])
+    pid = str(b.get("id", "")).strip() if site == "leetcode" else coding.parse_problem(site, str(b.get("id", "")))
+    if not pid:
+        hint = coding.SITE.get(site, {}).get("id_hint", "")
+        abort(400, f"That isn't a {coding.SITE_LABEL(site)} problem: paste the problem's link from the site, or its id{f' ({hint})' if hint else ''}. Or press Suggest one.")
+    title = str(b.get("title") or "").strip() or f"{coding.SITE_LABEL(site)} {pid}"
+    d = coding.workspace(VAULT, site, pid, title, str(b.get("url") or ""), str(b.get("language") or "python"))
     return jsonify({"dir": rel(d)})
+
+
+@app.post("/api/coding/suggest")
+def api_coding_suggest():
+    """An easy problem not done yet on that site (Codeforces 800-rated, Exercism by difficulty, CSES in order, …), ready to solve."""
+    b = request.get_json()
+    site, language = str(b["site"]), str(b.get("language") or "python")
+    try:
+        x = coding.suggest(VAULT, site, language)
+    except (ValueError, StopIteration, OSError) as e:
+        abort(400, str(e) or "Couldn't find one: pick a problem on the site and paste its link.")
+    d = coding.workspace(VAULT, site, x["id"], x["title"], "", language)
+    return jsonify({"dir": rel(d), **x})
 
 
 @app.post("/api/coding/accept")

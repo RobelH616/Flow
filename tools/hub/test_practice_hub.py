@@ -182,8 +182,8 @@ def test_every_language_runs_in_the_sandbox(tmp_path, monkeypatch):
              "haskell": ("Solution.hs", "main :: IO ()\nmain = print (6 * 7)\n"),
              "sql": ("solution.sql", "SELECT 6 * 7 AS answer;\n"),
              "bash": ("solution.sh", "echo $((6 * 7))\n")}
-    for lang, (f, code) in progs.items():
-        d = client.post("/api/coding/workspace", json={"site": "codeforces", "id": f"1{lang}A", "language": lang}).get_json()["dir"]
+    for k, (lang, (f, code)) in enumerate(progs.items()):
+        d = client.post("/api/coding/workspace", json={"site": "codeforces", "id": f"{1700 + k}A", "language": lang}).get_json()["dir"]
         assert d.startswith("Coding/codeforces/")
         client.post("/api/project/file", json={"dir": d, "path": f, "content": code})
         out = client.post("/api/project/run", json={"dir": d}).get_json()
@@ -203,3 +203,20 @@ def test_shared_repo_adopts_a_workspace_published_on_its_own(tmp_path, monkeypat
     tracked = subprocess.run(["git", "ls-files"], cwd=v / "Coding", capture_output=True, text=True).stdout
     assert "leetcode/two-sum/solution.py" in tracked and "notes.md" not in tracked
     assert (v / ".gitignore").read_text(encoding="utf-8").splitlines() == ["*.pdf", "# published to GitHub as its own repo (tools/gitpub.py)", "/Coding/"]
+
+
+def test_solve_here_takes_a_link_or_an_id_and_suggests(tmp_path, monkeypatch):
+    v = vault(tmp_path, monkeypatch)
+    r = client.post("/api/coding/workspace", json={"site": "codeforces", "id": "easy python"})
+    assert r.status_code == 400 and "paste the problem" in r.get_data(as_text=True)
+    d = client.post("/api/coding/workspace", json={"site": "codeforces", "id": "https://codeforces.com/contest/1700/problem/a"}).get_json()["dir"]
+    assert d == "Coding/codeforces/1700a" and "problemset/problem/1700/A" in (v / d / "README.md").read_text(encoding="utf-8")
+    d = client.post("/api/coding/workspace", json={"site": "exercism", "id": "https://exercism.org/tracks/haskell/exercises/leap", "language": "haskell"}).get_json()["dir"]
+    assert d == "Coding/exercism/haskell-leap" and (v / d / "Solution.hs").exists()
+    monkeypatch.setattr(coding, "_cached", lambda vault, name, url, days=7: {"exercises": {"practice": [
+        {"slug": "leap", "name": "Leap", "difficulty": 1}, {"slug": "two-fer", "name": "Two Fer", "difficulty": 1}]}})
+    r = client.post("/api/coding/suggest", json={"site": "exercism", "language": "haskell"}).get_json()
+    assert r["id"] == "haskell/two-fer" and r["dir"] == "Coding/exercism/haskell-two-fer"      # leap is already started
+    r = client.post("/api/coding/suggest", json={"site": "euler"}).get_json()
+    assert r["id"] == "1"
+    assert client.post("/api/coding/suggest", json={"site": "numerai"}).status_code == 400

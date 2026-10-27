@@ -141,6 +141,76 @@ def problem_url(site: str, pid: str) -> str:
     return tpl.format(id=pid) if "{id}" in tpl else s.get("url", "")
 
 
+# What a problem id looks like on each site, and how to read it out of a pasted link
+ID_FORMS = {
+    "codeforces": [r"problemset/problem/(\d+)/([A-Za-z]\d?)", r"contest/(\d+)/problem/([A-Za-z]\d?)", r"^(\d+)\s*([A-Za-z]\d?)$"],
+    "exercism": [r"tracks/([\w-]+)/exercises/([\w-]+)", r"^([\w-]+)/([\w-]+)$"],
+    "cses": [r"task/(\d+)", r"^(\d+)$"], "euler": [r"problem=(\d+)", r"^(\d+)$"], "deepml": [r"problems/(\d+)", r"^(\d+)$"],
+    "aoc": [r"(\d{4})/day/(\d+)", r"^(\d{4})\D+(\d{1,2})$"],
+    "kaggle": [r"competitions/([\w-]+)", r"^([\w-]+)$"], "drivendata": [r"competitions/([\w-]+)", r"^([\w-]+)$"],
+    "huggingface": [r"huggingface\.co/((?:spaces/|datasets/)?[\w.-]+/[\w.-]+)", r"^([\w.-]+/[\w.-]+)$"],
+    "codingame": [r"codingame\.com/(?:training/\w+|ide/puzzle|multiplayer/[\w-]+/[\w-]+)/([\w-]+)", r"^([\w-]+)$"],
+}
+JOIN = {"codeforces": "", "exercism": "/", "aoc": "-"}
+
+
+def parse_problem(site: str, text: str) -> str | None:
+    """A problem id from what the student typed or pasted (an id or the problem's link); None if it isn't one."""
+    text = text.strip()
+    if site not in ID_FORMS:
+        return text or None
+    for rx in ID_FORMS[site]:
+        if m := re.search(rx, text):
+            parts = [g for g in m.groups() if g]
+            return JOIN.get(site, "").join([parts[0], parts[1].upper()] if site == "codeforces" else parts)
+    return None
+
+
+def _cached(vault: Path, name: str, url: str, days: int = 7):
+    f = vault / ".hub" / name
+    if f.exists() and time.time() - f.stat().st_mtime < days * 86400:
+        return json.loads(f.read_text(encoding="utf-8"))
+    req = urllib.request.Request(url, headers={"User-Agent": UA["User-Agent"]})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        raw = r.read().decode("utf-8")
+    data = json.loads(raw) if raw.lstrip().startswith(("{", "[")) else raw
+    f.parent.mkdir(exist_ok=True)
+    f.write_text(json.dumps(data), encoding="utf-8")
+    return data
+
+
+def suggest(vault: Path, site: str, language: str = "python") -> dict:
+    """An easy problem the student hasn't done yet on this site, in their language where the site cares."""
+    import random
+    d = load(vault)
+    done = set(d["solved"].get(site, {})) | {w["id"] for w in workspaces(vault) if w["site"] == site}
+    if site == "codeforces":
+        ps = _cached(vault, "cf_problems.json", "https://codeforces.com/api/problemset.problems")["result"]["problems"]
+        easy = [p for p in ps if p.get("rating") in (800, 900) and f"{p['contestId']}{p['index']}" not in done]
+        p = random.choice(easy[:400])
+        return {"id": f"{p['contestId']}{p['index']}", "title": f"{p['name']} ({p['rating']})"}
+    if site == "exercism":
+        track = language if language in ("python", "c", "haskell", "bash") else "python"
+        ex = _cached(vault, f"exercism_{track}.json", f"https://raw.githubusercontent.com/exercism/{track}/main/config.json")["exercises"]["practice"]
+        e = next(e for e in sorted(ex, key=lambda e: e.get("difficulty", 9)) if f"{track}/{e['slug']}" not in done and not e.get("status") == "deprecated")
+        return {"id": f"{track}/{e['slug']}", "title": e.get("name") or e["slug"].replace("-", " ").title()}
+    if site == "cses":
+        html = _cached(vault, "cses.json", "https://cses.fi/problemset/")
+        tasks = re.findall(r'href="/problemset/task/(\d+)">([^<]+)', html)
+        tid, title = next((t, n) for t, n in tasks if t not in done)
+        return {"id": tid, "title": title}
+    if site == "euler":
+        n = next(i for i in range(1, 1000) if str(i) not in done)
+        return {"id": str(n), "title": f"Project Euler {n}"}
+    if site == "aoc":
+        day = next(lbl for lbl, _ in SITE["aoc"]["items"] if lbl not in d["solved"].get("aoc", {}) and lbl.replace(" day ", "-") not in done)
+        return {"id": day.replace(" day ", "-"), "title": f"Advent of Code {day}"}
+    if site == "deepml":
+        n = next(i for i in range(1, 500) if str(i) not in done)
+        return {"id": str(n), "title": f"Deep-ML {n}"}
+    raise ValueError(f"No suggestions for {SITE.get(site, {}).get('name', site)}: pick one on the site and paste its link.")
+
+
 def concept_links(vault: Path, pattern: str, k: int = 4) -> list[dict]:
     """The student's concept notes this pattern exercises, best matches first."""
     pats = [re.compile(x, re.I) for x in PATTERN_TOPICS.get(pattern, [])]
