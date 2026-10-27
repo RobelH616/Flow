@@ -53,7 +53,7 @@
 - AI-generated cards **never enter review until approved** (Cards → New cards). Approval appends a line to the note; rejected cards are remembered and not proposed again. Cards written into notes before 2026-10-24 (an earlier version of the generator) were left as they are.
 
 ## Privacy and data flow
-- **NotebookLM (Google, optional):** receives the course files the sync uploads and any questions sent to it. Nothing else from the vault is sent. Fact checks no longer go there by default.
+- **NotebookLM (Google, optional):** off by default (the sync only uploads course files once `.hub/notebooklm-on` exists); receives any questions sent to it. Nothing else from the vault is sent. Fact checks no longer go there by default.
 - **Claude (Anthropic):** hub jobs can read the vault (they need notes, mistakes and papers). Whiteboards are only included if the student presses "Attach to my answer". Chats are saved to `Chats/`.
 - **Bristol sign-in:** a browser profile in `~/.uni-browser-profile` holds session cookies (same risk as a signed-in browser). Delete that folder to revoke it.
 - **Phone access:** `--lan` only, protected by a random token in `.hub/token`.
