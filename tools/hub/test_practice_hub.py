@@ -13,6 +13,8 @@ import hub  # noqa: E402
 import coding  # noqa: E402
 import game  # noqa: E402
 import gitpub  # noqa: E402
+import practice_log  # noqa: E402
+import topic_history  # noqa: E402
 
 client = hub.app.test_client()
 
@@ -170,13 +172,30 @@ def test_practice_flow_end_to_end(tmp_path, monkeypatch):
     assert note.read_text(encoding="utf-8").count("Coding/leetcode/two-sum") == 1
     assert client.get("/api/coding?sync=0").get_json()["tracker"][0]["status"] == "accepted"
     assert client.get("/api/game").get_json()["xp"] == xp0 + 20                # Two Sum is Easy
-    # all practice shares one repository, with an index of every problem
+    # everything that happened is in the problem's Obsidian note, and the profile sums it up
+    notes = (v / d / "notes.md").read_text(encoding="utf-8")
+    assert 'aliases: ["Two Sum (LeetCode)"]' in notes and "[[Array Lists]]" in notes
+    tl = practice_log.section(notes, "Timeline")
+    assert "started (Solve here" in tl and "run ✓ · 1/1 tests" in tl and "accepted ✓ (1 runs, 0 hints" in tl
+    assert "1 accepted" in (v / "Progress" / "Coding profile.md").read_text(encoding="utf-8")
+    practice_log.lesson(v, v / d, "Didn't handle an empty list", "edge-case")
+    practice_log.lesson(v, v / d, "Missed the single-element case", "edge-case")
+    assert "[edge-case] Missed the single-element case _(seen 2× across problems)_" in (v / d / "notes.md").read_text(encoding="utf-8")
+    prof = (v / "Progress" / "Coding profile.md").read_text(encoding="utf-8")
+    assert "**edge-case** ×2" in prof and "list the edge cases" in prof and "[[Array Lists]] ×2" in prof
+    o = client.get(f"/api/coding/note?dir={d}").get_json()
+    assert o["runs"] == 1 and len(o["lessons"]) == 2 and "list the edge cases" in o["focus"][0]
+    assert "coding lesson [edge-case] on Two Sum" in topic_history.history(["Array Lists"], v)
+    assert "Missed the single-element case" in practice_log.context(v, v / d)
+    # one repository per site, with an index of that site's problems
     subprocess.run(["git", "init", "-q"], cwd=v, check=True)
     g = client.get(f"/api/project/git?dir={d}").get_json()
-    assert g["shared"] and g["repo_name"] == "coding-practice" and "name=coding-practice" in g["new_repo"]
-    assert client.post("/api/coding/git/init", json={}).get_json()["repo"]
-    assert "Two Sum" in (v / "Coding" / "README.md").read_text(encoding="utf-8") and (v / "Coding" / ".git").exists()
-    assert "/Coding/" in (v / ".gitignore").read_text(encoding="utf-8")
+    assert g["shared"] and g["repo_name"] == "leetcode-solutions" and "name=leetcode-solutions" in g["new_repo"]
+    assert client.get("/api/coding/git").get_json()["sites"][0]["repo_name"] == "leetcode-solutions"
+    assert client.post("/api/coding/git/init", json={"site": "leetcode"}).get_json()["repo"]
+    assert "Two Sum" in (v / "Coding" / "leetcode" / "README.md").read_text(encoding="utf-8") and (v / "Coding" / "leetcode" / ".git").exists()
+    assert "/Coding/leetcode/" in (v / ".gitignore").read_text(encoding="utf-8")
+    assert "notes.md" in (v / "Coding" / "leetcode" / ".gitignore").read_text(encoding="utf-8")   # the Obsidian note stays private
 
 
 def test_every_language_runs_in_the_sandbox(tmp_path, monkeypatch):
@@ -201,11 +220,11 @@ def test_shared_repo_adopts_a_workspace_published_on_its_own(tmp_path, monkeypat
     d = client.post("/api/coding/workspace", json={"site": "leetcode", "id": "two-sum", "title": "Two Sum"}).get_json()["dir"]
     subprocess.run(["git", "init", "-q"], cwd=v / d, check=True)                 # the older per-workspace "Put on GitHub"
     (v / ".gitignore").write_text(f"*.pdf\n/{d}/\n", encoding="utf-8")
-    assert client.post("/api/coding/git/init", json={}).get_json()["repo"]
+    assert client.post("/api/coding/git/init", json={"site": "leetcode"}).get_json()["repo"]
     assert not (v / d / ".git").exists() and list((v / ".hub" / "old-gitdirs").iterdir())   # moved, not deleted
-    tracked = subprocess.run(["git", "ls-files"], cwd=v / "Coding", capture_output=True, text=True).stdout
-    assert "leetcode/two-sum/solution.py" in tracked and "notes.md" not in tracked
-    assert (v / ".gitignore").read_text(encoding="utf-8").splitlines() == ["*.pdf", "# published to GitHub as its own repo (tools/gitpub.py)", "/Coding/"]
+    tracked = subprocess.run(["git", "ls-files"], cwd=v / "Coding" / "leetcode", capture_output=True, text=True).stdout
+    assert "two-sum/solution.py" in tracked and "notes.md" not in tracked
+    assert (v / ".gitignore").read_text(encoding="utf-8").splitlines() == ["*.pdf", "# published to GitHub as its own repo (tools/gitpub.py)", "/Coding/leetcode/"]
 
 
 def test_solve_here_takes_a_link_or_an_id_and_suggests(tmp_path, monkeypatch):

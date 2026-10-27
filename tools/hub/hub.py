@@ -377,8 +377,7 @@ PRACTICE_COACH = ("(Coach rules for this practice problem: start from its Obsidi
                   "worth remembering (kinds: bug, edge-case, complexity, approach, style, language, testing), record it ONCE "
                   "with `python tools/practice_log.py lesson \"{dir}\" \"<one-line lesson in their terms>\" --kind <kind>`: it "
                   "goes into this problem's note and their coding profile, so later problems target it. Only record what "
-                  "THEY did, never something you wrote. Don't edit notes.md yourself: the hub saves this exchange there.)
-")
+                  "THEY did, never something you wrote. Don't edit notes.md yourself: the hub saves this exchange there.)\n")
 
 # Tutor modes: how to teach this message. All of them keep the tutor workflow (memory first, facts via ask_course.py).
 TUTOR_MODES = {
@@ -1308,17 +1307,10 @@ def api_coding_note():
         abort(400)
     n = practice_log.ensure(VAULT, d)
     raw = n.read_text(encoding="utf-8")
-    sec = raw.split("
-## Lessons
-", 1)[1].split("
-## ", 1)[0] if "
-## Lessons
-" in raw else ""
     s = next((x for x in practice_log.stats(VAULT) if x["dir"] == rel(d)), {})
-    prof = (VAULT / practice_log.PROFILE)
-    focus = prof.read_text(encoding="utf-8").split("## What the coach should do
-", 1)[1].split("
-## ", 1)[0] if prof.exists() and "## What the coach should do" in prof.read_text(encoding="utf-8") else ""
+    prof = VAULT / practice_log.PROFILE
+    focus = practice_log.section(prof.read_text(encoding="utf-8"), "What the coach should do") if prof.exists() else ""
+    sec = practice_log.section(raw, "Lessons")
     return jsonify({"note": rel(n), "profile": rel(prof), "lessons": [x[2:] for x in sec.splitlines() if x.startswith("- ")],
                     "runs": s.get("runs", 0), "hints": s.get("hints", 0), "reviews": s.get("reviews", 0),
                     "focus": [x[2:] for x in focus.splitlines() if x.startswith("- ")]})

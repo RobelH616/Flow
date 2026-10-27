@@ -88,6 +88,13 @@ def ensure(vault: Path, d: Path) -> Path:
     return n
 
 
+def section(raw: str, name: str) -> str:
+    """The text under a ## heading (up to the next one)."""
+    raw = raw.replace("\r\n", "\n")
+    head = f"\n## {name}\n"
+    return raw.split(head, 1)[1].split("\n## ", 1)[0].strip() if head in raw else ""
+
+
 def _append(n: Path, section: str, text: str) -> None:
     """Add text at the end of a section (before the next ## heading)."""
     raw = n.read_text(encoding="utf-8").replace("\r\n", "\n")
@@ -153,6 +160,7 @@ def lesson(vault: Path, d: Path, text: str, kind: str) -> dict:
     before = sum(x["kind"] == kind for x in load_lessons(vault))
     row = {"date": f"{dt.date.today()}", "dir": w["dir"], "site": w["site"], "title": w["title"], "kind": kind,
            "text": text.strip(), "topics": w["topics"], "repeat": before}
+    (vault / LESSONS).parent.mkdir(parents=True, exist_ok=True)
     with (vault / LESSONS).open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(row) + "\n")
     n = ensure(vault, d)
@@ -224,6 +232,7 @@ def profile_text(vault: Path) -> str:
 
 def write_profile(vault: Path) -> str:
     text = profile_text(vault)
+    (vault / PROFILE).parent.mkdir(parents=True, exist_ok=True)
     (vault / PROFILE).write_text(text, encoding="utf-8")
     return text
 
@@ -234,7 +243,7 @@ def context(vault: Path, d: Path, limit: int = 7000) -> str:
     n = ensure(vault, d)
     w = info(vault, d)
     raw = n.read_text(encoding="utf-8")
-    sec = lambda s: (raw.split(f"\n## {s}\n", 1)[1].split("\n## ", 1)[0].strip() if f"\n## {s}\n" in raw else "")  # noqa: E731
+    sec = lambda s: section(raw, s)  # noqa: E731
     timeline = "\n".join(sec("Timeline").splitlines()[-12:])
     coach = sec("Coach")[-2500:]
     prof = (vault / PROFILE).read_text(encoding="utf-8") if (vault / PROFILE).exists() else write_profile(vault)

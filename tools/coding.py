@@ -558,9 +558,7 @@ def adopt_nested_repos(vault: Path, site: str) -> list[str]:
             kept.append(rel)
             lines = gi.read_text(encoding="utf-8").splitlines() if gi.exists() else []
             if f"/{rel}/" not in lines:
-                gi.write_text("
-".join(lines + [f"/{rel}/"]) + "
-", encoding="utf-8")
+                gi.write_text("\n".join(lines + [f"/{rel}/"]) + "\n", encoding="utf-8")
         else:
             dest = vault / ".hub" / "old-gitdirs" / f"{site}__{rel}"
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -569,9 +567,7 @@ def adopt_nested_repos(vault: Path, site: str) -> list[str]:
     vg = vault / ".gitignore"
     if vg.exists():
         lines = vg.read_text(encoding="utf-8").splitlines()
-        vg.write_text("
-".join(x for x in lines if not x.startswith(f"/Coding/{site}/") or x == f"/Coding/{site}/") + "
-", encoding="utf-8")
+        vg.write_text("\n".join(x for x in lines if not x.startswith(f"/Coding/{site}/") or x == f"/Coding/{site}/") + "\n", encoding="utf-8")
     return kept
 
 
@@ -582,16 +578,8 @@ def write_repo_readme(vault: Path, site: str) -> None:
             for w in sorted(ws, key=lambda w: w["title"])]
     done = sum(w["status"] == "accepted" for w in ws)
     (vault / "Coding" / site / "README.md").write_text(
-        f"# {SITE_LABEL(site)} solutions
-
-{repo_description(site)}. {done} accepted of {len(ws)} attempted.
-
-"
-        "| Problem | Language | Status | Code |
-| --- | --- | --- | --- |
-" + "
-".join(rows) + "
-", encoding="utf-8")
+        f"# {SITE_LABEL(site)} solutions\n\n{repo_description(site)}. {done} accepted of {len(ws)} attempted.\n\n"
+        "| Problem | Language | Status | Code |\n| --- | --- | --- | --- |\n" + "\n".join(rows) + "\n", encoding="utf-8")
 
 
 def write_summary(vault: Path, d: dict) -> None:
