@@ -52,6 +52,7 @@ import roadmap  # noqa: E402  (the master's roadmap checklist in Progress/Roadma
 import library  # noqa: E402  (the student's own books in Library/)
 import coding  # noqa: E402  (LeetCode & other practice sites, synced from public profiles)
 import gitpub  # noqa: E402  (projects on GitHub)
+import problem_lists  # noqa: E402  (every problem on each practice site, grouped)
 import game  # noqa: E402  (XP, levels, streak and the growing world, from real work)
 
 for _s in (sys.stdout, sys.stderr):
@@ -872,6 +873,15 @@ def api_skills():
 
 
 
+def task_steps(text: str) -> list[int]:
+    """[done, total] of the task's deep-dive steps (its note's ## Steps), or [] if it has none."""
+    p = roadmap_note(text)
+    if not p.exists():
+        return []
+    st = [x for x in roadmap.tasks(p.read_text(encoding="utf-8")) if x["h2"] == "Steps"]
+    return [sum(x["done"] for x in st), len(st)] if st else []
+
+
 def has_guide(text: str) -> bool:
     p = roadmap_note(text)
     return p.exists() and "\n## Guide" in p.read_text(encoding="utf-8")
@@ -888,7 +898,7 @@ def api_roadmap():
     terms, now = roadmap.terms(post.get("terms"), ts)
     return jsonify({"exists": True, "path": roadmap.NOTE, "title": str(post.get("title") or p.stem),
                     "goal": str(post.get("goal") or ""), "content": post.content,
-                    "tasks": [{k: t[k] for k in ("i", "text", "done", "h2", "h3")} | {"guide": has_guide(t["text"]), "note": f"Roadmap notes/{roadmap_note(t['text']).name}"} for t in ts],
+                    "tasks": [{k: t[k] for k in ("i", "text", "done", "h2", "h3")} | {"guide": has_guide(t["text"]), "note": f"Roadmap notes/{roadmap_note(t['text']).name}", "steps": task_steps(t["text"])} for t in ts],
                     "sections": roadmap.sections(ts), "terms": terms, "now": now})
 
 
@@ -1198,7 +1208,12 @@ def api_coding_search():
 def api_coding_workspace():
     b = request.get_json()
     site = str(b["site"])
-    pid = str(b.get("id", "")).strip() if site == "leetcode" else coding.parse_problem(site, str(b.get("id", "")))
+    pid = coding.parse_problem(site, str(b.get("id", "")))
+    if pid and site == "leetcode":   # a slug only counts if LeetCode has that problem (when the list can be loaded)
+        try:
+            pid = pid if pid in coding.leetcode_all(VAULT) else None
+        except OSError:
+            pass
     if not pid:
         hint = coding.SITE.get(site, {}).get("id_hint", "")
         abort(400, f"That isn't a {coding.SITE_LABEL(site)} problem: paste the problem's link from the site, or its id{f' ({hint})' if hint else ''}. Or press Suggest one.")
@@ -1218,6 +1233,40 @@ def api_coding_suggest():
         abort(400, str(e) or "Couldn't find one: pick a problem on the site and paste its link.")
     d = coding.workspace(VAULT, site, x["id"], x["title"], "", language)
     return jsonify({"dir": rel(d), **x})
+
+
+def problem_status(site: str) -> tuple[set, dict]:
+    """(ids solved on that site, id -> workspace {dir, status}) for marking up a problem list."""
+    solved = set(coding.load(VAULT)["solved"].get(site, {}))
+    if site == "aoc":   # Advent of Code days ticked before ids existed were stored as "2025 day 1"
+        solved |= {x.replace(" day ", "-") for x in solved}
+    ws = {w["id"]: {"dir": w["dir"], "status": w["status"]} for w in coding.workspaces(VAULT) if w["site"] == site}
+    return solved, ws
+
+
+@app.get("/api/coding/list")
+def api_coding_list():
+    """A site's whole problem list: the groups (with counts), one group's problems, or a search across all of them."""
+    site, lang = request.args["site"], request.args.get("lang", "all")
+    if site not in problem_lists.BUILDERS:
+        abort(404)
+    try:
+        gs = problem_lists.groups(VAULT, site)
+    except Exception as e:  # noqa: BLE001
+        abort(502, f"Couldn't load {coding.SITE_LABEL(site)}'s problem list ({str(e)[:80]}). Try again in a minute.")
+    gs = [g for g in gs if lang == "all" or lang in g["langs"]]
+    solved, ws = problem_status(site)
+    mark = lambda i: i | {"solved": i["id"] in solved or ws.get(i["id"], {}).get("status") == "accepted", "ws": ws.get(i["id"])}  # noqa: E731
+    if q := request.args.get("q", "").strip().lower():
+        hits = [i for g in gs for i in g["items"] if all(w in (i["title"] + " " + i["id"] + " " + i["meta"] + " " + " ".join(i["tags"])).lower() for w in q.split())]
+        return jsonify({"items": [mark(i) for i in hits[:100]], "more": max(0, len(hits) - 100)})
+    if key := request.args.get("group"):
+        g = next((g for g in gs if g["key"] == key), None) or abort(404)
+        return jsonify({"items": [mark(i) for i in g["items"]]})
+    return jsonify({"groups": [{"key": g["key"], "name": g["name"], "count": len(g["items"]),
+                                "solved": sum(i["id"] in solved or ws.get(i["id"], {}).get("status") == "accepted" for i in g["items"]),
+                                "started": sum(i["id"] in ws for i in g["items"])} for g in gs],
+                    "total": sum(len(g["items"]) for g in gs)})
 
 
 @app.post("/api/coding/accept")

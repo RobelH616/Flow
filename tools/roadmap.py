@@ -77,7 +77,7 @@ def terms(meta_terms: list[dict] | None, ts: list[dict], today: dt.date | None =
         if state == "now" and now is None:
             now = head
         out.append({"heading": head, "label": str(t.get("label") or head), "from": str(start), "to": str(end),
-                    "state": state, "done": sum(x["done"] for x in mine), "total": len(mine)})
+                    "state": state, "done": sum(x["done"] for x in mine), "total": len(mine), "focus": str(t.get("focus") or "")})
     return out, now
 
 

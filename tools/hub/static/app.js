@@ -1035,6 +1035,76 @@ async function acceptWorkspace(dir) {
   loadGame();
 }
 
+// Every problem on a site as dropdown groups (by difficulty, rating, section, year…), with status, search and filters.
+const LIST_SITES = ["leetcode", "codeforces", "cses", "exercism", "euler", "aoc", "deepml", "codingame"];
+async function problemBrowser(el, site, siteName, siteLangs, lang, title = "All problems") {
+  const status = () => store.get("pb-status", "all");
+  const language = siteLangs.includes(lang) ? lang : siteLangs[0];
+  el.innerHTML = `<div class="card"><div class="head"><h2>${esc(title)}</h2><span class="small faint" id="pb-sum"><span class="spinner"></span> loading the list…</span></div></div>`;
+  let d;
+  try { d = await api(`/api/coding/list?site=${site}&lang=${lang}`); }
+  catch (e) { el.innerHTML = `<div class="card"><h2>${esc(title)}</h2><p class="small" style="color:var(--weak)">${esc(e.message.replace(/^\d+ /, ""))}</p></div>`; return; }
+  const solvedAll = d.groups.reduce((n, g) => n + g.solved, 0);
+  el.innerHTML = `<div class="card pb"><div class="head"><h2>${esc(title)}</h2><span class="small faint">${solvedAll} solved of ${d.total.toLocaleString()}</span></div>
+    <div class="pb-tools"><input class="pb-q" type="search" placeholder="Search ${esc(siteName)} problems: title, number${site === "codeforces" ? ", tag (e.g. greedy)" : ""}">
+      <div class="seg">${[["all", "All"], ["todo", "To do"], ["started", "Started"], ["solved", "Solved"]].map(([k, n]) => `<button data-st="${k}" class="${status() === k ? "on" : ""}">${n}</button>`).join("")}</div></div>
+    <div class="pb-hits"></div>
+    <div class="pb-groups">${d.groups.map((g) => `<details class="pb-g" data-g="${esc(g.key)}"><summary><b>${esc(g.name)}</b>
+        <span class="pb-bar" title="${g.solved} solved of ${g.count}"><span style="width:${g.count ? Math.round(100 * g.solved / g.count) : 0}%"></span></span>
+        <span class="small faint">${g.solved}/${g.count}${g.started ? ` · ${g.started} started` : ""}</span></summary><ul class="rm-list pb-rows"></ul></details>`).join("") || '<p class="small faint">Nothing for this language.</p>'}</div></div>`;
+  const keep = (i) => ({ all: true, todo: !i.solved && !i.ws, started: !!i.ws && !i.solved, solved: i.solved })[status()];
+  const row = (i) => `<li class="rm-row ${i.solved ? "done" : ""}"><input type="checkbox" data-pbs="${esc(i.id)}" data-title="${esc(i.title)}" ${i.solved ? "checked" : ""} aria-label="Solved">
+      <div class="rm-text"><a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.title)} ${icon("external", 11)}</a>
+        <span class="small faint">${esc(i.meta)}${i.tags.length ? " · " + i.tags.slice(0, 4).map(esc).join(", ") : ""}</span></div>
+      <div class="rm-acts" style="opacity:1">${i.ws ? `<a class="btn small" href="#/project?dir=${encodeURIComponent(i.ws.dir)}">${icon("code", 13)} Open</a>`
+        : `<button class="ghost small" data-pbw="${esc(i.id)}" data-title="${esc(i.title)}" data-url="${esc(i.url)}">${icon("code", 13)} Solve here</button>`}</div></li>`;
+  const fill = (ul, items) => {
+    const shown = items.filter(keep);
+    let n = 100;
+    const draw = () => { ul.innerHTML = shown.slice(0, n).map(row).join("") + (shown.length > n ? `<li class="pb-more"><button class="ghost small">Show ${Math.min(100, shown.length - n)} more of ${shown.length - n}</button></li>` : "")
+      || '<li class="empty small">Nothing here with this filter.</li>';
+      $(".pb-more button", ul) && ($(".pb-more button", ul).onclick = () => { n += 100; draw(); }); };
+    draw();
+  };
+  const cache = {};
+  const openGroup = async (det) => {
+    const ul = $(".pb-rows", det);
+    if (!cache[det.dataset.g]) { ul.innerHTML = '<li class="small faint"><span class="spinner"></span> loading…</li>'; cache[det.dataset.g] = (await api(`/api/coding/list?site=${site}&lang=${lang}&group=${encodeURIComponent(det.dataset.g)}`)).items; }
+    fill(ul, cache[det.dataset.g]);
+  };
+  $$(".pb-g", el).forEach((det) => det.addEventListener("toggle", () => { if (det.open) openGroup(det); store.set(`pb-open-${site}`, det.open ? det.dataset.g : ""); }));
+  const last = store.get(`pb-open-${site}`, ""), firstOpen = $$(".pb-g", el).find((x) => x.dataset.g === last);
+  if (firstOpen) firstOpen.open = true;
+  let t, hits = null;
+  const search = async () => {
+    const q = $(".pb-q", el).value.trim();
+    $(".pb-groups", el).classList.toggle("hidden", !!q);
+    if (!q) { $(".pb-hits", el).innerHTML = ""; hits = null; return; }
+    const r = await api(`/api/coding/list?site=${site}&lang=${lang}&q=${encodeURIComponent(q)}`);
+    hits = r.items;
+    $(".pb-hits", el).innerHTML = `<ul class="rm-list"></ul>${r.more ? `<p class="small faint">${r.more} more: refine the search.</p>` : ""}`;
+    fill($(".pb-hits ul", el), hits);
+  };
+  $(".pb-q", el).oninput = () => { clearTimeout(t); t = setTimeout(search, 250); };
+  $$("[data-st]", el).forEach((b) => (b.onclick = () => {
+    store.set("pb-status", b.dataset.st); $$("[data-st]", el).forEach((x) => x.classList.toggle("on", x === b));
+    $$(".pb-g", el).forEach((det) => { if (det.open && cache[det.dataset.g]) fill($(".pb-rows", det), cache[det.dataset.g]); });
+    if (hits) fill($(".pb-hits ul", el), hits);
+  }));
+  el.addEventListener("change", async (e) => {
+    const b = e.target.closest("[data-pbs]"); if (!b) return;
+    await api("/api/coding/mark", { site, id: b.dataset.pbs, title: b.dataset.title, done: b.checked });
+    Object.values(cache).concat(hits ? [hits] : []).forEach((items) => items.forEach((i) => { if (i.id === b.dataset.pbs) i.solved = b.checked; }));
+    b.closest("li").classList.toggle("done", b.checked); loadGame();
+  });
+  el.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-pbw]"); if (!b) return;
+    b.disabled = true;
+    try { const r = await api("/api/coding/workspace", { site, id: b.dataset.pbw, title: b.dataset.title, url: b.dataset.url, language }); location.hash = `#/project?dir=${encodeURIComponent(r.dir)}`; }
+    catch (err) { toast(err.message.replace(/^\d+ /, ""), 6000); b.disabled = false; }
+  });
+}
+
 async function pageCode() {
   const tab = qs().get("tab") || store.get("code-tab", "course");
   const lang = store.get("code-lang", "all");
@@ -1074,11 +1144,13 @@ async function pageCode() {
       ${x.links ? `<div class="row small" style="flex-wrap:wrap;margin-bottom:10px">${x.links.map(([n, u]) => `<a class="btn ghost small" href="${u}" target="_blank" rel="noopener">${esc(n)} ${icon("external", 11)}</a>`).join("")}</div>` : ""}
       ${!fits(x.langs) ? `<p class="small" style="color:var(--weak)">${esc(x.name)} doesn't take ${esc(LANG_NAME[lang])}.</p>` : ""}
       ${x.id === "codeforces" ? (st.codeforces ? `<p>Rating <b>${st.codeforces.rating ?? "unrated"}</b> (best ${st.codeforces.max_rating ?? "–"}${st.codeforces.rank ? ", " + esc(st.codeforces.rank) : ""}) · <b>${st.codeforces.solved}</b> solved, synced from your profile</p>` : '<p class="small faint">Add your Codeforces handle under Linked accounts and your solved problems sync by themselves.</p>') : ""}
-      ${x.problem_url ? `<div class="composer" style="max-width:640px"><input data-pid="${x.id}" style="flex:1;min-width:0" placeholder="Paste the problem's link, or its id (${esc(x.id_hint || "")})"><button class="primary" data-start="${x.id}">${icon("code", 13)} Solve here</button>
+      ${x.problem_url ? `${LIST_SITES.includes(x.id) ? `<p class="small muted" style="margin:0 0 6px">Pick from the full list below, or paste a problem's link:</p>` : `<p class="small muted" style="margin:0 0 6px">${esc(x.name)} doesn't publish a problem list: find one there, then paste its link.</p>`}
+        <div class="composer" style="max-width:640px"><input data-pid="${x.id}" style="flex:1;min-width:0" placeholder="Paste the problem's link, or its id (${esc(x.id_hint || "")})"><button class="${LIST_SITES.includes(x.id) ? "" : "primary"}" data-start="${x.id}">${icon("code", 13)} Solve here</button>
         ${SUGGESTS.includes(x.id) ? `<button data-suggest="${x.id}" title="An easy one you haven't done${["exercism"].includes(x.id) ? ", in your language" : ""}">Suggest one</button>` : ""}</div>
-        <p class="small faint" style="margin:6px 0 0">Opens a workspace: write and run it here (or in VS Code), get hints from the coach, then <b>Copy & submit</b> to ${esc(x.name)}${x.answer ? " (it wants the answer your program prints)" : ""}.</p>` : ""}</div>
+        <p class="small faint" style="margin:6px 0 0">Solve here opens a workspace: write and run it here (or in VS Code), get hints from the coach, then <b>Copy & submit</b> to ${esc(x.name)}${x.answer ? " (it wants the answer your program prints)" : ""}.</p>` : ""}</div>
+    ${LIST_SITES.includes(x.id) ? `<div id="pb"></div>` : ""}
     ${mine.length ? `<div class="card"><div class="head"><h2>Your ${esc(x.name)} problems</h2><span class="small faint">${mine.filter((w) => w.status === "accepted").length} accepted of ${mine.length}</span></div><ul class="list trk">${mine.map((w) => trkRow(w, false)).join("")}</ul></div>` : ""}
-    ${x.items ? `<div class="card"><div class="head"><h2>Progress</h2><span class="small faint">${Object.keys(done).length} of ${x.items.length} done</span></div>
+    ${x.items && !LIST_SITES.includes(x.id) ? `<div class="card"><div class="head"><h2>Progress</h2><span class="small faint">${Object.keys(done).length} of ${x.items.length} done</span></div>
       <div class="u-bar" style="margin:0 0 10px"><span style="width:${Math.round(100 * Object.keys(done).length / x.items.length)}%"></span></div>
       <ul class="cp-items wide">${x.items.map(([label, u]) => `<li><label><input type="checkbox" data-site="${x.id}" data-item="${esc(label)}" ${done[label] ? "checked" : ""}> <a href="${u}" target="_blank" rel="noopener">${esc(label)}</a></label></li>`).join("")}</ul></div>`
       : !x.problem_url && Object.keys(done).length ? `<div class="card"><h2>Done</h2><ul class="list small">${Object.entries(done).map(([k, v]) => `<li><span>${esc(v.title || k)}</span><span class="faint">${agoText(v.at)}</span></li>`).join("")}</ul></div>` : ""}`; };
@@ -1103,7 +1175,7 @@ async function pageCode() {
         ${pats.map((g) => { const d = g.problems.filter((q) => solved("leetcode", q.slug)).length;
           return `<details class="rm-sec" ${store.get("cp-open-" + g.pattern, g.problems.some((q) => q.slug === next?.slug)) ? "open" : ""} data-k="${esc(g.pattern)}"><summary><b>${esc(g.pattern)}</b><span class="small faint">${g.langs.map((l) => LANG_NAME[l]).join(" / ")}</span><span class="small faint">${d}/${g.problems.length}</span></summary>
             ${g.topics.length ? `<div class="chips small" style="margin:0 0 6px">${icon("topics", 12)} ${topicChips(g.topics)}</div>` : ""}
-            <ul class="rm-list">${g.problems.map((q) => lcRow(q, g)).join("")}</ul></details>`; }).join("")}</div>`,
+            <ul class="rm-list">${g.problems.map((q) => lcRow(q, g)).join("")}</ul></details>`; }).join("")}</div><div id="pb"></div>`,
     tracker: () => { const by = {}; c.tracker.forEach((w) => { const b = (by[w.site_name] ||= { a: 0, n: 0 }); b.n++; b.a += w.status === "accepted"; });
       return `<div class="card"><div class="head"><h2>Every problem you've worked on</h2><span class="small faint">${Object.entries(by).map(([k, v]) => `${esc(k)} ${v.a}/${v.n}`).join(" · ")}</span></div>
         <p class="small muted" style="margin-top:0">Solve it here, <b>Copy & submit</b> (copies your code and opens the site), then press <b>Accepted</b> when the site accepts it: that earns XP and links the problem from its course topics in Obsidian.</p>
@@ -1176,6 +1248,8 @@ async function pageCode() {
     };
     $("#cp-go").onclick = find; $("#cp-q").onkeydown = (e) => { if (e.key === "Enter") find(); };
   }
+  if ($("#pb")) { const sx = cur === "leetcode" ? { name: "LeetCode", langs: ["python", "c", "sql", "bash"] } : SITE_BY[cur];
+    problemBrowser($("#pb"), cur, sx.name, sx.langs || ["python"], lang, cur === "leetcode" ? "All LeetCode problems" : "All problems"); }
   if (cur === "github") drawRepoPanel($("#cg-repo"), "/api/coding/git", "/api/coding/git", {});
 }
 
@@ -1680,45 +1754,93 @@ function roadmapDiagram(r, ps, sel) {
 async function pageRoadmap() {
   const hash = rmHash, plain = rmPlain, projTitle = rmProjTitle, isBuild = rmIsBuild;
   let r, ps, focus = store.get("rm-focus", null);
+  const MON = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+  const days = (d) => Math.ceil((d - new Date()) / 864e5);
+  const fmt = (s) => new Date(s).toLocaleDateString([], { month: "short", year: "numeric" });
 
   const draw = async () => {
     [r, ps] = await Promise.all([api("/api/roadmap"), api("/api/projects")]);
     if (!r.exists) { view.innerHTML = `<div class="head"><h1>Roadmap</h1></div><div class="card empty">No roadmap yet: add <code>${esc(r.path)}</code> to the vault.</div>`; return; }
     const done = r.tasks.filter((t) => t.done).length, total = r.tasks.length;
     const now = r.terms.find((t) => t.state === "now") || r.terms.find((t) => t.state === "ahead");
-    const daysLeft = now ? Math.max(0, Math.ceil((new Date(now.to + "T23:59:59") - new Date()) / 864e5)) : 0;
-    const projOf = (t) => rmProjOf(ps, t);
-    const row = (t) => {
-      const p = isBuild(t) ? projOf(t) : null;
-      return `<li class="rm-row ${t.done ? "done" : ""} ${focus && focus.i === t.i ? "focus" : ""}" data-ti="${t.i}">
-        <input type="checkbox" aria-label="Done" data-tick="${t.i}" ${t.done ? "checked" : ""}>
-        <div class="rm-text">${rmLink(t)}${t.guide ? ` <span class="pill small" title="Deep dive written: open it">deep dive</span>` : ""}${p ?`<div class="small faint">${icon("code", 12)} ${esc(p.title)} · ${p.done}/${p.milestones} milestones</div>` : ""}</div>
-        <div class="rm-acts"><button class="ghost small" data-chat="${t.i}" title="Chat about this with the mentor">${icon("tutor", 13)}<span>Chat</span></button>
-          ${isBuild(t) ? (p ? `<a class="btn small" href="#/project?dir=${encodeURIComponent(p.dir)}">${icon("code", 13)}<span>Open</span></a>` : `<button class="small" data-build="${t.i}">${icon("code", 13)}<span>Build</span></button>`) : ""}</div></li>`;
+    const termTasks = (t) => r.tasks.filter((x) => x.h2 === "Term-by-term plan" && x.h3.startsWith(t.heading));
+    // milestones and the project ladder, placed in the term they fall in
+    const msAll = r.tasks.filter((t) => t.h2 === "Milestones").map((t) => {
+      const m = plain(t.text).match(/^(\w{3})\w*\s+(\d{4}):\s*(.*)$/);
+      return m && MON[m[1].toLowerCase()] !== undefined ? { t, date: new Date(+m[2], MON[m[1].toLowerCase()], 28), when: `${m[1]} ${m[2]}`, label: m[3] } : null;
+    }).filter(Boolean);
+    const termOfDate = (d) => r.terms.find((t) => d >= new Date(t.from) && d <= new Date(t.to + "T23:59:59"));
+    const termOfText = (text) => { const m = plain(text).match(/\(([^)]*)\)/); if (!m) return null;
+      const w = m[1].toLowerCase(), su = w.match(/summer (\d{4})/), y = w.match(/y(\d)\s*(spring|autumn)?/);
+      return r.terms.find((t) => su ? t.heading.toLowerCase() === `summer ${su[1]}` : y ? t.heading.toLowerCase() === `year ${y[1]}, ${y[2] || "autumn"}` : false); };
+    const ladder = r.tasks.filter((t) => t.h2 === "Project ladder").map((t) => ({ t, term: termOfText(t.text), num: (plain(t.text).match(/^\s*(\d+)/) || [])[1], name: projTitle(t.text), p: rmProjOf(ps, t),
+      proves: (plain(t.text).match(/Proves ([^.]+)\./) || [])[1] || "" }));
+    const nextMs = msAll.find((m) => !m.t.done && m.date >= new Date()) || msAll.find((m) => !m.t.done);
+    const nextTask = now && termTasks(now).find((t) => !t.done);
+    // weekly budget, from the note's own table
+    const budget = (name) => { const m = r.content.match(new RegExp(`^\\|\\s*${name}[^|]*\\|([^|]*)\\|([^|]*)\\|([^|]*)\\|([^|]*)\\|`, "m"));
+      return m ? { maths: m[1].trim(), code: m[2].trim(), read: m[3].trim(), total: m[4].trim() } : null; };
+    const termBudget = budget("Term time"), summerBudget = budget("Summer, no internship");
+    const pct = total ? Math.round(100 * done / total) : 0;
+    const ring = (v, size = 64) => { const c = 2 * Math.PI * 26; return `<svg class="rm-ring" width="${size}" height="${size}" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="26"/>${v ? "" : "<!--"}<circle class="v" cx="32" cy="32" r="26" stroke-dasharray="${(c * v / 100).toFixed(1)} ${c.toFixed(1)}"/>${v ? "" : "-->"}<text x="32" y="37">${v}%</text></svg>`; };
+
+    const taskRow = (t) => {
+      const p = isBuild(t) ? rmProjOf(ps, t) : null, st = t.steps || [];
+      return `<li class="rmp-task ${t.done ? "done" : ""}"><input type="checkbox" aria-label="Done" data-tick="${t.i}" ${t.done ? "checked" : ""}>
+        <div class="rmp-body"><a class="rm-link" href="#/rmtask?i=${t.i}">${window.marked.parseInline(plain(t.text))}</a>
+          <div class="rmp-meta">${st.length ? `<span class="rmp-steps" title="Deep-dive steps done">${st[0]}/${st[1]} steps</span>` : ""}
+            ${p ? `<a href="#/project?dir=${encodeURIComponent(p.dir)}">${icon("code", 11)} ${esc(p.title)} · ${p.done}/${p.milestones}</a>` : ""}</div></div>
+        <div class="rm-acts"><button class="ghost small" data-chat="${t.i}" title="Chat about this with the mentor">${icon("tutor", 13)}</button>
+          ${isBuild(t) && !p ? `<button class="ghost small" data-build="${t.i}" title="Start this as a project">${icon("code", 13)} Build</button>` : ""}</div></li>`;
     };
-    const groups = [];   // the rest of the roadmap, section by section (terms are in the timeline)
-    r.tasks.forEach((t) => { if (t.h2 === "Term-by-term plan") return; const k = t.h2 + (t.h3 ? " · " + t.h3 : ""); (groups.find((g) => g.k === k) || (groups.push({ k, h2: t.h2, ts: [] }), groups.at(-1))).ts.push(t); });
-    const sel = store.get("rm-term", now ? now.heading : "");
-    const termTasks = r.tasks.filter((t) => t.h2 === "Term-by-term plan" && t.h3.startsWith(sel));
-    const selTerm = r.terms.find((t) => t.heading === sel);
+    const station = (t, k) => {
+      const ts = termTasks(t), ms = msAll.filter((m) => termOfDate(m.date) === t), projs = ladder.filter((l) => l.term === t);
+      const summer = /summer/i.test(t.heading), b = summer ? summerBudget : termBudget;
+      const left = days(new Date(t.to + "T23:59:59")), starts = days(new Date(t.from));
+      const st = t.state === "now" ? `<span class="rmp-chip now">Now · ${left} days left</span>` : t.state === "past" ? `<span class="rmp-chip">Finished</span>` : `<span class="rmp-chip">${starts > 60 ? `in ${Math.round(starts / 30)} months` : `in ${starts} days`}</span>`;
+      const open = store.get("rmp-open-" + t.heading, t.state === "now" || (now && r.terms.indexOf(now) + 1 === k));
+      return `<li class="rmp-station ${t.state}${t.done === t.total && t.total ? " complete" : ""}">
+        <div class="rmp-node">${t.done === t.total && t.total ? icon("check", 14) : k + 1}</div>
+        <details class="rmp-card card" ${open ? "open" : ""} data-term-open="${esc(t.heading)}">
+          <summary><div class="rmp-head"><div><div class="eyebrow">${fmt(t.from)} – ${fmt(t.to)}</div><h2>${esc(t.heading)}</h2></div>
+            <div class="rmp-right">${st}<span class="rmp-prog"><span class="pb-bar"><span style="width:${t.total ? Math.round(100 * t.done / t.total) : 0}%"></span></span><span class="small faint">${t.done}/${t.total}</span></span></div></div>
+            ${t.focus ? `<p class="rmp-focus">${esc(t.focus)}</p>` : ""}</summary>
+          ${b ? `<div class="rmp-budget small">${icon("clock", 13)} ${summer ? "Summer" : "Term time"}: <b>${esc(b.total)}</b> on top of the degree (maths ${esc(b.maths)} · projects ${esc(b.code)} · reading ${esc(b.read)})${summer ? "" : ". Nothing extra in exam season."}</div>` : ""}
+          <ol class="rmp-tasks">${ts.map(taskRow).join("")}</ol>
+          ${projs.length ? `<div class="rmp-sub">Projects this term</div><div class="rmp-projs">${projs.map((l) => `<a class="rmp-proj ${l.t.done ? "done" : l.p ? "started" : ""}" href="${l.p ? `#/project?dir=${encodeURIComponent(l.p.dir)}` : `#/rmtask?i=${l.t.i}`}">
+              <i>${esc(l.num || "•")}</i><span><b>${esc(l.name)}</b><span class="small faint">${l.p ? `${l.p.done}/${l.p.milestones} milestones` : esc(l.proves ? "Proves " + l.proves : "Not started")}</span></span></a>`).join("")}</div>` : ""}
+          ${ms.length ? `<div class="rmp-sub">Milestones to hit</div><ul class="rmp-ms">${ms.map((m) => `<li class="${m.t.done ? "done" : ""}"><input type="checkbox" data-tick="${m.t.i}" ${m.t.done ? "checked" : ""} aria-label="Reached"><i></i><span><b>${esc(m.when)}</b> ${esc(m.label)}</span></li>`).join("")}</ul>` : ""}
+        </details></li>`;
+    };
+    const tracks = [];
+    r.tasks.forEach((t) => { if (["Term-by-term plan", "Milestones", "Project ladder"].includes(t.h2)) return;
+      const k = t.h2 + (t.h3 ? " · " + t.h3 : ""); (tracks.find((g) => g.k === k) || (tracks.push({ k, ts: [] }), tracks.at(-1))).ts.push(t); });
+
     view.innerHTML = `<div id="rm">
-      <div class="head page-head"><div><div class="eyebrow">Master's plan · ${done} of ${total} done</div><h1>${esc(r.title)}</h1></div>
+      <div class="head page-head"><div><div class="eyebrow">Your master's plan</div><h1>${esc(r.title)}</h1></div>
         <div class="row">${ON_PC ? `<a class="btn ghost" href="${obsidianLink(r.path)}">Edit in Obsidian</a>` : ""}<a class="btn ghost" href="#/note?path=${encodeURIComponent(r.path)}">Full plan</a></div></div>
-      ${r.goal ? `<p class="small muted" style="margin-top:-12px;max-width:760px">${esc(r.goal)} <b>Degree marks come first.</b></p>` : ""}
-      ${roadmapDiagram(r, ps, sel)}
+      <div class="rm-hero card">
+        <div class="rm-hero-a">${ring(pct)}<div><div class="eyebrow">Overall</div><b>${done} of ${total}</b> done<div class="small faint">${esc(r.goal || "")}</div></div></div>
+        ${now ? `<div class="rm-hero-b"><div class="eyebrow">You are here</div><b>${esc(now.heading)}</b><div class="small faint">${now.state === "now" ? `${days(new Date(now.to + "T23:59:59"))} days left · ${now.done}/${now.total} done` : `starts ${fmt(now.from)}`}</div></div>` : ""}
+        ${nextTask ? `<a class="rm-hero-c" href="#/rmtask?i=${nextTask.i}"><div class="eyebrow">Next up</div><b>${esc(plain(nextTask.text).split(/[:;(]/)[0])}</b><div class="small">Continue ${icon("arrow", 12)}</div></a>` : ""}
+        ${nextMs ? `<div class="rm-hero-d"><div class="eyebrow">Next milestone · ${days(nextMs.date) >= 0 ? `${days(nextMs.date)} days` : "overdue"}</div><b>${esc(nextMs.when)}</b><div class="small faint">${esc(nextMs.label)}</div></div>` : ""}
+      </div>
+      <p class="small muted rm-rule">${icon("flag", 13)} Degree marks come first: roadmap work fits around coursework, and stops in exam season.</p>
+      ${roadmapDiagram(r, ps, now ? now.heading : "")}
       <div class="rm-grid">
         <div class="stack">
-          <div class="card"><div class="head"><h2>${selTerm ? esc(selTerm.heading) : "Term"}</h2>${selTerm && selTerm.state === "now" ? `<span class="small faint">${daysLeft} days left</span>` : ""}</div>
-            <p class="small faint" style="margin:-8px 0 4px">Click any task to go in depth: guide, steps, resources and a mentor for it.</p>
-            <ul class="rm-list">${termTasks.map(row).join("") || '<li class="empty">Nothing listed for this term.</li>'}</ul></div>
-          ${groups.map((g) => `<details class="card rm-sec" ${store.get("rm-open-" + g.k, g.h2 === "Project ladder") ? "open" : ""} data-k="${esc(g.k)}"><summary><b>${esc(g.k)}</b><span class="small faint">${g.ts.filter((t) => t.done).length}/${g.ts.length}</span></summary>
-            <ul class="rm-list">${g.ts.map(row).join("")}</ul></details>`).join("")}
+          <h2 class="rm-h">The path, term by term</h2>
+          <ol class="rmp">${r.terms.map(station).join("")}<li class="rmp-station goal"><div class="rmp-node">${icon("flag", 14)}</div><div class="rmp-goal"><b>October 2029</b><div class="small faint">${esc(r.goal || "The master's place")}</div></div></li></ol>
+          <h2 class="rm-h">Alongside the path</h2>
+          ${tracks.map((g) => `<details class="card rm-sec" ${store.get("rm-open-" + g.k, false) ? "open" : ""} data-k="${esc(g.k)}"><summary><b>${esc(g.k)}</b>
+              <span class="rmp-prog"><span class="pb-bar"><span style="width:${Math.round(100 * g.ts.filter((t) => t.done).length / g.ts.length)}%"></span></span><span class="small faint">${g.ts.filter((t) => t.done).length}/${g.ts.length}</span></span></summary>
+            <ol class="rmp-tasks">${g.ts.map(taskRow).join("")}</ol></details>`).join("")}
         </div>
         <div class="stack rm-side">
           <div class="card"><div class="head"><h2>Your projects</h2><button class="ghost small" id="rm-newp">${icon("code", 13)} New</button></div>
-            ${ps.length ? `<ul class="list small">${ps.map((p) => `<li><a href="#/project?dir=${encodeURIComponent(p.dir)}">${esc(p.title)}</a><span class="faint">${p.done}/${p.milestones}</span></li>`).join("")}</ul>` : '<p class="small muted" style="margin:0">None yet. Press Build on a project task (e.g. the Project ladder) to start one.</p>'}</div>
+            ${ps.length ? `<ul class="list small">${ps.map((p) => `<li><a href="#/project?dir=${encodeURIComponent(p.dir)}">${esc(p.title)}</a><span class="faint">${p.done}/${p.milestones}</span></li>`).join("")}</ul>` : '<p class="small muted" style="margin:0">None yet. Press Build on a project task to start one.</p>'}</div>
           <div class="card rm-chat"><div class="head"><h2>Mentor</h2>${focus ? `<button class="ghost small" id="rm-unfocus">General</button>` : ""}</div>
-            <div class="small muted" style="margin:-6px 0 8px">${focus ? `About: ${window.marked.parseInline(focus.text)}` : "Plan your week, ask about anything on the roadmap, or pick a task's Chat button."}</div>
+            <div class="small muted" style="margin:-6px 0 8px">${focus ? `About: ${window.marked.parseInline(plain(focus.text))}` : "Plan your week, ask about anything on the roadmap, or press a task's chat button."}</div>
             <div id="rm-chat"></div></div>
         </div>
       </div></div>`;
@@ -1730,9 +1852,12 @@ async function pageRoadmap() {
         : ["Plan my week around coursework and exams", "What should I do next on the roadmap?", "Am I on track for this term?"],
       empty: focus ? "Ask about this task: the mentor knows which one it is." : "Ask the mentor anything about your plan.",
     });
-    $$("[data-term]").forEach((b) => (b.onclick = () => { store.set("rm-term", b.dataset.term); draw(); }));
+    $$("[data-term]").forEach((b) => (b.onclick = () => {   // the overview's term headers open that term on the path
+      const d = $(`[data-term-open="${CSS.escape(b.dataset.term)}"]`); if (!d) return;
+      d.open = true; store.set("rmp-open-" + b.dataset.term, true); d.scrollIntoView({ behavior: "smooth", block: "start" }); }));
+    $$("[data-term-open]").forEach((d) => d.addEventListener("toggle", () => store.set("rmp-open-" + d.dataset.termOpen, d.open)));
     $$("details.rm-sec").forEach((d) => d.addEventListener("toggle", () => store.set("rm-open-" + d.dataset.k, d.open)));
-    $$("[data-chat]").forEach((b) => (b.onclick = () => { focus = r.tasks[+b.dataset.chat]; store.set("rm-focus", focus); draw().then(() => $("#rm-chat textarea")?.focus()); if (innerWidth < 900) $(".rm-chat").scrollIntoView({ behavior: "smooth" }); }));
+    $$("[data-chat]").forEach((b) => (b.onclick = () => { focus = r.tasks[+b.dataset.chat]; store.set("rm-focus", focus); draw().then(() => { $("#rm-chat textarea")?.focus(); $(".rm-chat").scrollIntoView({ behavior: "smooth", block: "center" }); }); }));
     $("#rm-unfocus") && ($("#rm-unfocus").onclick = () => { focus = null; store.set("rm-focus", null); draw(); });
     $$("[data-build]").forEach((b) => (b.onclick = async () => {
       const t = r.tasks[+b.dataset.build];
@@ -1747,7 +1872,7 @@ async function pageRoadmap() {
     $("#rm").addEventListener("change", async (e) => {
       const b = e.target.closest("input[data-tick]"); if (!b) return;
       const t = r.tasks[+b.dataset.tick]; b.disabled = true;
-      try { await api("/api/roadmap/toggle", { index: t.i, text: t.text, done: b.checked }); }
+      try { await api("/api/roadmap/toggle", { index: t.i, text: t.text, done: b.checked }); loadGame(); }
       catch (err) { toast(err.message.startsWith("409") ? "The roadmap was edited in Obsidian: reloaded the latest version" : err.message.replace(/^\d+ /, "").slice(0, 160), 5000); }
       const y = window.scrollY; await draw(); window.scrollTo(0, y);
     });

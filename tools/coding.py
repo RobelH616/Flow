@@ -143,6 +143,7 @@ def problem_url(site: str, pid: str) -> str:
 
 # What a problem id looks like on each site, and how to read it out of a pasted link
 ID_FORMS = {
+    "leetcode": [r"leetcode\.com/problems/([a-z0-9-]+)", r"^([a-z0-9]+(?:-[a-z0-9]+)*)$"],
     "codeforces": [r"problemset/problem/(\d+)/([A-Za-z]\d?)", r"contest/(\d+)/problem/([A-Za-z]\d?)", r"^(\d+)\s*([A-Za-z]\d?)$"],
     "exercism": [r"tracks/([\w-]+)/exercises/([\w-]+)", r"^([\w-]+)/([\w-]+)$"],
     "cses": [r"task/(\d+)", r"^(\d+)$"], "euler": [r"problem=(\d+)", r"^(\d+)$"], "deepml": [r"problems/(\d+)", r"^(\d+)$"],

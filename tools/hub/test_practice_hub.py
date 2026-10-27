@@ -58,6 +58,9 @@ def test_coding_mark_workspace_and_accounts(tmp_path, monkeypatch):
     ws = client.post("/api/coding/workspace", json={"site": "leetcode", "id": "two-sum", "title": "Two Sum",
                                                    "url": "https://leetcode.com/problems/two-sum/"}).get_json()["dir"]
     assert ws == "Coding/leetcode/two-sum"
+    assert client.post("/api/coding/workspace", json={"site": "leetcode", "id": "https://leetcode.com/problems/two-sum/description/"}).get_json()["dir"] == ws
+    for bad in ("easy python", "not-a-problem"):   # free text, or a slug LeetCode doesn't have
+        assert client.post("/api/coding/workspace", json={"site": "leetcode", "id": bad}).status_code == 400
     pj = client.get(f"/api/project?dir={ws}").get_json()           # the project editor/runner works on it
     assert pj["kind"] == "practice" and {f["path"] for f in pj["files"]} >= {"solution.py", "test_solution.py"}
     r = coding.sync(v)                                               # offline: errors reported, nothing crashes
@@ -220,3 +223,21 @@ def test_solve_here_takes_a_link_or_an_id_and_suggests(tmp_path, monkeypatch):
     r = client.post("/api/coding/suggest", json={"site": "euler"}).get_json()
     assert r["id"] == "1"
     assert client.post("/api/coding/suggest", json={"site": "numerai"}).status_code == 400
+
+
+def test_site_problem_lists_with_status(tmp_path, monkeypatch):
+    v = vault(tmp_path, monkeypatch)
+    import problem_lists
+    fake = [{"key": "800", "name": "Rating 800", "langs": ["python", "c", "haskell"], "items": [
+        {"id": "1700A", "title": "1700A. Optimal Path", "url": "https://codeforces.com/problemset/problem/1700/A", "meta": "rating 800", "tags": ["greedy"]},
+        {"id": "1701A", "title": "1701A. Grass Field", "url": "https://codeforces.com/problemset/problem/1701/A", "meta": "rating 800", "tags": ["implementation"]}]}]
+    monkeypatch.setitem(problem_lists.BUILDERS, "codeforces", lambda vault: fake)
+    coding.mark(v, "codeforces", "1701A", True, "Grass Field")
+    client.post("/api/coding/workspace", json={"site": "codeforces", "id": "1700A", "title": "1700A. Optimal Path"})
+    g = client.get("/api/coding/list?site=codeforces").get_json()
+    assert g["total"] == 2 and g["groups"][0] == {"key": "800", "name": "Rating 800", "count": 2, "solved": 1, "started": 1}
+    items = client.get("/api/coding/list?site=codeforces&group=800").get_json()["items"]
+    assert items[0]["ws"]["dir"] == "Coding/codeforces/1700a" and items[1]["solved"]
+    assert [i["id"] for i in client.get("/api/coding/list?site=codeforces&q=greedy").get_json()["items"]] == ["1700A"]
+    assert client.get("/api/coding/list?site=codeforces&lang=sql").get_json()["groups"] == []    # Codeforces has no SQL
+    assert client.get("/api/coding/list?site=numerai").status_code == 404
