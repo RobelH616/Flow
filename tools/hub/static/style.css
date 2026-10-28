@@ -724,3 +724,4 @@ a.ts { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric
 .rd-pos input { width: 70px; text-align: center; padding: 3px 6px; }
 .rd-hint { margin: 0; text-align: center; }
 @media (max-width: 700px) { .rd-stage { padding: var(--s2) 0; min-height: 50vh; } .rd-hint { display: none; } }
+.sch-more summary { cursor: pointer; color: var(--accent); margin: 4px 0; }

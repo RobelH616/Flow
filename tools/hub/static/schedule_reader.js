@@ -25,6 +25,9 @@ async function drawUpTo(box) {
     }).join("")}</ul>`;
 }
 
+const catchRow = (l, module) => `<li class="rm-row"><input type="checkbox" data-lst="${esc(l.path)}" aria-label="Studied">
+  <div class="rm-text"><a href="${lectureHref(l, module)}">${esc(l.name)}</a> <span class="small faint">week ${l.week}${l.date ? " · " + dshort(l.date) : ""}</span></div></li>`;
+
 async function pageSchedule() {
   const s = await api("/api/schedule");
   const wk = s.weeks.find((w) => w.week === s.week);
@@ -38,9 +41,10 @@ async function pageSchedule() {
         <div><span class="faint">You're up to</span>${mine ? `<a href="${lectureHref(mine, m.module)}">${esc(mine.name)}</a><span class="faint">ticked ${dshort(mine.studied)}</span>` : "<span>nothing ticked yet</span>"}</div>
         <div><span class="faint">Next</span>${nx ? `<a href="${lectureHref(nx, m.module)}">${esc(nx.name)}</a><span class="faint">${nx.term === "TB2" ? "next term" : nx.date ? dshort(nx.date) : ""}</span>` : "<span>all given</span>"}</div>
       </div>
-      ${gap ? `<div class="small faint" style="margin:10px 0 4px">Catch up (tick each once you've read the notes and done its worksheet or exercises)</div>
-        <ul class="rm-list">${m.behind.map((i) => { const l = L[i]; return `<li class="rm-row"><input type="checkbox" data-lst="${esc(l.path)}" aria-label="Studied">
-          <div class="rm-text"><a href="${lectureHref(l, m.module)}">${esc(l.name)}</a> <span class="small faint">week ${l.week}${l.date ? " · " + dshort(l.date) : ""}</span></div></li>`; }).join("")}</ul>` : ""}
+      ${gap ? `<div class="head" style="margin:10px 0 4px"><span class="small faint">Catch up (tick each once you've read the notes and done its worksheet or exercises)</span>
+          ${gap > 1 ? `<button class="ghost small" data-all="${esc(m.module)}">I've studied all of these</button>` : ""}</div>
+        <ul class="rm-list">${m.behind.slice(0, 6).map((i) => catchRow(L[i], m.module)).join("")}</ul>
+        ${gap > 6 ? `<details class="sch-more"><summary class="small">${gap - 6} more</summary><ul class="rm-list">${m.behind.slice(6).map((i) => catchRow(L[i], m.module)).join("")}</ul></details>` : ""}` : ""}
     </div>`;
   };
   // the calendar: teaching weeks down, modules across; this week highlighted, reading week marked
@@ -69,6 +73,14 @@ async function pageSchedule() {
     const b = e.target.closest("[data-lst]"); if (!b || !location.hash.startsWith("#/schedule")) return;
     if (await setStudied(b.dataset.lst, b.checked)) { toast(b.checked ? "Ticked: saved in the lecture's note" : "Unticked"); setTimeout(route, 300); }
   };
+  // tick a whole catch-up list at once; the first click asks, the second does it (no browser dialog)
+  $$("[data-all]").forEach((btn) => (btn.onclick = async () => {
+    const m = s.modules.find((x) => x.module === btn.dataset.all);
+    if (!btn.dataset.sure) { btn.dataset.sure = "1"; btn.textContent = `Tick all ${m.behind.length}? Click again`; return; }
+    btn.disabled = true; btn.textContent = "Ticking…";
+    for (const i of m.behind) await setStudied(m.lectures[i].path, true);
+    toast(`Ticked ${m.behind.length} lectures in ${shortMod(m.module)}`); route();
+  }));
 }
 
 // the "Studied" tick on a lecture page (inside the reading bar)
