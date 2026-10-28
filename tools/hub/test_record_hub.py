@@ -147,3 +147,23 @@ def test_note_cache_sees_edits_and_hands_out_copies(tmp_path):
     n.write_text("---\nmastery: 75\n---\nbody, edited in Obsidian\n", encoding="utf-8")
     b = hub.load(n)
     assert b["mastery"] == 75 and "edited" in b.content   # an edit is seen straight away (size/mtime changed)
+
+
+def test_drawing_on_a_book_page_is_kept_and_shown_in_obsidian(tmp_path, monkeypatch):
+    v = vault(tmp_path, monkeypatch)
+    b = library.add(v, "udl.pdf", b"%PDF-1.4", "Understanding Deep Learning")
+    png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+    stroke = {"tool": "pen", "color": "#dc2626", "w": 0.003, "pts": [[0.1, 0.2, 0.5], [0.15, 0.25, 0.6]]}
+    r = client.post("/api/library/ink", json={"file": b["file"], "page": 12, "strokes": [stroke, {"tool": "hl", "pts": [[0.3, 0.3, 0.5]]}], "png": png}).get_json()
+    assert r["pages"] == [12]
+    ink = client.get("/api/library/ink?file=udl.pdf").get_json()
+    assert ink["12"][0]["color"] == "#dc2626" and ink["12"][1]["tool"] == "hl"
+    note = (v / r["note"]).read_text(encoding="utf-8")
+    assert "## Drawings\n- p. 12 · " in note and "![[Understanding Deep Learning p12.png]]" in note
+    assert (v / "Library" / "Notes" / "attachments" / "Understanding Deep Learning p12.png").exists()
+    assert note.index("## Drawings") < note.index("## Mentor chats")
+    assert "Drew on Understanding Deep Learning p. 12" in (v / "Journal" / f"{dt.date.today()}.md").read_text(encoding="utf-8")
+    client.post("/api/library/ink", json={"file": b["file"], "page": 12, "strokes": []})   # cleared: gone everywhere
+    assert client.get("/api/library/ink?file=udl.pdf").get_json() == {}
+    assert "p12.png" not in (v / r["note"]).read_text(encoding="utf-8")
+    assert client.post("/api/library/ink", json={"file": "nope.pdf", "page": 1, "strokes": []}).status_code == 404

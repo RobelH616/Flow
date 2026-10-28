@@ -118,7 +118,7 @@ def search(q: str, k: int = 8) -> list[dict]:
 #   ## Flagged                - p. 34 · Ch 3: Analytic Geometry · why (2026-10-27)
 #   ## Annotations            - p. 12 · 2026-10-27 14:02 · text
 #   ## Reading log            - 2026-10-27: pages 10-25
-SECTIONS = ["Recommended chapters", "Flagged", "Annotations", "Reading log", "Mentor chats"]
+SECTIONS = ["Recommended chapters", "Flagged", "Annotations", "Drawings", "Reading log", "Mentor chats"]
 REC = re.compile(r"^- Ch (\S+?): (.*?)(?: · (.*?))?(?: · for: (.*))?$")
 FLAG = re.compile(r"^- p\. (\d+) · (.*?)(?: · (.*?))? \((\d{4}-\d\d-\d\d)\)$")
 NOTE = re.compile(r"^- p\. (\d+) · (\d{4}-\d\d-\d\d \d\d:\d\d) · (.*)$")
@@ -150,7 +150,10 @@ def ensure_note(vault: Path, file: str) -> Path:
     raw = n.read_text(encoding="utf-8")
     for s in SECTIONS:
         if f"\n## {s}\n" not in raw:
-            raw = raw.rstrip("\n") + f"\n\n## {s}\n"
+            if s != "Mentor chats" and "\n## Mentor chats\n" in raw:   # chats are appended at the end: stay last
+                raw = raw.replace("\n## Mentor chats\n", f"\n## {s}\n\n## Mentor chats\n", 1)
+            else:
+                raw = raw.rstrip("\n") + f"\n\n## {s}\n"
     n.write_text(raw, encoding="utf-8")
     return n
 
@@ -214,6 +217,48 @@ def recommend(vault: Path, file: str, chapter: str, title: str, why: str = "", t
     line = f"- Ch {chapter}: {' '.join(title.split())}" + (f" · {' '.join(why.split())}" if why else "") + (f" · for: {task}" if task else "")
     _append(ensure_note(vault, file), "Recommended chapters", line, replace=lambda x: x.startswith(f"- Ch {chapter}: "))
     return read_note(vault, file)
+
+
+# ---------------------------------------------------------------- drawing on the pages (ink)
+# Strokes per page in Library/Ink/<file>.json: {"12": [{"tool": "pen"|"hl", "color": "#…", "w": 0.004, "pts": [[x, y, p], …]}]}
+# with x, y as fractions of the page (so ink fits any zoom). Each drawn page is also saved as a picture (the page with
+# the ink on it) in Library/Notes/attachments/ and embedded in the book's note under ## Drawings, so Obsidian shows it.
+def ink_path(vault: Path, file: str) -> Path:
+    return lib(vault) / "Ink" / f"{file}.json"
+
+
+def load_ink(vault: Path, file: str) -> dict:
+    f = ink_path(vault, file)
+    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+
+
+def save_ink(vault: Path, file: str, page: int, strokes: list, png: bytes | None = None) -> dict:
+    book(vault, file)   # it must be a Library book
+    clean = []
+    for s in strokes[:2000]:
+        pts = [[round(float(x), 4), round(float(y), 4), round(float(p), 2)] for x, y, p in (s.get("pts") or [])[:4000]]
+        if pts:
+            clean.append({"tool": "hl" if s.get("tool") == "hl" else "pen", "color": str(s.get("color", "#111"))[:9],
+                          "w": min(max(float(s.get("w", .004)), .0005), .05), "pts": pts})
+    ink = load_ink(vault, file)
+    if clean:
+        ink[str(int(page))] = clean
+    else:
+        ink.pop(str(int(page)), None)
+    f = ink_path(vault, file)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(ink), encoding="utf-8")
+    n = ensure_note(vault, file)
+    name = f"{note_name(book(vault, file)['title'], file)} p{int(page)}.png"
+    img = n.parent / "attachments" / name
+    if png and clean:
+        img.parent.mkdir(exist_ok=True)
+        img.write_bytes(png)
+    elif not clean:
+        img.unlink(missing_ok=True)
+    line = f"- p. {int(page)} · {dt.date.today()} · ![[{name}]]" if clean and img.exists() else ""
+    _append(n, "Drawings", line, replace=lambda x: x.startswith(f"- p. {int(page)} · "))
+    return {"pages": sorted(int(k) for k in ink), "note": n.relative_to(vault).as_posix()}
 
 
 def log_reading(vault: Path, file: str, page: int, pages: int) -> str:

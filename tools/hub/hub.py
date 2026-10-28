@@ -1266,6 +1266,30 @@ def api_library_flag():
     return jsonify(n)
 
 
+@app.route("/api/library/ink", methods=["GET", "POST"])
+def api_library_ink():
+    """Drawing on a book's pages: strokes per page, plus a picture of the drawn page in the book's Obsidian note."""
+    if request.method == "GET":
+        try:
+            library.book(VAULT, request.args["file"])
+        except KeyError:
+            abort(404)
+        return jsonify(library.load_ink(VAULT, request.args["file"]))
+    b = request.get_json()
+    png = None
+    if str(b.get("png", "")).startswith("data:image/png;base64,"):
+        import base64
+        png = base64.b64decode(b["png"].split(",", 1)[1])[:8_000_000]
+    try:
+        r = library.save_ink(VAULT, str(b["file"]), int(b["page"]), list(b.get("strokes") or []), png)
+    except KeyError:
+        abort(404)
+    if b.get("strokes"):
+        t = library.book(VAULT, b["file"])["title"]
+        record("annotation", f"Drew on {t} p. {b['page']}", r["note"], key=f"ink-{re.sub(r'[^a-z0-9]+', '-', b['file'].lower())}-{b['page']}")
+    return jsonify(r)
+
+
 @app.post("/api/library/attach")
 def api_library_attach():
     b = request.get_json()

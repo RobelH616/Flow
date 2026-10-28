@@ -162,6 +162,120 @@ async function pdfChapters(pdf) {
 // does a top-level chapter match a recommendation like "2"? ("2 Linear Algebra", "Chapter 2", "2. …")
 const chapterNo = (title) => ((title.match(/^\s*(?:chapter|ch\.?)?\s*(\d+)\b/i) || [])[1]) || "";
 
+// ---------------------------------------------------------------- Drawing on book pages (ink): pen, highlighter, eraser
+// Strokes are stored per page as fractions of the page (so they fit any zoom); saved to the vault with a picture of the
+// drawn page for the book's Obsidian note. Works with a mouse, a finger or a stylus (pointer events).
+const INK_COLORS = [["#111827", "Black"], ["#dc2626", "Red"], ["#2563eb", "Blue"], ["#16a34a", "Green"]];
+function inkTools(file) {
+  const st = { on: false, tool: "pen", color: INK_COLORS[0][0], size: 2, data: {}, undo: [], layers: [] };
+  const timers = {};
+  const width = () => (st.tool === "hl" ? 0.018 : [0.0018, 0.0032, 0.006][st.size - 1]);
+  const stroke = (g, s, W, H) => {
+    const p = s.pts; if (!p.length) return;
+    g.save(); g.lineCap = g.lineJoin = "round"; g.strokeStyle = s.color;
+    if (s.tool === "hl") { g.globalAlpha = 0.32; g.globalCompositeOperation = "multiply"; }
+    g.lineWidth = s.w * W; g.beginPath(); g.moveTo(p[0][0] * W, p[0][1] * H);
+    if (p.length === 1) g.lineTo(p[0][0] * W + 0.1, p[0][1] * H);
+    for (let i = 1; i < p.length; i++) {
+      const a = p[i - 1], b = p[i];
+      g.quadraticCurveTo(a[0] * W, a[1] * H, ((a[0] + b[0]) / 2) * W, ((a[1] + b[1]) / 2) * H);
+    }
+    g.stroke(); g.restore();
+  };
+  const paint = (L) => {
+    const g = L.ov.getContext("2d"); g.clearRect(0, 0, L.ov.width, L.ov.height);
+    (st.data[L.page] || []).forEach((s) => stroke(g, s, L.ov.width, L.ov.height));
+  };
+  const save = (page) => {
+    const L = st.layers.find((x) => x.page === page && document.body.contains(x.ov));
+    let png = "";
+    if (L && (st.data[page] || []).length) {   // a picture of the page with the ink on it, for the Obsidian note
+      const k = Math.min(1, 1400 / L.ov.width), c = document.createElement("canvas");
+      c.width = Math.round(L.ov.width * k); c.height = Math.round(L.ov.height * k);
+      const g = c.getContext("2d"); g.drawImage(L.pageCanvas, 0, 0, c.width, c.height); g.drawImage(L.ov, 0, 0, c.width, c.height);
+      png = c.toDataURL("image/png");
+    }
+    return api("/api/library/ink", { file, page, strokes: st.data[page] || [], png }).catch((e) => toast("Couldn't save the drawing: " + e.message, 5000));
+  };
+  const changed = (page) => { clearTimeout(timers[page]); timers[page] = setTimeout(() => { delete timers[page]; save(page); }, 1200); };
+  const erase = (L, x, y) => {
+    const list = st.data[L.page] || [], ar = L.ov.height / L.ov.width;
+    const keep = list.filter((s) => !s.pts.some(([a, b]) => Math.hypot(a - x, (b - y) * ar) < 0.015));
+    if (keep.length !== list.length) { st.data[L.page] = keep; paint(L); }
+  };
+  return {
+    async load() { st.data = await api(`/api/library/ink?file=${encodeURIComponent(file)}`).catch(() => ({})); },
+    on: () => st.on,
+    pages: () => Object.keys(st.data).filter((k) => st.data[k].length).map(Number).sort((a, b) => a - b),
+    reset() { st.layers = []; },
+    flush() { Object.keys(timers).forEach((p) => { clearTimeout(timers[p]); delete timers[p]; save(+p); }); },
+    // the page's canvas, wrapped with a transparent canvas on top to draw on
+    attach(pageCanvas, page) {
+      const wrap = document.createElement("div"), ov = document.createElement("canvas");
+      wrap.className = "rd-pg"; ov.className = "rd-ink";
+      ov.width = pageCanvas.width; ov.height = pageCanvas.height; ov.style.width = pageCanvas.style.width; ov.style.height = pageCanvas.style.height;
+      wrap.append(pageCanvas, ov);
+      const L = { page, ov, pageCanvas }; st.layers.push(L); paint(L);
+      let cur = null;
+      const pt = (e) => { const r = ov.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, e.pressure || 0.5]; };
+      ov.onpointerdown = (e) => {
+        if (!st.on) return;
+        e.preventDefault(); e.stopPropagation(); ov.setPointerCapture(e.pointerId);
+        if (st.tool === "eraser") { cur = { erase: true }; erase(L, ...pt(e)); return; }
+        cur = { tool: st.tool, color: st.tool === "hl" ? "#facc15" : st.color, w: width(), pts: [pt(e)] };
+        (st.data[page] ||= []).push(cur); st.undo.push(page); paint(L);
+      };
+      ov.onpointermove = (e) => {
+        if (!st.on || !cur) return;
+        e.preventDefault();
+        if (cur.erase) return erase(L, ...pt(e));
+        cur.pts.push(pt(e)); paint(L);
+      };
+      ov.onpointerup = ov.onpointercancel = () => { if (cur) { cur = null; changed(page); } };
+      ov.onclick = (e) => { if (st.on) e.stopPropagation(); };   // drawing never turns the page
+      return wrap;
+    },
+    toolbar(box, onToggle) {
+      const draw = () => {
+        box.innerHTML = `<div class="rd-tools-row"><span class="small"><b>Draw</b></span>
+          ${INK_COLORS.map(([c, n]) => `<button class="rd-sw ${st.tool === "pen" && st.color === c ? "on" : ""}" data-pen="${c}" title="${n} pen" style="--c:${c}"></button>`).join("")}
+          <button class="ghost small ${st.tool === "hl" ? "on" : ""}" data-tool="hl" title="Highlighter">▬ Highlight</button>
+          <button class="ghost small ${st.tool === "eraser" ? "on" : ""}" data-tool="eraser" title="Eraser: rub over a stroke">⌫ Erase</button>
+          <span class="seg">${[1, 2, 3].map((k) => `<button class="${st.size === k ? "on" : ""}" data-size="${k}" title="Pen size">${["thin", "mid", "thick"][k - 1]}</button>`).join("")}</span>
+          <button class="ghost small" data-act="undo" title="Undo (Ctrl+Z)">↶ Undo</button>
+          <button class="ghost small" data-act="clear" title="Clear the page(s) on screen">Clear page</button>
+          <span style="flex:1"></span><span class="small faint">saved to the book's Obsidian note</span>
+          <button class="primary small" data-act="done">Done</button></div>`;
+        box.onclick = (e) => {
+          const b = e.target.closest("button"); if (!b) return;
+          if (b.dataset.pen) { st.tool = "pen"; st.color = b.dataset.pen; }
+          if (b.dataset.tool) st.tool = b.dataset.tool;
+          if (b.dataset.size) st.size = +b.dataset.size;
+          if (b.dataset.act === "undo") this.undo();
+          if (b.dataset.act === "clear") {
+            if (!b.dataset.sure) { b.dataset.sure = "1"; b.textContent = "Clear? Click again"; return; }
+            st.layers.filter((L) => document.body.contains(L.ov)).forEach((L) => { st.data[L.page] = []; paint(L); changed(L.page); });
+          }
+          if (b.dataset.act === "done") return this.toggle(box, onToggle);
+          draw();
+        };
+      };
+      draw();
+    },
+    undo() {
+      const p = st.undo.pop(); if (p === undefined || !(st.data[p] || []).length) return;
+      st.data[p].pop();
+      st.layers.filter((L) => L.page === p).forEach(paint); changed(p);
+    },
+    toggle(box, onToggle) {
+      st.on = !st.on;
+      box.classList.toggle("hidden", !st.on);
+      if (st.on) this.toolbar(box, onToggle); else this.flush();
+      onToggle(st.on);
+    },
+  };
+}
+
 async function pageRead() {
   const file = qs().get("file") || "", path = qs().get("path") || (file ? `Library/${file}` : "");
   if (!path.toLowerCase().endsWith(".pdf")) { view.innerHTML = '<div class="card empty">Only PDFs open in the reader.</div>'; return; }
@@ -175,6 +289,7 @@ async function pageRead() {
   view.innerHTML = `<div id="rd-wrap" class="rd-wrap ${store.get("rd-side-open", true) ? "side-open" : ""}">
     <div class="head"><div><div class="eyebrow">${file ? '<a href="#/library">Library</a> · book' : "Reader"}</div><h1>${esc(title)}</h1></div>
       <div class="row">
+        ${file ? `<button class="ghost small" id="rd-draw" title="Draw on the page: pen, highlighter, eraser (saved in the book's note)">✏ Draw</button>` : ""}
         ${file ? `<button class="ghost small" id="rd-code" title="Make a project for code from this page: it goes in a folder (and GitHub repo) for this book">${icon("code", 13)} Code this</button>` : ""}
         <button class="ghost small" id="rd-spread" title="One page or two side by side">${icon("book", 13)} <span></span></button>
         <button class="ghost small" id="rd-side" title="Chapters, notes and the AI">${icon("tutor", 13)} Panel</button>
@@ -183,13 +298,14 @@ async function pageRead() {
         <a class="btn ghost small" href="${fileUrl(path)}" target="_blank" rel="noopener">PDF ${icon("external", 11)}</a></div></div>
     <div class="rd-layout">
       <div class="rd">
+        <div class="rd-tools hidden" id="rd-tools"></div>
         <div class="rd-stage" id="rd-stage"><div class="rd-msg"><span class="spinner"></span> Opening the book…</div></div>
         <div class="rd-bar"><button id="rd-prev" aria-label="Previous page">←</button>
           <span class="rd-pos"><input id="rd-n" inputmode="numeric" aria-label="Page"> <span class="faint">of <span id="rd-of">…</span></span></span>
           <input type="range" id="rd-slider" min="1" value="1" aria-label="Jump through the book">
           <span class="small faint rd-chap" id="rd-chap"></span>
           <button id="rd-next" aria-label="Next page">→</button></div>
-        <p class="small faint rd-hint">← → or swipe to turn pages · click the left or right half of the page · F for full screen</p>
+        <p class="small faint rd-hint">← → or swipe to turn pages · click the left or right half of the page · F for full screen · ✏ Draw to write on the page</p>
       </div>
       <aside class="rd-side card">
         <div class="seg rd-tabs">${[["chapters", "Chapters"], ...(file ? [["notes", "Notes"]] : []), ["ai", "Ask AI"]].map(([k, n]) =>
@@ -201,6 +317,8 @@ async function pageRead() {
   try { pdf = await (await loadPdfJs()).getDocument(fileUrl(path)).promise; }
   catch (e) { $("#rd-stage").innerHTML = `<div class="rd-msg">${esc(e.message || "Couldn't open this PDF.")}</div>`; return; }
   const total = pdf.numPages, chapters = await pdfChapters(pdf);
+  const ink = file ? inkTools(file) : null;
+  if (ink) await ink.load();
   let page = Math.min(total, Math.max(1, +(qs().get("page") || (book && book.page) || 1)));
   $("#rd-of").textContent = total; $("#rd-slider").max = total;
   const chapterAt = (p) => chapters.filter((c) => c.depth === 0 && c.page <= p).pop();
@@ -234,6 +352,7 @@ async function pageRead() {
         <textarea id="rd-ann" rows="3" placeholder="Your note on this page: a summary in your words, a question, a link to your course…"></textarea>
         <div class="row" style="margin:6px 0 12px"><button class="primary small" id="rd-ann-save">Save note</button><span class="small faint" id="rd-ann-msg"></span></div>
         ${here.map((a) => `<div class="rd-ann"><div>${esc(a.text)}</div><div class="small faint">${esc(a.at)} <button class="ghost small" data-del="${a.page}|${esc(a.at)}">Delete</button></div></div>`).join("")}
+        ${ink && ink.pages().length ? `<div class="small faint" style="margin:14px 0 4px">Pages you've drawn on</div><div class="row small" style="flex-wrap:wrap;gap:6px">${ink.pages().map((k) => `<a class="chip-link" href="javascript:void 0" data-go="${k}">p. ${k}</a>`).join("")}</div>` : ""}
         <div class="small faint" style="margin:14px 0 4px">All your notes in this book (${note.annotations.length})</div>
         <ul class="rd-recs">${note.annotations.slice().reverse().map((a) => `<li><a href="javascript:void 0" data-go="${a.page}">p. ${a.page}</a><span class="small">${esc(a.text.slice(0, 90))}</span></li>`).join("") || '<li class="small muted">None yet.</li>'}</ul>`;
       $("#rd-ann-save").onclick = async () => {
@@ -256,6 +375,7 @@ async function pageRead() {
 
   const render = async (n, dir) => {
     if (busy) return; busy = true;
+    if (ink) { ink.flush(); ink.reset(); }
     page = Math.min(total, Math.max(1, n));
     const two = wide() && page < total;
     const nums = two ? [page, page + 1] : [page];
@@ -275,7 +395,7 @@ async function pageRead() {
     pageText = (await Promise.all(pages.map(async (pg) => (await pg.getTextContent()).items.map((i) => i.str).join(" ")))).join("\n");
     const spread = document.createElement("div");
     spread.className = `rd-spread ${dir ? "turn-" + dir : ""}`;
-    canvases.forEach((c) => spread.appendChild(c));
+    canvases.forEach((c, i) => spread.appendChild(ink ? ink.attach(c, nums[i]) : c));
     stage.replaceChildren(spread);
     $("#rd-n").value = nums.length > 1 ? `${nums[0]}–${nums[1]}` : page; $("#rd-slider").value = page;
     $("#rd-prev").disabled = page <= 1; $("#rd-next").disabled = page + nums.length > total;
@@ -293,13 +413,18 @@ async function pageRead() {
   $("#rd-n").onchange = () => { const n = parseInt($("#rd-n").value, 10); if (n) render(n); };
   $("#rd-slider").oninput = () => { $("#rd-n").value = $("#rd-slider").value; };
   $("#rd-slider").onchange = () => render(+$("#rd-slider").value);
-  $("#rd-stage").onclick = (e) => { const r = e.currentTarget.getBoundingClientRect(); (e.clientX - r.left < r.width / 2 ? prev : next)(); };
+  $("#rd-stage").onclick = (e) => { if (ink && ink.on()) return; const r = e.currentTarget.getBoundingClientRect(); (e.clientX - r.left < r.width / 2 ? prev : next)(); };
   const sp = () => { $("#rd-spread span").textContent = wide() ? "Two pages" : "One page"; };
   $("#rd-spread").onclick = () => { store.set("rd-spread", !store.get("rd-spread", true)); sp(); render(page); };
   $("#rd-side").onclick = () => { const o = !store.get("rd-side-open", true); store.set("rd-side-open", o); $("#rd-wrap").classList.toggle("side-open", o); sp(); render(page); };
   const fullscreen = () => { const w = $("#rd-wrap"); if (document.fullscreenElement) document.exitFullscreen(); else w.requestFullscreen().catch(() => toast("Full screen isn't available here")); };
   $("#rd-full").onclick = fullscreen;
   document.onfullscreenchange = () => { if (location.hash.startsWith("#/read")) setTimeout(() => render(page), 120); };
+  if ($("#rd-draw")) $("#rd-draw").onclick = () => ink.toggle($("#rd-tools"), (on) => {
+    $("#rd-wrap").classList.toggle("drawing", on); $("#rd-draw").classList.toggle("on", on);
+    if (!on && tab() === "notes") drawPane();
+  });
+  window.addEventListener("hashchange", () => ink && ink.flush(), { once: true });
   if ($("#rd-code")) $("#rd-code").onclick = async () => {
     const c = chapterAt(page);
     const name = prompt("Name this project (it goes in a folder and GitHub repo for this book):", `p${page} ${c ? c.title.slice(0, 40) : "exercise"}`);
@@ -325,11 +450,12 @@ async function pageRead() {
     if (e.key === "ArrowRight" || e.key === "PageDown") { e.preventDefault(); next(); }
     if (e.key === "ArrowLeft" || e.key === "PageUp") { e.preventDefault(); prev(); }
     if (e.key === "f" || e.key === "F") fullscreen();
+    if (ink && ink.on() && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); ink.undo(); }
   };
   let x0 = null;
   $("#rd-stage").addEventListener("touchstart", (e) => { x0 = e.touches[0].clientX; }, { passive: true });
   $("#rd-stage").addEventListener("touchend", (e) => {
-    if (x0 === null) return; const dx = e.changedTouches[0].clientX - x0; x0 = null;
+    if (x0 === null || (ink && ink.on())) return; const dx = e.changedTouches[0].clientX - x0; x0 = null;
     if (Math.abs(dx) > 40) { (dx < 0 ? next : prev)(); }
   });
   let rz; window.onresize = () => { if (!location.hash.startsWith("#/read")) return; clearTimeout(rz); rz = setTimeout(() => render(page), 250); };
