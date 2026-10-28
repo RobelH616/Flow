@@ -256,6 +256,39 @@ def sync_recommended(vault: Path, file: str) -> dict:
     return read_note(vault, file)
 
 
+def needs_ocr(vault: Path, file: str, indexed_pages: int) -> bool:
+    """A scanned PDF (or a scanned part of one): under 60% of its pages gave any text when indexed."""
+    if not file.lower().endswith(".pdf") or (vault / ".hub" / "originals" / file).exists():
+        return False
+    from pypdf import PdfReader
+    try:
+        total = len(PdfReader(str(lib(vault) / file)).pages)
+    except Exception:
+        return False
+    return total > 0 and indexed_pages < 0.6 * total
+
+
+def ocr(vault: Path, file: str) -> bool:
+    """Add a searchable text layer to a scanned PDF with OCRmyPDF + Tesseract (open source, in WSL). The pages look
+    the same; pages that already have text are left alone. The original is kept in .hub/originals/."""
+    import shutil
+    import subprocess
+    src = lib(vault) / file
+    keep = vault / ".hub" / "originals" / file
+    keep.parent.mkdir(parents=True, exist_ok=True)
+    if not keep.exists():
+        shutil.copy2(src, keep)
+    tmp = vault / ".hub" / f"ocr-{abs(hash(file))}.pdf"
+    wsl = lambda p: "/mnt/" + p.resolve().as_posix()[0].lower() + p.resolve().as_posix()[2:]  # noqa: E731
+    r = subprocess.run(["wsl", "-e", "ocrmypdf", "--skip-text", "--jobs", "4", "--output-type", "pdf", "-q", wsl(src), wsl(tmp)],
+                       capture_output=True, text=True, timeout=3 * 3600)
+    if r.returncode != 0 or not tmp.exists():
+        tmp.unlink(missing_ok=True)
+        return False
+    tmp.replace(src)
+    return True
+
+
 def retitle(vault: Path, file: str, title: str) -> dict:
     """Give a book its real title (files are often named "book1.pdf"); its Obsidian note is renamed to match."""
     title = " ".join(title.split())

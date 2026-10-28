@@ -37,10 +37,12 @@ def kind_of(rel: str) -> str:
         return "lecture check"
     if p[0] == "Papers":
         return "marked feedback" if rel.endswith(" - Marked.md") else "paper"
+    if p[0] == "Library" and len(p) > 2 and p[1] == "Notes":   # a book's note: annotations, flags, chats
+        return "book note"
     if p[0] == "Coding":   # a practice problem's own note (lessons, runs, coach) or its README
         return "practice note" if p[-1] == "notes.md" else "practice problem"
     return {"Saved": "saved answer", "Chats": "tutor chat", "Weekly": "weekly sheet", "Progress": "progress",
-            "Practice": "problem", "Projects": "project"}.get(p[0], "note")
+            "Practice": "problem", "Projects": "project", "Journal": "journal"}.get(p[0], "note")
 
 
 def connect() -> sqlite3.Connection:
@@ -106,7 +108,7 @@ def search(q: str, module: str = "", k: int = 8, kinds: tuple[str, ...] = ()) ->
         if kinds and kind not in kinds:
             continue
         # BM25 is negative (lower = better); well-linked notes and the student's own records get a nudge up
-        score = -s + 0.15 * min(back.get(name, 0), 20) + (1.5 if kind in ("saved answer", "marked feedback", "tutor chat", "practice note") else 0)
+        score = -s + 0.15 * min(back.get(name, 0), 20) + (1.5 if kind in ("saved answer", "marked feedback", "tutor chat", "practice note", "book note", "journal") else 0)
         out.append({"path": path, "name": name, "kind": kind, "module": mod, "score": round(score, 2),
                     "snippet": re.sub(r"\s+", " ", snip).strip(), "backlinks": back.get(name, 0),
                     "links": [l for l in (links.get(path) or "").split("|") if l][:8]})

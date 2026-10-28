@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["flask>=3.0", "python-frontmatter>=1.1", "waitress>=3.0", "fsrs==6.3.2"]
+# dependencies = ["flask>=3.0", "python-frontmatter>=1.1", "waitress>=3.0", "fsrs==6.3.2", "pypdf>=4.0"]
 # ///
 """Study Hub: a local web front end for the Uni Vault.
 
@@ -14,6 +14,7 @@ files (tools/course_index.py via tools/ask_course.py); NotebookLM is an optional
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime as dt
 import json
 import os
@@ -137,11 +138,29 @@ def write_same_eol(p: Path, text: str, eol: str | None = None) -> None:
     p.write_text(text.replace("\r\n", "\n"), encoding="utf-8", newline=eol)
 
 
+_load_cache: dict[str, tuple[float, int, frontmatter.Post]] = {}
+
+
 def load(p: Path) -> frontmatter.Post:
+    """A note's frontmatter + body. Parsed notes are cached by modification time and size (re-read as soon as the
+    note changes, in the hub or in Obsidian); each caller gets its own copy, so changing it never touches the cache."""
     try:
-        return frontmatter.load(p)
-    except Exception:
-        return frontmatter.Post(p.read_text(encoding="utf-8", errors="replace"))
+        st = Path(p).stat()
+    except OSError:
+        st = None
+    hit = _load_cache.get(str(p)) if st else None
+    if not (hit and hit[0] == st.st_mtime and hit[1] == st.st_size):
+        try:
+            post = frontmatter.load(p)
+        except Exception:
+            post = frontmatter.Post(Path(p).read_text(encoding="utf-8", errors="replace"))
+        if not st:
+            return post
+        if len(_load_cache) > 5000:
+            _load_cache.clear()
+        hit = (st.st_mtime, st.st_size, post)
+        _load_cache[str(p)] = hit
+    return frontmatter.Post(hit[2].content, **copy.deepcopy(hit[2].metadata))
 
 
 def links_in(value) -> list[str]:
@@ -260,23 +279,31 @@ def api_sequence():
                     "next_lecture": next((s for s in seq[i + 1:] if s["kind"] == "lecture"), None)})
 
 
+_concept_cache: dict[str, tuple[float, dict]] = {}   # path -> (mtime, what the note says): re-read only when it changes
+
+
 def concepts() -> list[dict]:
     out = []
     for p in sorted(VAULT.glob("Modules/*/Concepts/*.md")):
-        post = load(p)
-        m, c = num(post.get("mastery")), num(post.get("code"))
-        since = days_since(post.get("last_tested"))
-        band = mastery_band(m, c)
-        gaps = re.search(r"## Gaps\n(.*?)(\n## |\Z)", post.content, re.S)
-        gap_lines = [g.strip()[2:] for g in (gaps.group(1).splitlines() if gaps else []) if g.strip() not in ("", "-")]
-        out.append({
-            "name": p.stem, "path": rel(p), "module": p.parent.parent.name,
-            "mastery": m, "code": c, "tested": post.get("tested", 0) or 0,
-            "last_tested": str(post.get("last_tested") or ""), "days_since": since, "band": band,
-            "due": since is not None and since > (14 if band == "strong" else 5),
-            "prereqs": links_in(post.get("prereqs")), "links": sorted(set(WIKILINK.findall(post.content))),
-            "lecture": (links_in(post.get("lecture")) or [""])[0], "gaps": gap_lines,
-        })
+        mtime, key = p.stat().st_mtime, str(p)
+        hit = _concept_cache.get(key)
+        if not hit or hit[0] != mtime:
+            post = load(p)
+            gaps = re.search(r"## Gaps\n(.*?)(\n## |\Z)", post.content, re.S)
+            m, c = num(post.get("mastery")), num(post.get("code"))
+            hit = (mtime, {
+                "name": p.stem, "path": rel(p), "module": p.parent.parent.name,
+                "mastery": m, "code": c, "tested": post.get("tested", 0) or 0,
+                "last_tested": str(post.get("last_tested") or ""), "band": mastery_band(m, c),
+                "prereqs": links_in(post.get("prereqs")), "links": sorted(set(WIKILINK.findall(post.content))),
+                "lecture": (links_in(post.get("lecture")) or [""])[0],
+                "gaps": [g.strip()[2:] for g in (gaps.group(1).splitlines() if gaps else []) if g.strip() not in ("", "-")],
+            })
+            _concept_cache[key] = hit
+        d = dict(hit[1])
+        since = days_since(d["last_tested"] or None)   # depends on today, so never cached
+        d |= {"days_since": since, "due": since is not None and since > (14 if d["band"] == "strong" else 5)}
+        out.append(d)
     return out
 
 
@@ -1116,10 +1143,22 @@ TOOLS = Path(__file__).resolve().parents[1]   # sandbox script + project librari
 
 # ---------------------------------------------------------------- Library (the student's own books; tools/library.py)
 def index_library():
-    """Index new library files in the background (page search for Find and the mentor)."""
+    """Index new library files in the background (page search for Find and the mentor). A scanned book (most pages
+    without text) gets a text layer by OCR first, then is indexed again, so it can be searched and explained too."""
     def run():
-        subprocess.run([sys.executable, str(TOOLS / "course_index.py"), "--build"], cwd=VAULT,
-                       capture_output=True, timeout=1800)
+        build = lambda: subprocess.run([sys.executable, str(TOOLS / "course_index.py"), "--build"], cwd=VAULT,  # noqa: E731
+                                       capture_output=True, timeout=3600)
+        build()
+        try:
+            import sqlite3
+            c = sqlite3.connect(VAULT / ".hub" / "course_index.sqlite")
+            counts = dict(c.execute("SELECT path, pages FROM files WHERE module='Library'").fetchall())
+            c.close()
+            scanned = [b["file"] for b in library.load(VAULT) if library.needs_ocr(VAULT, b["file"], counts.get(b["path"], 0))]
+            if scanned and any(library.ocr(VAULT, f) for f in scanned):
+                build()
+        except Exception as e:  # noqa: BLE001  (OCR is a bonus: never break indexing)
+            print("ocr:", e)
     threading.Thread(target=run, daemon=True).start()
 
 

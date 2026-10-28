@@ -25,6 +25,7 @@ DAY_STARTS_AT = 4            # like Anki: a "day" rolls over at 04:00 local time
 LEECH_LAPSES = 6             # this many lapses → suspend and ask for a rewrite
 GRADES = {"again": Rating.Again, "hard": Rating.Hard, "good": Rating.Good, "easy": Rating.Easy}
 _lock = threading.Lock()
+_scan_cache: dict[str, tuple] = {}   # note path -> ((mtime, size), its cards)
 
 
 def utcnow() -> dt.datetime:
@@ -54,23 +55,33 @@ class Deck:
         """Read every card from the notes (read-only)."""
         cards = []
         for p in sorted(self.vault.glob("Modules/*/Concepts/*.md")):
-            text = p.read_text(encoding="utf-8")
-            if "#flashcards" not in text:
-                continue
-            rel = p.relative_to(self.vault).as_posix()
-            module = p.parent.parent.name
-            for line in text.split("#flashcards", 1)[1].splitlines():
-                if line.startswith("#") or "::" not in line:
-                    continue
-                two_way = ":::" in line
-                q, a = (s.strip() for s in line.split(":::" if two_way else "::", 1))
-                if not q or not a:
-                    continue
-                cards.append({"id": self.card_id(rel, q), "q": q, "a": a, "concept": p.stem, "path": rel, "module": module, "reverse": False})
-                if two_way:
-                    cards.append({"id": self.card_id(rel, q, True), "q": a, "a": q, "concept": p.stem, "path": rel, "module": module, "reverse": True})
+            st = p.stat()
+            hit = _scan_cache.get(str(p))
+            if not (hit and hit[0] == (st.st_mtime, st.st_size)):   # only re-read a note when it changed
+                hit = ((st.st_mtime, st.st_size), self._cards_in(p))
+                _scan_cache[str(p)] = hit
+            cards += [dict(c) for c in hit[1]]
         self._follow_edits(cards)
         return cards
+
+    def _cards_in(self, p: Path) -> list[dict]:
+        text = p.read_text(encoding="utf-8")
+        if "#flashcards" not in text:
+            return []
+        rel = p.relative_to(self.vault).as_posix()
+        module = p.parent.parent.name
+        out = []
+        for line in text.split("#flashcards", 1)[1].splitlines():
+            if line.startswith("#") or "::" not in line:
+                continue
+            two_way = ":::" in line
+            q, a = (s.strip() for s in line.split(":::" if two_way else "::", 1))
+            if not q or not a:
+                continue
+            out.append({"id": self.card_id(rel, q), "q": q, "a": a, "concept": p.stem, "path": rel, "module": module, "reverse": False})
+            if two_way:
+                out.append({"id": self.card_id(rel, q, True), "q": a, "a": q, "concept": p.stem, "path": rel, "module": module, "reverse": True})
+        return out
 
     def _follow_edits(self, cards: list[dict]):
         """If a question was edited (same note, same answer), carry its history over instead of starting again."""

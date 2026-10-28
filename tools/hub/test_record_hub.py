@@ -136,3 +136,14 @@ def test_placing_books_starts_one_job_for_all_unplaced(tmp_path, monkeypatch):
     library.attach(v, "b.pdf", "Build micrograd")
     assert client.post("/api/library/place-all", json={}).get_json()["job"] is None
     assert json.loads((v / "Library" / "library.json").read_text(encoding="utf-8"))[0]["tasks"] == ["Build micrograd"]
+
+
+def test_note_cache_sees_edits_and_hands_out_copies(tmp_path):
+    n = tmp_path / "N.md"
+    n.write_text("---\nmastery: 40\n---\nbody\n", encoding="utf-8")
+    a = hub.load(n)
+    a["mastery"] = 99                      # a caller changing its copy...
+    assert hub.load(n)["mastery"] == 40    # ...doesn't change the cache
+    n.write_text("---\nmastery: 75\n---\nbody, edited in Obsidian\n", encoding="utf-8")
+    b = hub.load(n)
+    assert b["mastery"] == 75 and "edited" in b.content   # an edit is seen straight away (size/mtime changed)

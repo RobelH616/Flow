@@ -100,8 +100,12 @@ def build(only: str | None = None, quiet: bool = False) -> dict:
             try:
                 pages = read_pages(p)
             except Exception as e:
+                # not recorded as indexed, so the next build tries again (a missing library must not leave a book
+                # silently empty for ever)
                 stats["unreadable"].append(f"{rel}: {e}")
-                pages = []
+                if not quiet:
+                    print(f"  ! {rel}: {e}")
+                continue
             c.execute("DELETE FROM pages WHERE path=?", (rel,))
             c.executemany("INSERT INTO pages(module, path, page, text) VALUES (?,?,?,?)",
                           [(module, rel, n, t) for n, t in pages])

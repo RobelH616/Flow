@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import subprocess
+import time
 from pathlib import Path
 
 GAP = 45 * 60
@@ -49,7 +50,20 @@ def build_minutes(times: list[float]) -> int:
     return round(total / 60)
 
 
+_commits: dict[tuple, tuple[float, list[float]]] = {}   # (vault, since) -> (when read, times): a minute is fresh enough
+
+
 def build_commit_times(vault: Path, since: float) -> list[float]:
+    key = (str(vault), int(since) // 3600)
+    hit = _commits.get(key)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    out = _build_commit_times(vault, since)
+    _commits[key] = (time.time(), out)
+    return out
+
+
+def _build_commit_times(vault: Path, since: float) -> list[float]:
     try:
         r = subprocess.run(["git", "-C", str(vault), "log", f"--since=@{int(since)}", "--format=%at|%s", "--", "tools", ".claude"],
                            capture_output=True, text=True, encoding="utf-8", timeout=10)
