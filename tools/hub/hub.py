@@ -57,6 +57,7 @@ import game  # noqa: E402  (XP, levels, streak and the growing world, from real 
 import practice_log  # noqa: E402  (each practice problem's Obsidian note + the coding profile the coach adapts to)
 import schedule  # noqa: E402  (teaching weeks and where each module is up to)
 import journal  # noqa: E402  (a record of everything the student does, in Obsidian, and the portfolio)
+import timetable  # noqa: E402  (the student's week, in Progress/Timetable.md)
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -632,6 +633,9 @@ def start_job(title: str, prompt: str, kind: str, context: str = "", resume: str
                  "status": "running", "started": time.time(), "finished": None, "log": [], "stream": "",
                  "result": "", "changed": [], "checks": [], "session_id": resume, "resume": resume,
                  "system": system, "chat_id": chat_id, "on_done": on_done} | (extra or {})
+    if os.environ.get("PYTEST_CURRENT_TEST"):   # tests never start a real Claude job (it would cost usage and write to the vault)
+        JOBS[jid].update(status="done", finished=time.time(), result="(not run: test)")
+        return jid
     save_jobs()
     threading.Thread(target=launch, args=(jid,), daemon=True).start()
     return jid
@@ -941,6 +945,24 @@ def api_lecture_studied():
     return jsonify({"ok": True, "studied": when})
 
 
+@app.route("/api/timetable", methods=["GET", "POST"])
+def api_timetable():
+    """The student's week (Progress/Timetable.md): uni classes the units publish + their own study blocks."""
+    if request.method == "GET":
+        return jsonify(timetable.week(VAULT))
+    b = request.get_json()
+    try:
+        if b.get("remove"):
+            w = timetable.remove(VAULT, str(b["day"]), str(b["time"]))
+            record("timetable", f"Timetable: removed {b['day']} {b['time']}", timetable.NOTE.as_posix())
+        else:
+            w = timetable.add(VAULT, str(b["day"]), str(b["time"]), str(b["what"]), bool(b.get("uni")), str(b.get("where", "")))
+            record("timetable", f"Timetable: {b['day']} {b['time']} {b['what']}", timetable.NOTE.as_posix())
+    except (KeyError, ValueError) as e:
+        abort(400, str(e))
+    return jsonify(w)
+
+
 # which skills a module's lectures build (for the journal and portfolio)
 MODULE_SKILLS = {"Computer Architecture": ("hardware",), "Imperative and Functional Programming": ("c-memory", "functional"),
                  "Mathematics A": ("proof",), "Software Tools": ("shell", "git")}
@@ -975,9 +997,11 @@ def api_roadmap():
     post = load(p)
     ts = roadmap.tasks(p.read_text(encoding="utf-8"))
     terms, now = roadmap.terms(post.get("terms"), ts)
+    books = library.load(VAULT)   # books attached to tasks, with how far through each one they are
     return jsonify({"exists": True, "path": roadmap.NOTE, "title": str(post.get("title") or p.stem),
                     "goal": str(post.get("goal") or ""), "content": post.content,
-                    "tasks": [{k: t[k] for k in ("i", "text", "done", "h2", "h3")} | {"guide": has_guide(t["text"]), "note": f"Roadmap notes/{roadmap_note(t['text']).name}", "steps": task_steps(t["text"])} for t in ts],
+                    "tasks": [{k: t[k] for k in ("i", "text", "done", "h2", "h3")} | {"guide": has_guide(t["text"]), "note": f"Roadmap notes/{roadmap_note(t['text']).name}", "steps": task_steps(t["text"]),
+                               "books": [{k: b.get(k) for k in ("file", "title", "page", "pages")} for b in books if t["text"] in b["tasks"]]} for t in ts],
                     "sections": roadmap.sections(ts), "terms": terms, "now": now})
 
 
@@ -1124,12 +1148,33 @@ def api_library_upload():
 
 PLACE_BOOK = """The student just added a book to their Library: "{title}" (file `Library/{file}`). Fit it into their master's roadmap so it's used at the right time.
 1. Read `Progress/Roadmap.md` (terms, term-by-term tasks, project ladder, reading lists) and `python tools/library.py note "{file}"`.
-2. See what the book covers: `uv run --with pypdf python tools/library.py outline "{file}"` prints its chapters with page numbers and the first pages' text.
+2. See what the book covers: `uv run --with pypdf python tools/library.py outline "{file}"` prints its chapters with page numbers and the first pages' text. If its title is just a file name (e.g. "book1", "ila"), give it the real title and authors: `python tools/library.py retitle "{file}" "<Title> (<Authors>)"`.
 3. Decide where it fits, in a sensible order: which term(s) and tasks it supports, and what it builds on / leads to. If it isn't in the roadmap's reading list yet, add ONE task for it with `python tools/roadmap.py add "<task text>" --section "<## section>" [--sub "<### subsection>"] [--after "<existing task text>"]` (place it after what it depends on; say which term in brackets like the other tasks, e.g. "(Y1 spring)"). Don't duplicate a task that already names the book.
 4. Attach it to each roadmap task it serves: `python tools/library.py attach "{file}" "<exact task text>"`.
 5. Recommend the chapters that matter for those tasks (and their degree where relevant): `python tools/library.py recommend "{file}" --chapter <n> --title "<chapter title>" --why "<one line: why, for what>" --task "<task text>"`. Be selective: the chapters that pay off, not the whole book.
 6. Finish with a short reply: where it went on the roadmap and why, and the chapters to start with (and which to skip for now).
 Don't edit Roadmap.md by hand: use the commands above (they keep the student's ticks and notes intact)."""
+
+
+PLACE_ALL = """The student's Library has books that aren't on their master's roadmap yet. Fit them ALL in, in a sensible order, in this one session.
+1. Read `Progress/Roadmap.md` (terms, term-by-term tasks, project ladder, reading lists; note what's already there) and list the books: `python tools/library.py unplaced`.
+2. For each book, see what it is: `uv run --with pypdf python tools/library.py outline "<file>" --pages 2` (chapters with pages + the title page). Give books named after files their real title and authors: `python tools/library.py retitle "<file>" "<Title> (<Authors>)"`. If two files are the same book (e.g. "progit" and "progit (1)"), use one and say so in your reply (don't delete anything).
+3. Decide each book's place: which term(s) and tasks it supports (degree first: e.g. Learn You a Haskell supports IFP now; maths books support the maths tasks), what it builds on and leads to. Order the reading list as a path (foundations before the books that need them), and don't overload a term: some books are references to dip into, say so.
+4. Add a task for each book that isn't named by a task yet: `python tools/roadmap.py add "<task text, naming the book, with the term in brackets like (Y1 spring)>" --section "<## section>" [--sub "<### subsection>"] [--after "<task it follows>"]`; move existing ones if the order is wrong: `python tools/roadmap.py move "<task>" --after "<task>"`.
+5. Attach each book to every task it serves: `python tools/library.py attach "<file>" "<exact task text>"`.
+6. Recommend the chapters that matter (be selective): `python tools/library.py recommend "<file>" --chapter <n> --title "<chapter title>" --why "<one line>" --task "<task text>"`.
+7. Reply with a short table: book → where it went (term, task) → chapters to start with; then anything to skip or that is a duplicate.
+Never edit Roadmap.md or library.json by hand: the commands keep the student's ticks and notes intact."""
+
+
+@app.post("/api/library/place-all")
+def api_library_place_all():
+    """One Claude job that fits every book not yet on the roadmap into it (titles, order, chapters)."""
+    todo = [b for b in library.load(VAULT) if not b["tasks"]]
+    if not todo:
+        return jsonify({"job": None, "count": 0})
+    return jsonify({"job": start_job(f"Place {len(todo)} books on the roadmap", PLACE_ALL, kind="library", context="library"),
+                    "count": len(todo)})
 
 
 _last_portfolio = [0.0]

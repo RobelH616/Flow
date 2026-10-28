@@ -1,0 +1,138 @@
+"""The record of everything (journal + portfolio), changing the plan by command (roadmap, timetable, deadlines,
+lectures studied), book notes (annotations, flags, recommended chapters), code folders as repos, and catch-up
+sessions in Today's plan."""
+import datetime as dt
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import hub  # noqa: E402
+import coding  # noqa: E402
+import journal  # noqa: E402
+import library  # noqa: E402
+import planner  # noqa: E402
+import roadmap  # noqa: E402
+import timetable  # noqa: E402
+
+client = hub.app.test_client()
+
+
+def vault(tmp_path, monkeypatch):
+    monkeypatch.setattr(hub, "VAULT", tmp_path)
+    monkeypatch.setattr(hub, "index_library", lambda: None)
+    (tmp_path / "Progress").mkdir()
+    (tmp_path / "Progress" / "Roadmap.md").write_text(
+        "---\nterms: []\n---\n# R\n\n## Term-by-term plan\n\n### Year 1, autumn\n- [ ] Build micrograd\n\n"
+        "### Year 1, spring\n- [ ] Start *Mathematics for Machine Learning* chapters 2–3\n\n## Reading list\n\n### Books\n- [ ] Book one\n",
+        encoding="utf-8")
+    return tmp_path
+
+
+def test_journal_lines_grow_by_key_and_feed_the_portfolio(tmp_path, monkeypatch):
+    v = vault(tmp_path, monkeypatch)
+    journal.log(v, "reading", "Read MML: pages 10-12 of 400", "Library/Notes/MML.md", key="read-mml")
+    journal.log(v, "reading", "Read MML: pages 10-30 of 400", "Library/Notes/MML.md", key="read-mml")
+    journal.log(v, "coding", "Solved Two Sum (LeetCode)", "Coding/leetcode/two-sum/notes.md", ("dsa",))
+    day = (v / "Journal" / f"{dt.date.today()}.md").read_text(encoding="utf-8")
+    assert day.count("Read MML") == 1 and "pages 10-30" in day and "#skill/dsa" in day and "[[Library/Notes/MML|MML]]" in day
+    assert len(journal.load(v)) == 2
+    p = journal.write_portfolio(v)
+    assert "## Skills" in p and "Solved Two Sum" in p and "## Month by month" in p and "Reading" in p
+
+
+def test_roadmap_changes_by_task_text_keep_everything_else(tmp_path, monkeypatch):
+    v = vault(tmp_path, monkeypatch)
+    rm = v / "Progress" / "Roadmap.md"
+    roadmap.add(rm, "Read Learn You a Haskell chapters 1-6 (Y1 autumn)", after="Build micrograd")
+    roadmap.add(rm, "Kaggle project", section="Term", sub="Year 1, spring")
+    roadmap.move(rm, "Book one", section="Term", sub="Year 1, autumn")
+    roadmap.tick(rm, "learn you a haskell")
+    ts = roadmap.tasks(rm.read_text(encoding="utf-8"))
+    assert [t["text"] for t in ts if t["h3"] == "Year 1, autumn"] == ["Build micrograd", "Read Learn You a Haskell chapters 1-6 (Y1 autumn)", "Book one"]
+    assert next(t for t in ts if "Haskell" in t["text"])["done"]
+    assert [t["text"] for t in ts if t["h3"] == "Year 1, spring"][-1] == "Kaggle project"
+    try:
+        roadmap.find(ts, "o")
+        raise AssertionError("an ambiguous name must not match")
+    except ValueError:
+        pass
+
+
+def test_timetable_and_deadlines(tmp_path, monkeypatch):
+    v = vault(tmp_path, monkeypatch)
+    w = client.get("/api/timetable").get_json()
+    assert any(b["what"] == "Maths A lecture" and b["day"] == "Mon" for b in w["blocks"])   # seeded from the unit site
+    w = client.post("/api/timetable", json={"day": "Mon", "time": "16-18", "what": "IFP pointers"}).get_json()
+    assert any(b["time"] == "16:00-18:00" and not b["uni"] for b in w["blocks"]) and "IFP pointers" in w["changes"][-1]
+    assert client.post("/api/timetable", json={"day": "Mon", "time": "nope", "what": "x"}).status_code == 400
+    w = client.post("/api/timetable", json={"day": "Mon", "time": "16:00-18:00", "remove": True}).get_json()
+    assert not any(b["time"] == "16:00-18:00" for b in w["blocks"])
+    m = v / "Modules" / "Software Tools"
+    m.mkdir(parents=True)
+    (m / "_Overview.md").write_text("---\ncode: COMS10012\n---\n# ST\n", encoding="utf-8")
+    timetable.add_deadline(v, "Software Tools", "TB1 test", "2026-12-10", "50%")
+    assert hub.modules()[0]["deadlines"][0]["name"] == "TB1 test"
+    assert "Timetable: removed Mon 16:00-18:00" in (v / "Journal" / f"{dt.date.today()}.md").read_text(encoding="utf-8")
+
+
+def test_book_note_annotations_flags_and_roadmap_chapters(tmp_path, monkeypatch):
+    v = vault(tmp_path, monkeypatch)
+    b = library.add(v, "mml-book.pdf", b"%PDF-1.4", "Mathematics for Machine Learning")
+    n = client.get("/api/library/note?file=mml-book.pdf").get_json()
+    assert [r["chapter"] for r in n["recommended"]] == ["2", "3"] and n["note"] == "Library/Notes/Mathematics for Machine Learning.md"
+    n = client.post("/api/library/annotate", json={"file": b["file"], "page": 12, "text": "basis = independent + spanning"}).get_json()
+    assert n["annotations"][0]["page"] == 12
+    n = client.post("/api/library/annotate", json={"file": b["file"], "page": 12, "at": n["annotations"][0]["at"], "remove": True}).get_json()
+    assert n["annotations"] == []
+    n = client.post("/api/library/flag", json={"file": b["file"], "page": 34, "chapter": "3 Analytic Geometry", "why": "for the exam"}).get_json()
+    assert n["flags"][0]["chapter"] == "3 Analytic Geometry"
+    client.post("/api/library/position", json={"file": b["file"], "page": 40, "pages": 400})
+    assert "pages 40-40 of 400" in (v / n["note"]).read_text(encoding="utf-8")
+    assert "Read Mathematics for Machine Learning: pages 40-40 of 400" in (v / "Journal" / f"{dt.date.today()}.md").read_text(encoding="utf-8")
+    library.retitle(v, b["file"], "MML (Deisenroth, Faisal, Ong)")
+    assert (v / "Library" / "Notes" / "MML (Deisenroth, Faisal, Ong).md").exists() and not (v / n["note"]).exists()
+    rm = client.get("/api/roadmap").get_json()
+    assert rm["tasks"][0]["books"] == []
+
+
+def test_code_folders_are_repos_named_by_the_student(tmp_path, monkeypatch):
+    v = vault(tmp_path, monkeypatch)
+    f = client.post("/api/coding/folder", json={"name": "ML from Scratch", "description": "My experiments"}).get_json()
+    assert f["slug"] == "ml-from-scratch" and coding.repo_name("ml-from-scratch") == "ml-from-scratch" and coding.repo_name("leetcode") == "leetcode-solutions"
+    assert client.post("/api/coding/folder", json={"name": "leetcode"}).status_code == 400
+    d = client.post("/api/coding/folder/project", json={"folder": f["slug"], "name": "Linear regression", "language": "python"}).get_json()["dir"]
+    assert d == "Coding/ml-from-scratch/linear-regression"
+    pj = client.get(f"/api/project?dir={d}").get_json()
+    assert pj["kind"] == "folder" and pj["folder"]["title"] == "ML from Scratch"
+    g = client.get(f"/api/project/git?dir={d}").get_json()
+    assert g["repo_name"] == "ml-from-scratch" and "name=ml-from-scratch" in g["new_repo"]
+    library.add(v, "udl.pdf", b"%PDF-1.4", "Understanding Deep Learning")
+    d2 = client.post("/api/coding/folder/project", json={"book": "udl.pdf", "page": 57, "name": "p57 backprop"}).get_json()["dir"]
+    assert d2.startswith("Coding/understanding-deep-learning/") and "book_page: 57" in (v / d2 / "README.md").read_text(encoding="utf-8")
+    assert [x["slug"] for x in client.get("/api/coding/folders").get_json()] == ["ml-from-scratch", "understanding-deep-learning"]
+
+
+def test_catch_up_lectures_come_first_in_todays_plan():
+    lec = [{"module": "Computer Architecture", "name": "L04 Sequential Logic", "path": "Modules/CA/Lectures/L04.md", "week": 4, "date": "2026-10-12", "behind": 2},
+           {"module": "Computer Architecture", "name": "L05 Verilog", "path": "Modules/CA/Lectures/L05.md", "week": 5, "date": "2026-10-19", "behind": 2},
+           {"module": "Mathematics A", "name": "10 Relations", "path": "Modules/M/Lectures/10.md", "week": 5, "date": "2026-10-21", "behind": 1}]
+    p = planner.build([], [], 0, [], set(), 120, set(), set(), dt.date(2026, 10, 27), catchup=lec)
+    c = [s for s in p["sessions"] if s["kind"] == "catchup"]
+    assert [s["title"] for s in c] == ["Catch up: L04 Sequential Logic", "Catch up: 10 Relations"]   # oldest first, one per module
+    assert "week 4" in c[0]["why"] and c[0]["href"].startswith("#/note?path=")
+
+
+def test_placing_books_starts_one_job_for_all_unplaced(tmp_path, monkeypatch):
+    v = vault(tmp_path, monkeypatch)
+    started = []
+    monkeypatch.setattr(hub, "start_job", lambda title, prompt, **k: started.append((title, prompt)) or "j1")
+    library.add(v, "a.pdf", b"%PDF", "A")
+    library.add(v, "b.pdf", b"%PDF", "B")
+    r = client.post("/api/library/place-all", json={}).get_json()
+    assert r["count"] == 2 and len(started) == 1 and "library.py unplaced" in started[0][1]
+    library.attach(v, "a.pdf", "Build micrograd")
+    library.attach(v, "b.pdf", "Build micrograd")
+    assert client.post("/api/library/place-all", json={}).get_json()["job"] is None
+    assert json.loads((v / "Library" / "library.json").read_text(encoding="utf-8"))[0]["tasks"] == ["Build micrograd"]

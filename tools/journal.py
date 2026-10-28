@@ -41,10 +41,10 @@ def load(vault: Path = VAULT) -> list[dict]:
     return [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines() if x.strip()] if f.exists() else []
 
 
-def log(vault: Path, kind: str, text: str, link: str = "", skills=(), key: str = "") -> dict:
+def log(vault: Path, kind: str, text: str, link: str = "", skills=(), key: str = "", when: dt.datetime | None = None) -> dict:
     """One thing the student did. With `key`, today's entry with the same key is replaced instead of added (so
     reading a book all evening is one line that grows: "pages 10-58", not fifty lines)."""
-    now = dt.datetime.now()
+    now = when or dt.datetime.now()
     e = {"at": f"{now:%Y-%m-%d %H:%M}", "kind": kind, "text": text.strip(), "link": link, "skills": list(skills), "key": key}
     rows = load(vault)
     today = f"{now:%Y-%m-%d}"
@@ -64,6 +64,49 @@ def log(vault: Path, kind: str, text: str, link: str = "", skills=(), key: str =
         raw = raw.rstrip("\n") + "\n" + line + (f" <!--{key}-->" if key else "") + "\n"
     n.write_text(raw, encoding="utf-8")
     return e
+
+
+def backfill(vault: Path = VAULT) -> int:
+    """Once: put what the vault already records (before the journal existed) into the journal, with the original
+    dates: tutor chats, marked answers, skills evidence, solved problems, projects started."""
+    import collections
+    have = {(r["kind"], r["text"]) for r in load(vault)}
+    todo = []
+    for f in sorted((vault / "Chats").glob("*.md")):
+        m = re.match(r"(\d{4}-\d\d-\d\d) (\d\d)(\d\d) (.*)", f.stem)
+        if m:
+            todo.append((dt.datetime.fromisoformat(f"{m[1]} {m[2]}:{m[3]}"), "tutor", f"Talked with the tutor about: {m[4][:90]}", f.relative_to(vault).as_posix(), ()))
+    by = collections.defaultdict(list)
+    for r in _jsonl(vault, "Progress/results.jsonl"):
+        by[(r["date"][:10], r.get("paper") or r.get("source", ""))].append(r)
+    for (day, paper), rs in by.items():
+        todo.append((dt.datetime.fromisoformat(rs[-1]["date"]), "paper", f"Marked {Path(paper).stem or paper}: {sum(r['marks'] for r in rs):g}/"
+                     f"{sum(r['of'] for r in rs):g} over {len(rs)} part{'s' if len(rs) != 1 else ''} ({rs[-1].get('module', '')})",
+                     paper if paper.endswith(".md") else "", ()))
+    sk = json.loads((vault / "Progress" / "skills.json").read_text(encoding="utf-8")) if (vault / "Progress" / "skills.json").exists() else {}
+    for e in sk.get("evidence", []):
+        todo.append((dt.datetime.fromisoformat(e["date"] + " 12:00"), "skill", e["what"], "", (e["skill"],)))
+    coding = json.loads((vault / "Progress" / "coding.json").read_text(encoding="utf-8")) if (vault / "Progress" / "coding.json").exists() else {}
+    for site, done in (coding.get("solved") or {}).items():
+        for pid, v in done.items():
+            if v.get("at"):
+                todo.append((dt.datetime.fromtimestamp(v["at"]), "coding", f"Solved {v.get('title') or pid} ({site})", "", ("dsa",)))
+    for rd in (vault / "Projects").glob("*/README.md"):
+        m = re.search(r"^created: (\d{4}-\d\d-\d\d)", rd.read_text(encoding="utf-8"), re.M)
+        t = re.search(r'^title:\s*"?(.*?)"?\s*$', rd.read_text(encoding="utf-8"), re.M)
+        if m:
+            todo.append((dt.datetime.fromisoformat(m[1] + " 12:00"), "project", f"Started the project {t[1] if t else rd.parent.name}",
+                         rd.relative_to(vault).as_posix(), ()))
+    lj = vault / "Library" / "library.json"
+    for b in json.loads(lj.read_text(encoding="utf-8")) if lj.exists() else []:
+        if b.get("added"):
+            todo.append((dt.datetime.fromisoformat(str(b["added"]) + " 12:00"), "book", f"Added {b['title']} to the Library", "", ()))
+    n = 0
+    for when, kind, text, link, skills in sorted(todo):
+        if (kind, text.strip()) not in have:
+            log(vault, kind, text, link, skills, when=when)
+            n += 1
+    return n
 
 
 def _jsonl(vault: Path, rel: str) -> list[dict]:

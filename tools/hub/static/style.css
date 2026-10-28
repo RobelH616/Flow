@@ -725,3 +725,47 @@ a.ts { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric
 .rd-hint { margin: 0; text-align: center; }
 @media (max-width: 700px) { .rd-stage { padding: var(--s2) 0; min-height: 50vh; } .rd-hint { display: none; } }
 .sch-more summary { cursor: pointer; color: var(--accent); margin: 4px 0; }
+
+/* Reader: page + side panel (chapters / notes / AI), full screen */
+.rd-wrap { background: var(--bg); }
+.rd-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-items: start; }
+.rd-wrap.side-open .rd-layout { grid-template-columns: minmax(0, 1fr) 340px; }
+.rd-side { display: none; position: sticky; top: var(--s3); max-height: calc(100vh - 2 * var(--s3)); overflow: auto; padding: var(--s3); }
+.rd-wrap.side-open .rd-side { display: block; }
+.rd-tabs { margin-bottom: var(--s2); }
+.rd-chap { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rd-toc, .rd-recs { list-style: none; padding: 0; margin: 0; font-size: .88em; }
+.rd-toc li { display: flex; justify-content: space-between; gap: 6px; align-items: center; padding: 3px 4px; border-radius: var(--r-sm); }
+.rd-toc li.d1 { padding-left: 18px; font-size: .94em; }
+.rd-toc li.here { background: var(--sunk); font-weight: 600; }
+.rd-toc a, .rd-recs a { color: var(--ink-2); }
+.rd-badges { display: inline-flex; gap: 4px; align-items: center; flex: none; }
+.rd-flag { padding: 0 5px; color: var(--faint); }
+.rd-flag.on { color: var(--shaky); }
+.rd-recs li { display: grid; gap: 1px; padding: 5px 0; border-bottom: 1px solid var(--line-soft); }
+.rd-ann { padding: 8px 10px; margin-bottom: 6px; background: var(--sunk); border-radius: var(--r-sm); font-size: .9em; }
+#rd-ann { width: 100%; }
+#rd-chat .cp-msgs { max-height: 50vh; }
+.rd-wrap:fullscreen { padding: var(--s3) var(--s4); overflow: auto; }
+.rd-wrap:fullscreen .rd-hint { display: none; }
+@media (max-width: 1000px) {
+  .rd-wrap.side-open .rd-layout { grid-template-columns: minmax(0, 1fr); }
+  .rd-side { position: static; max-height: none; }
+}
+
+/* My week */
+.tt-grid { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 8px; }
+.tt-day { min-width: 0; display: grid; gap: 6px; align-content: start; padding: 6px; border-radius: var(--r); }
+.tt-day.today { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.tt-h { font-weight: 600; font-size: .9em; }
+.tt-b { position: relative; display: grid; gap: 1px; padding: 6px 8px; border-radius: var(--r-sm); font-size: .86em; border-left: 3px solid var(--line); background: var(--sunk); }
+.tt-b.uni { border-left-color: var(--accent); }
+.tt-b.mine { border-left-color: var(--strong); }
+.tt-x { position: absolute; top: 2px; right: 2px; padding: 0 5px; opacity: 0; }
+.tt-b:hover .tt-x, .tt-x[data-sure] { opacity: 1; }
+.tt-add { margin-top: 10px; flex-wrap: wrap; }
+@media (max-width: 760px) { .tt-grid { grid-template-columns: 1fr; } .tt-x { opacity: 1; } }
+.list li a, .list li b { overflow-wrap: anywhere; min-width: 0; }
+.rd-flag { opacity: 0; }
+.rd-toc li:hover .rd-flag, .rd-flag.on, .rd-flag:focus-visible { opacity: 1; }
+@media (hover: none) { .rd-flag { opacity: .5; } }

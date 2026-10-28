@@ -38,7 +38,8 @@ def load(vault: Path) -> list[dict]:
         for p in sorted(lib(vault).iterdir()):
             if p.is_file() and p.suffix.lower() in EXT and p.name not in have:
                 items.append({"file": p.name, "title": p.stem, "tasks": [], "added": str(dt.date.fromtimestamp(p.stat().st_mtime))})
-    return [i | {"path": f"Library/{i['file']}", "exists": (lib(vault) / i["file"]).exists()} for i in items]
+    return [i | {"path": f"Library/{i['file']}", "exists": (lib(vault) / i["file"]).exists(),
+                 "note": f"Library/Notes/{note_name(i['title'], i['file'])}.md"} for i in items]
 
 
 def save(vault: Path, items: list[dict]) -> None:
@@ -130,9 +131,12 @@ def book(vault: Path, file: str) -> dict:
     return b
 
 
+def note_name(title: str, file: str) -> str:
+    return re.sub(r'[\\/:*?"<>|#^\[\]]', "", title).strip() or Path(file).stem
+
+
 def note_path(vault: Path, file: str) -> Path:
-    title = re.sub(r'[\\/:*?"<>|#^\[\]]', "", book(vault, file)["title"]).strip() or Path(file).stem
-    return lib(vault) / "Notes" / f"{title}.md"
+    return lib(vault) / "Notes" / f"{note_name(book(vault, file)['title'], file)}.md"
 
 
 def ensure_note(vault: Path, file: str) -> Path:
@@ -252,6 +256,26 @@ def sync_recommended(vault: Path, file: str) -> dict:
     return read_note(vault, file)
 
 
+def retitle(vault: Path, file: str, title: str) -> dict:
+    """Give a book its real title (files are often named "book1.pdf"); its Obsidian note is renamed to match."""
+    title = " ".join(title.split())
+    if not title:
+        raise ValueError("empty title")
+    old = note_path(vault, file)
+    items = load(vault)
+    b = next(i for i in items if i["file"] == file)
+    b["title"] = title
+    save(vault, items)
+    new = note_path(vault, file)
+    if old.exists() and old != new and not new.exists():
+        raw = old.read_text(encoding="utf-8")
+        raw = re.sub(r'^title: ".*"$', f'title: "{title}"', raw, count=1, flags=re.M)
+        raw = re.sub(r"^# .*$", f"# {title}", raw, count=1, flags=re.M)
+        new.write_text(raw, encoding="utf-8")
+        old.unlink()
+    return book(vault, file)
+
+
 def outline(vault: Path, file: str, first_pages: int = 3) -> str:
     """The PDF's chapters (its bookmarks, with the page each starts on) and the text of its first pages. Needs pypdf:
     `uv run --with pypdf python tools/library.py outline "<file>"`."""
@@ -272,7 +296,7 @@ def outline(vault: Path, file: str, first_pages: int = 3) -> str:
     walk(r.outline or [], 0)
     if len(lines) == 3:
         lines.append("(no bookmarks in this PDF: use the contents pages below)")
-    for i in range(min(first_pages + 6, len(r.pages))):
+    for i in range(min(first_pages, len(r.pages))):
         lines += ["", f"--- page {i + 1} ---", (r.pages[i].extract_text() or "")[:2500]]
     return "\n".join(lines)
 
@@ -295,6 +319,11 @@ if __name__ == "__main__":
     s.add_argument("file")
     o = sub.add_parser("outline", help="chapters with page numbers + first pages (run with: uv run --with pypdf)")
     o.add_argument("file")
+    o.add_argument("--pages", type=int, default=8, help="how many first pages' text to print (default 8)")
+    rt = sub.add_parser("retitle", help="give a book its real title (its note is renamed to match)")
+    rt.add_argument("file")
+    rt.add_argument("title")
+    sub.add_parser("unplaced", help="books not attached to any roadmap task yet")
     a = ap.parse_args()
     if a.search:
         for h in search(a.search):
@@ -305,7 +334,13 @@ if __name__ == "__main__":
         attach(VAULT, a.file, a.task)
         print("attached")
     elif a.cmd == "outline":
-        print(outline(VAULT, a.file))
+        print(outline(VAULT, a.file, a.pages))
+    elif a.cmd == "retitle":
+        print(retitle(VAULT, a.file, a.title)["title"])
+    elif a.cmd == "unplaced":
+        for i in load(VAULT):
+            if not i["tasks"]:
+                print(f"{i['file']}  |  {i['title']}")
     elif a.cmd == "note":
         print(json.dumps(read_note(VAULT, a.file), indent=1, ensure_ascii=False))
     else:

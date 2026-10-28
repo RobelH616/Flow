@@ -427,6 +427,7 @@ async function pageHome() {
     </div>
     <div class="stack">
       <div class="card" id="upto"><h2>Lectures</h2><div class="small faint">Checking the schedule…</div></div>
+      <div class="card" id="reading"><h2>Reading and your record</h2><div class="small faint">Loading…</div></div>
       <div class="card"><h2>Coming up</h2>${o.deadlines.map((d) => readinessRow(d)).join("") || '<div class="empty">None recorded.</div>'}
         ${o.deadlines.some((d) => d.module === "Mathematics A") ? `<a class="small" href="#/notes-sheet">Maths A notes sheet ${icon("arrow", 11)}</a>` : ""}</div>
       ${o.papers.length || o.problems.length ? `<div class="card"><h2>Open work</h2><ul class="list">
@@ -443,6 +444,7 @@ async function pageHome() {
   drawMocks();
   drawPlan();
   drawUpTo($("#upto"));
+  drawReading($("#reading"));
   $("#b-sync").onclick = async () => {
     const r = await api("/api/sync", {});
     if (r.running) return toast("Already checking…");
@@ -1114,7 +1116,10 @@ async function pageCode() {
   const lang = store.get("code-lang", "all");
   const fits = (langs) => lang === "all" || (langs || []).includes(lang);
   view.innerHTML = `<div class="head page-head"><div><div class="eyebrow">Course problems, LeetCode and more · accepted solves earn XP</div><h1>Code</h1></div></div><div class="card"><span class="spinner"></span> Loading…</div>`;
-  const [ps, c] = await Promise.all([api("/api/problems"), api("/api/coding")]);
+  const [ps, c, folders] = await Promise.all([api("/api/problems"), api("/api/coding"), api("/api/coding/folders")]);
+  const mineFolders = new Set(folders.map((f) => f.slug));
+  const folderProjects = (slug) => c.tracker.filter((w) => w.site === slug);
+  c.tracker = c.tracker.filter((w) => !mineFolders.has(w.site));   // the tracker is for site problems; folders list their own
   const solved = (site, id) => !!(c.solved[site] || {})[id];
   const ws = new Set(c.workspaces);
   const st = c.stats;
@@ -1185,6 +1190,17 @@ async function pageCode() {
         <p class="small muted" style="margin-top:0">Solve it here, <b>Copy & submit</b> (copies your code and opens the site), then press <b>Accepted</b> when the site accepts it: that earns XP and links the problem from its course topics in Obsidian.</p>
         ${tracker.length ? `<ul class="list trk">${tracker.map((w) => trkRow(w)).join("")}</ul>`
           : '<p class="small faint" style="margin:0">Nothing yet: press Solve here on any LeetCode problem or site.</p>'}</div>`; },
+    folders: () => `<div class="card"><h2>${icon("code", 15)} My folders</h2>
+        <p class="small muted" style="margin-top:0">Your own code, in folders you name: book exercises, experiments, side projects. Each folder becomes its own GitHub repository with that name, and every project you make in it goes into that repository. Projects get the same editor, sandboxed runs, mentor and Obsidian notes as everything else. Folders made from a book's <b>Code this</b> button appear here too.</p>
+        <div class="composer" style="max-width:720px"><input id="fd-name" placeholder="Folder name, e.g. ml-from-scratch" style="flex:1;min-width:0"><input id="fd-desc" placeholder="What's in it (optional)" style="flex:1.4;min-width:0"><button class="primary" id="fd-new">New folder</button></div></div>
+      ${folders.map((f) => `<div class="card fd" data-folder="${esc(f.slug)}"><div class="head"><div><h2 style="margin:0">${esc(f.title || f.slug)}</h2>
+          <div class="small faint">repository <b>${esc(f.repo)}</b>${f.description ? " · " + esc(f.description) : ""}${f.book ? ` · from <a ${bookAttrs(f.book, "Library/" + f.book)}>the book</a>` : ""}</div></div></div>
+        <ul class="list trk">${folderProjects(f.slug).map((w) => `<li><div style="min-width:0"><a href="#/project?dir=${encodeURIComponent(w.dir)}"><b>${esc(w.title)}</b></a>
+            <div class="small faint">${esc(LANG_NAME[w.language] || w.language)} · ${w.runs} run${w.runs === 1 ? "" : "s"} · ${agoText(w.updated)}</div></div>${vsLink(w.dir)}</li>`).join("")
+          || '<li class="empty small">No projects yet.</li>'}</ul>
+        <div class="composer" style="margin-top:8px"><input data-fp-name placeholder="New project name" style="flex:1;min-width:0">
+          <select data-fp-lang>${LANGS.filter(([k]) => k !== "all").map(([k, n]) => `<option value="${k}">${n}</option>`).join("")}</select><button data-fp-new>New project</button></div>
+        <div class="fd-repo" id="fd-repo-${esc(f.slug)}" style="margin-top:12px"></div></div>`).join("")}`,
     github: () => `<div class="cols"><div class="stack" id="cg-repos"><div class="card"><h2>${icon("branch", 15)} Your solutions on GitHub</h2><div class="small faint">Checking…</div></div></div>
       <div class="card"><h2>Your GitHub</h2>${st.github ? `<div class="small" style="margin-bottom:8px"><a href="${st.github.url}" target="_blank" rel="noopener">${esc(st.github.login)} ${icon("external", 11)}</a> · ${st.github.public_repos} public repos</div>
         <ul class="list small">${st.github.repos.map((r) => `<li><a href="${r.url}" target="_blank" rel="noopener">${esc(r.name)}</a><span class="faint">${esc(r.lang)} · ${esc(r.pushed)}</span></li>`).join("") || '<li class="empty">No public repositories yet.</li>'}</ul>`
@@ -1201,7 +1217,7 @@ async function pageCode() {
       <nav class="code-nav" aria-label="Practice sources">
         ${[["course", "Course problems", ps.length], ["leetcode", "LeetCode", siteCount("leetcode")]].map(([k, n, x]) => navItem(k, n, x, true)).join("")}
         ${GROUPS.map(([g, ids]) => `<div class="code-nav-h">${g}</div>` + ids.filter((id) => SITE_BY[id]).map((id) => navItem(id, SITE_BY[id].name, siteCount(id), fits(SITE_BY[id].langs))).join("")).join("")}
-        <div class="code-nav-h">You</div>${navItem("tracker", "Tracker", c.tracker.length, true)}${navItem("github", "GitHub", "", true)}
+        <div class="code-nav-h">You</div>${navItem("folders", "My folders", folders.length, true)}${navItem("tracker", "Tracker", c.tracker.length, true)}${navItem("github", "GitHub", "", true)}
       </nav>
       <div id="cp-body">${body[cur] ? body[cur]() : SITE_BY[cur] ? sitePage(SITE_BY[cur]) : body.course()}</div></div></div>`;
   const root = $("#cp-root");
@@ -1261,6 +1277,22 @@ async function pageCode() {
       : `<div class="card"><h2>${icon("branch", 15)} Your solutions on GitHub</h2><p class="small muted" style="margin:0">Each site gets its own repository once you've started a problem there (Solve here).</p></div>`;
     sites.forEach((s) => drawRepoPanel($(`#cg-repo-${s.site}`), `/api/coding/git?site=${s.site}`, "/api/coding/git", { site: s.site }));
   })();
+  if (cur === "folders") {
+    $("#fd-new").onclick = async () => {
+      const name = $("#fd-name").value.trim(); if (!name) return $("#fd-name").focus();
+      try { await api("/api/coding/folder", { name, description: $("#fd-desc").value.trim() }); toast(`Folder made: its repository will be called ${name}`); route(); }
+      catch (e) { toast(e.message.replace(/^\d+ /, ""), 6000); }
+    };
+    $$(".fd").forEach((card) => {
+      const slug = card.dataset.folder;
+      drawRepoPanel($(`#fd-repo-${slug}`), `/api/coding/git?site=${slug}`, "/api/coding/git", { site: slug });
+      $("[data-fp-new]", card).onclick = async () => {
+        const inp = $("[data-fp-name]", card), name = inp.value.trim(); if (!name) return inp.focus();
+        try { open(await api("/api/coding/folder/project", { folder: slug, name, language: $("[data-fp-lang]", card).value })); }
+        catch (e) { toast(e.message.replace(/^\d+ /, ""), 6000); }
+      };
+    });
+  }
 }
 
 // The GitHub steps for a repository: put it on GitHub → create the empty repo there → connect & push → commit / push
@@ -1803,7 +1835,8 @@ async function pageRoadmap() {
       return `<li class="rmp-task ${t.done ? "done" : ""}"><input type="checkbox" aria-label="Done" data-tick="${t.i}" ${t.done ? "checked" : ""}>
         <div class="rmp-body"><a class="rm-link" href="#/rmtask?i=${t.i}">${window.marked.parseInline(plain(t.text))}</a>
           <div class="rmp-meta">${st.length ? `<span class="rmp-steps" title="Deep-dive steps done">${st[0]}/${st[1]} steps</span>` : ""}
-            ${p ? `<a href="#/project?dir=${encodeURIComponent(p.dir)}">${icon("code", 11)} ${esc(p.title)} · ${p.done}/${p.milestones}</a>` : ""}</div></div>
+            ${p ? `<a href="#/project?dir=${encodeURIComponent(p.dir)}">${icon("code", 11)} ${esc(p.title)} · ${p.done}/${p.milestones}</a>` : ""}
+            ${(t.books || []).map((b) => `<a ${bookAttrs(b.file, "Library/" + b.file, b.page)} title="Continue reading">${icon("book", 11)} ${esc(b.title.slice(0, 40))}${b.page ? ` · ${Math.round(100 * b.page / b.pages)}%` : " · not started"}</a>`).join("")}</div></div>
         <div class="rm-acts"><button class="ghost small" data-chat="${t.i}" title="Chat about this with the mentor">${icon("tutor", 13)}</button>
           ${isBuild(t) && !p ? `<button class="ghost small" data-build="${t.i}" title="Start this as a project">${icon("code", 13)} Build</button>` : ""}</div></li>`;
     };
@@ -2005,18 +2038,28 @@ async function pageLibrary() {
   const [lib, rm] = await Promise.all([api("/api/library"), api("/api/roadmap").catch(() => ({ tasks: [] }))]);
   const taskLink = (txt) => { const t = (rm.tasks || []).find((x) => x.text === txt); return t ? `<a href="#/rmtask?i=${t.i}">${esc(rmPlain(txt).slice(0, 60))}</a>` : esc(rmPlain(txt).slice(0, 60)); };
   view.innerHTML = `<div class="head page-head"><div><div class="eyebrow">Your books and reading</div><h1>Library</h1></div></div>
-    <p class="small muted" style="margin-top:-12px;max-width:720px">PDFs and saved pages of the books you're reading for the roadmap (free online editions like <em>Mathematics for Machine Learning</em> or <em>Understanding Deep Learning</em>). Every page is indexed, so you can search here, and the mentor can read and cite them. Attach a book to a roadmap task from that task's page. Files stay on this PC (<code>Library/</code>, not in git).</p>
+    <p class="small muted" style="margin-top:-12px;max-width:760px">PDFs and saved pages of the books you're reading for the roadmap. When you add one, Claude reads its contents, puts it on your roadmap in a sensible place (after what it builds on, in the right term), attaches it to the tasks it serves and flags the chapters worth reading. Every page is indexed for search and the mentor. Books live in your vault (<code>Library/</code>, so Obsidian opens them too), and each has its own Obsidian note with your notes, flagged chapters, reading log and AI chats.</p>
+    <div id="lib-job"></div>
     <label class="dropzone card" id="lib-drop">${icon("book", 22)}<div><b>Drop a PDF here</b> or click to choose<div class="small faint">.pdf, .txt, .md, .html, .epub · up to 200 MB</div></div><input type="file" id="lib-up" accept=".pdf,.txt,.md,.html,.htm,.epub" multiple hidden></label>
     <div class="composer" style="margin:14px 0"><input id="lib-q" placeholder="Search inside your books, e.g. chain rule backpropagation" style="flex:1"><button id="lib-go">Search</button></div>
     <div id="lib-hits"></div>
+    ${lib.some((b) => !b.tasks.length) ? `<div class="notice small"><div class="row">${icon("map", 15)} <span><b>${lib.filter((b) => !b.tasks.length).length} books aren't on your roadmap yet.</b> Claude can fit them all in one go: real titles, a sensible reading order, the tasks each one serves and the chapters to read.</span><button class="primary small" id="lib-place">Place them on the roadmap</button></div></div>` : ""}
     <div class="card"><div class="head"><h2>Books</h2><span class="pill">${lib.length}</span></div>
-      ${lib.length ? `<ul class="list">${lib.map((b) => `<li><a ${bookAttrs(b.file, b.path)}>${fileIcon(b.file)} ${esc(b.title)}</a>
-        <span class="small faint">${b.page ? `<a ${bookAttrs(b.file, b.path, b.page)}>p. ${b.page} of ${b.pages} (${Math.round(100 * b.page / b.pages)}%)</a> · ` : ""}${b.tasks.length ? b.tasks.map(taskLink).join(" · ") : "not attached to a task"} · added ${esc(b.added || "")}</span></li>`).join("")}</ul>`
+      ${lib.length ? `<ul class="list">${lib.map((b) => `<li style="display:block"><div class="row" style="justify-content:space-between"><a ${bookAttrs(b.file, b.path, b.page)}>${fileIcon(b.file)} <b>${esc(b.title)}</b></a>
+          <a class="small" href="#/note?path=${encodeURIComponent(b.note)}">Note</a></div>
+        ${b.page ? `<div class="row small" style="gap:8px;margin:4px 0"><span class="pb-bar" style="flex:1"><span style="width:${Math.round(100 * b.page / b.pages)}%"></span></span><a ${bookAttrs(b.file, b.path, b.page)}>p. ${b.page} of ${b.pages} · ${Math.round(100 * b.page / b.pages)}% · continue</a></div>` : ""}
+        <div class="small faint">${b.tasks.length ? "for " + b.tasks.map(taskLink).join(" · ") : "not on the roadmap yet"} · added ${esc(b.added || "")}${b.read ? " · last read " + esc(b.read) : ""}</div></li>`).join("")}</ul>`
         : '<p class="small muted" style="margin:0">Nothing yet. Drop in the first book you\'re using.</p>'}</div>`;
   const up = async (files) => {
     for (const f of files) { toast(`Uploading ${f.name}…`); try { await uploadBook(f); } catch (e) { return toast(e.message, 5000); } }
-    toast("Added: indexing in the background, searchable in a minute or two"); route();
+    toast("Added: Claude is placing it on your roadmap now"); route();
   };
+  restoreJob("library", $("#lib-job"));
+  if ($("#lib-place")) $("#lib-place").onclick = async () => {
+    $("#lib-place").disabled = true;
+    const r = await api("/api/library/place-all", {});
+    if (r.job) jobCard($("#lib-job"), r.job); else toast("Every book is already on the roadmap");
+  };   // the "place it on the roadmap" job, while it runs and after
   $("#lib-up").onchange = (e) => up([...e.target.files]);
   const dz = $("#lib-drop");
   dz.ondragover = (e) => { e.preventDefault(); dz.classList.add("over"); };
@@ -2038,20 +2081,21 @@ async function pageProject() {
   let pj = await api(`/api/project?dir=${encodeURIComponent(dir)}`);
   let cur = qs().get("file") || store.get("pj-file-" + dir, pj.files.find((f) => /^(main|solution|Solution)\./.test(f.path))?.path || pj.files.find((f) => f.text && f.path !== "README.md")?.path || "README.md");
   let lastRun = "";
-  const practice = pj.kind === "practice";
-  view.innerHTML = `<div class="head"><div><div class="eyebrow">${practice ? `<a href="#/code?tab=tracker">Code</a> · problem` : `<a href="#/roadmap">Roadmap</a> · project`}</div><h1>${esc(pj.title)}</h1></div>
+  const practice = pj.kind === "practice", inFolder = pj.kind === "folder";
+  view.innerHTML = `<div class="head"><div><div class="eyebrow">${practice ? `<a href="#/code?tab=tracker">Code</a> · problem` : inFolder ? `<a href="#/code?tab=folders">My folders</a> · ${esc(pj.folder.title || pj.folder.slug)}` : `<a href="#/roadmap">Roadmap</a> · project`}</div><h1>${esc(pj.title)}</h1></div>
       <div class="row">${practice ? `<span id="pj-status"></span><button class="ghost" id="pj-copy">Copy code</button><button class="primary" id="pj-submit">Copy & submit ${icon("external", 13)}</button>` : ""}
         ${pj.meta.url && !practice ? `<a class="btn primary" href="${esc(pj.meta.url)}" target="_blank" rel="noopener">Open the problem ${icon("external", 13)}</a>` : ""}
         ${ON_PC ? `<a class="btn ghost" href="vscode://file/${encodeURI(pj.abs)}/" title="Opens this folder in VS Code; the hub picks up your edits">${icon("code", 14)} Open in VS Code</a>` : ""}
         <a class="btn ghost" href="#/note?path=${encodeURIComponent(dir + "/notes.md")}" title="Mentor chats are saved here">Notes</a></div></div>
     ${pj.meta.from_task ? `<p class="small muted" style="margin-top:-12px">From the roadmap: ${window.marked.parseInline(String(pj.meta.from_task))}</p>` : ""}
+    ${pj.meta.from_book ? `<p class="small muted" style="margin-top:-12px">From the book: <a ${bookAttrs(String(pj.meta.from_book), "Library/" + pj.meta.from_book, pj.meta.book_page)}>${esc(String(pj.meta.from_book))}, page ${esc(String(pj.meta.book_page || ""))}</a></p>` : ""}
     ${practice ? `<p class="small muted" style="margin-top:-12px"><a href="${esc(pj.meta.url || "#")}" target="_blank" rel="noopener">Read the problem on the site ${icon("external", 11)}</a> · write and test it here · <b>Copy & submit</b> · then mark it accepted for XP${pj.meta.pattern ? ` · pattern: ${esc(pj.meta.pattern)}` : ""}</p>` : ""}
     <div class="pj">
       <div class="stack pj-left">
         ${practice ? "" : `<div class="card"><h2>Milestones</h2><ul class="rm-list" id="pj-ms"></ul><p class="small faint" style="margin:6px 0 0">Plan them with the mentor: each needs a "done when" test.</p></div>`}
         <div class="card"><div class="head"><h2>Files</h2><button class="ghost small" id="pj-new">+ File</button></div><ul class="pj-files" id="pj-files"></ul>
           <div id="pj-outs"></div></div>
-        ${practice ? `<div class="card" id="pj-obs"><h2>In Obsidian</h2><div class="small faint">Loading…</div></div>` : ""}
+        ${practice || inFolder ? `<div class="card" id="pj-obs"><h2>In Obsidian</h2><div class="small faint">Loading…</div></div>` : ""}
         <div class="card" id="pj-git"><h2>${icon("branch", 15)} GitHub</h2><div class="small faint">Checking…</div></div>
       </div>
       <div class="pj-mid">
