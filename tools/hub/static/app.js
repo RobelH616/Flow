@@ -937,7 +937,10 @@ async function pagePaper() {
       ${(part.images || []).map((i) => `<a href="${fileUrl(i)}" target="_blank"><img src="${fileUrl(i)}" alt="attached working" class="thumb"></a>`).join("")}</div>`;
     if (part.options && part.options.length >= 2) {
       d.innerHTML = `<div class="mcq" data-id="${esc(part.answer)}">${part.options.map((o) => `<label><input type="radio" name="${esc(part.answer)}" value="${o}" ${part.text.trim().toUpperCase().slice(0, 1) === o ? "checked" : ""}><span>${o}</span></label>`).join("")}</div>${wk}`;
-    } else d.innerHTML = `<textarea data-id="${esc(part.answer)}" placeholder="Your answer…">${esc(part.text)}</textarea>${wk}`;
+    } else {
+      d.innerHTML = `<textarea data-id="${esc(part.answer)}" placeholder="Your answer… (or press 🎤 and talk through your working)">${esc(part.text)}</textarea><div class="ans-mic"></div>${wk}`;
+      attachMic($(".ans-mic", d), $("textarea", d), { title: "Say your answer or talk through your working (turned into text on this PC)" });
+    }
     box.appendChild(d);
   });
   // How sure are you? (asked before marking, so analytics can compare confidence with the real result)
@@ -1431,12 +1434,13 @@ async function pageTutor() {
   const mod = sessionStorage.getItem("tutor-module") ?? store.get("tutor-module", "");
   sessionStorage.removeItem("tutor-module");
   const MODES = [["auto", "Any (just ask)"], ["teach", "Teach me"], ["deep", "Deep understanding"], ["socratic", "Socratic (don't tell me)"],
-    ["worked", "Worked example"], ["exam", "Exam practice (marked)"], ["code", "Programming help"], ["misconception", "Find my misconception"], ["revise", "Revise my weak spots"], ["project", "Project mentor"]];
+    ["worked", "Worked example"], ["exam", "Exam practice (marked)"], ["code", "Programming help"], ["misconception", "Find my misconception"], ["revise", "Revise my weak spots"], ["project", "Project mentor"], ["teachback", "I'll teach it to you (feedback)"]];
   const mode = store.get("tutor-mode", "auto");
-  view.innerHTML = `<div class="head"><h1>Tutor</h1><div class="row"><select id="t-mode" aria-label="Tutor mode">${MODES.map(([k, l]) => `<option value="${k}" ${k === mode ? "selected" : ""}>${l}</option>`).join("")}</select><select id="t-module">${moduleOptions(mod)}</select><button id="newchat">New chat</button></div></div>
+  view.innerHTML = `<div class="head"><h1>Tutor</h1><div class="row"><select id="t-mode" aria-label="Tutor mode">${MODES.map(([k, l]) => `<option value="${k}" ${k === mode ? "selected" : ""}>${l}</option>`).join("")}</select><select id="t-module">${moduleOptions(mod)}</select><a class="btn ghost" href="#/teachback" title="Teach a topic out loud and get feedback">🎤 Teach it back</a><button id="newchat">New chat</button></div></div>
     <p class="small muted" style="margin-top:-6px">Checks your Obsidian notes and past mistakes first, checks exact course content against your lecture files (with page numbers), then teaches and quizzes you. Every chat is saved in <em>Chats/</em> in Obsidian.</p>
     <div class="chat" id="chat"></div>
-    <div class="composer"><textarea id="cmsg" rows="1" placeholder="Ask anything, e.g. 'quiz me on K-maps' or 'why is my overflow answer wrong'"></textarea><button class="primary" id="csend">Send</button></div>`;
+    <div class="composer"><textarea id="cmsg" rows="1" placeholder="Ask anything, e.g. 'quiz me on K-maps' or 'why is my overflow answer wrong' (or press 🎤 and talk through your thinking)"></textarea><span class="mic-slot" id="t-mic"></span><button class="primary" id="csend">Send</button></div>`;
+  attachMic($("#t-mic"), $("#cmsg"), { hint: () => $("#t-module").value });
   const chat = $("#chat");
   const addMe = (text) => { const d = document.createElement("div"); d.className = "msg me"; d.textContent = text; chat.appendChild(d); };
   const addBot = (jobId) => {
@@ -1493,6 +1497,7 @@ async function spacedCards() {
     else if (k === "s") suspend();
     else if (k === "f") report();
     else if (k === "o") openSource();
+    else if (k === "m" && !shown && mic) mic.toggle();
   };
   document.addEventListener("keydown", keyHandler);
   const card = () => q.cards[0];
@@ -1504,8 +1509,9 @@ async function spacedCards() {
       <div class="card flash" id="fc" tabindex="0" aria-live="polite"><div class="q" id="fq"></div>
         ${typed && !shown ? '<input id="typed" placeholder="Type your answer, then Enter" style="max-width:420px;margin:0 auto;width:100%">' : ""}
         <div class="a ${shown ? "" : "hidden"}" id="fa"></div>${shown && c._typed ? `<div class="small muted">You typed: ${esc(c._typed)}</div>` : ""}
-        ${shown ? "" : '<div class="faint small">Space to reveal</div>'}</div>
-      ${shown ? `<div class="grades">${["again", "hard", "good", "easy"].map((g, i) => `<button class="${g === "good" ? "primary" : ""}" data-g="${g}"><b>${g[0].toUpperCase() + g.slice(1)}</b><span class="small">${esc(c.preview[g])} · ${i + 1}</span></button>`).join("")}</div>` : ""}
+        ${shown && c._said ? `<div class="said small"><span class="muted">You said:</span> ${esc(c._said)}</div><div id="fchk" class="fchk small">${c._check ? checkHtml(c._check) : '<span class="spinner"></span> checking your answer…'}</div>` : ""}
+        ${shown ? "" : `<div class="faint small">Space to reveal · or <span id="say"></span> <kbd>M</kbd> to say it</div>`}</div>
+      ${shown ? `<div class="grades">${["again", "hard", "good", "easy"].map((g, i) => `<button class="${(c._check ? c._check.grade === g : g === "good") ? "primary" : ""}${c._check && c._check.grade === g ? " suggest" : ""}" data-g="${g}"><b>${g[0].toUpperCase() + g.slice(1)}</b><span class="small">${esc(c.preview[g])} · ${i + 1}</span></button>`).join("")}</div>` : ""}
       <div class="row small" style="justify-content:center;margin-top:14px;gap:14px">
         <button class="ghost" id="k-undo">${icon("undo", 14)} Undo <kbd>Z</kbd></button><button class="ghost" id="k-sus">Suspend <kbd>S</kbd></button><button class="ghost" id="k-rep">${icon("flag", 14)} Bad card <kbd>F</kbd></button>
         <button class="ghost" id="k-src">Source <kbd>O</kbd></button><a class="btn ghost" href="${boardHref(`card:${c.concept}:${c.q.slice(0, 40)}`, c.concept, location.hash, { q: c.q })}">${icon("pencil", 14)} Work it out</a>
@@ -1516,6 +1522,17 @@ async function spacedCards() {
     $("#k-undo").onclick = undo; $("#k-sus").onclick = suspend; $("#k-rep").onclick = report; $("#k-src").onclick = openSource;
     $("#k-typed").onchange = (e) => { typed = e.target.checked; store.set("cards-typed", typed); draw(); };
     if ($("#typed")) { $("#typed").focus(); $("#typed").onkeydown = (e) => { if (e.key === "Enter") { card()._typed = e.target.value; reveal(); } }; }
+    // say the answer: transcribed on this PC, then a quick check against the card's own answer
+    if ($("#say")) {
+      mic = micButton({ hint: c.concept, title: "Say your answer (M)", onText: (text) => { c._said = text; reveal(); checkSaid(c); } });
+      $("#say").replaceChildren(mic);
+    }
+  };
+  let mic = null;
+  const checkSaid = async (c) => {
+    try { c._check = await api("/api/srs/check-spoken", { q: c.q, a: c.a, said: c._said }); }
+    catch (e) { c._check = { verdict: "", grade: "", feedback: e.message.replace(/^\d+ /, "") }; }
+    if (card() === c && shown) draw();
   };
   const reveal = () => { if (!card()) return; shown = true; draw(); };
   const busy = { v: false };
@@ -1707,8 +1724,13 @@ async function chatPanel(el, opts) {
   let chatId = threads[opts.key] || null;
   el.innerHTML = `<div class="cp"><div class="cp-msgs"></div>
     <div class="cp-starters">${(opts.starters || []).map((s) => `<button class="ghost small" data-s="${esc(s)}">${esc(s)}</button>`).join("")}</div>
-    <div class="composer cp-comp"><textarea rows="1" placeholder="${esc(opts.placeholder || "Ask anything…")}"></textarea><button class="primary">Send</button></div></div>`;
+    ${opts.micBig ? '<div class="cp-bigmic"></div>' : ""}
+    <div class="composer cp-comp"><textarea rows="1" placeholder="${esc(opts.placeholder || "Ask anything…")}"></textarea><span class="mic-slot"></span><button class="primary cp-send">Send</button></div></div>`;
   const msgs = $(".cp-msgs", el), ta = $("textarea", el);
+  // speak instead of typing; with micKeep the recording is kept in Recordings/ and linked from the message
+  const micOpts = { keep: !!opts.micKeep, label: opts.micLabel, hint: opts.micHint || opts.module || "" };
+  attachMic($(".mic-slot", el), ta, micOpts);
+  if (opts.micBig) attachMic($(".cp-bigmic", el), ta, { ...micOpts, big: true, bigLabel: "Start teaching" });
   const addMe = (t) => { const d = document.createElement("div"); d.className = "msg me"; d.textContent = t; msgs.appendChild(d); };
   const addBot = (id) => { const d = document.createElement("div"); d.className = "msg bot"; msgs.appendChild(d); return jobCard(d, id).then(() => (msgs.scrollTop = msgs.scrollHeight)); };
   if (chatId) {
@@ -1721,7 +1743,7 @@ async function chatPanel(el, opts) {
     ta.value = ""; $(".empty", msgs)?.remove();
     addMe(m);
     const about = opts.about ? await opts.about() : "";
-    const r = await api("/api/chat", { message: m, chat_id: chatId, module: opts.module || "", mode: opts.mode || "project", about, note_task: opts.noteTask || "", note: opts.note || "" });
+    const r = await api("/api/chat", { message: m, chat_id: chatId, module: opts.module || "", mode: opts.mode || "project", about, note_task: opts.noteTask || "", note: opts.note || "", note_teachback: opts.noteTeachback || "" });
     if (!chatId) { chatId = r.chat_id; const t = store.get("threads", {}); t[opts.key] = chatId; store.set("threads", t); }
     addBot(r.job); msgs.scrollTop = msgs.scrollHeight;
     if (opts.onReply) (async () => {   // tell the page once the reply has finished (it was saved to Obsidian by then)
@@ -1729,7 +1751,7 @@ async function chatPanel(el, opts) {
         const jb = await api(`/api/job/${r.job}`).catch(() => null); if (jb && jb.status !== "running") return opts.onReply(jb); }
     })();
   };
-  $(".cp-comp button", el).onclick = () => send();
+  $(".cp-send", el).onclick = () => send();
   ta.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } };
   ta.oninput = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 180) + "px"; };
   $$("[data-s]", el).forEach((b) => (b.onclick = () => send(b.dataset.s)));
@@ -2264,9 +2286,9 @@ async function pageUsage() {
 loadUsage(); setInterval(loadUsage, 60000);
 
 
-const routes = { schedule: pageSchedule, read: pageRead, practice: pageCodingPractice, library: pageLibrary, rmtask: pageRmTask, project: pageProject, "notes-sheet": pageNotesSheet, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, roadmap: pageRoadmap, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
+const routes = { teachback: pageTeachback, schedule: pageSchedule, read: pageRead, practice: pageCodingPractice, library: pageLibrary, rmtask: pageRmTask, project: pageProject, "notes-sheet": pageNotesSheet, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, roadmap: pageRoadmap, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
   code: pageCode, problem: pageProblem, tutor: pageTutor, cards: pageCards, activity: pageActivity };
-const tabOf = { read: "library", practice: "code", library: "library", rmtask: "roadmap", project: "roadmap", worksheet: "topics", topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
+const tabOf = { teachback: "tutor", read: "library", practice: "code", library: "library", rmtask: "roadmap", project: "roadmap", worksheet: "topics", topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
 async function route() {
   const me = ++alive;
   const name = (location.hash.replace(/^#\//, "").split("?")[0]) || "home";

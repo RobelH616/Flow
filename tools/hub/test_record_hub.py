@@ -167,3 +167,36 @@ def test_drawing_on_a_book_page_is_kept_and_shown_in_obsidian(tmp_path, monkeypa
     assert client.get("/api/library/ink?file=udl.pdf").get_json() == {}
     assert "p12.png" not in (v / r["note"]).read_text(encoding="utf-8")
     assert client.post("/api/library/ink", json={"file": "nope.pdf", "page": 1, "strokes": []}).status_code == 404
+
+
+def test_voice_transcribe_check_and_teachback(tmp_path, monkeypatch):
+    import io
+    v = vault(tmp_path, monkeypatch)
+    heard = []
+    monkeypatch.setattr(hub, "transcribe_audio", lambda p, hint="": heard.append((p.exists(), hint)) or {"text": "overflow is when the sign flips", "seconds": 3.0})
+    r = client.post("/api/voice/transcribe", data={"audio": (io.BytesIO(b"fake"), "recording.webm"), "hint": "Overflow"},
+                    content_type="multipart/form-data").get_json()
+    assert r["text"].startswith("overflow") and r["audio"] == "" and heard == [(True, "Overflow || ")]   # topic, then course vocabulary
+    assert not list((v / ".hub" / "audio").iterdir())                 # a spoken answer isn't kept
+    r = client.post("/api/voice/transcribe", data={"audio": (io.BytesIO(b"fake"), "recording.webm"), "keep": "1", "label": "teach-back Overflow"},
+                    content_type="multipart/form-data").get_json()
+    assert r["audio"].startswith("Recordings/") and (v / r["audio"]).exists()   # a teach-back recording is, for Obsidian
+    assert client.post("/api/voice/transcribe", data={"audio": (io.BytesIO(b"x"), "evil.exe")}, content_type="multipart/form-data").status_code == 400
+    monkeypatch.setattr(hub, "check_spoken", lambda q, a, said: {"verdict": "partly", "grade": "hard", "feedback": "Say what happens to the carry.", "missing": "carry out of the MSB"})
+    k = client.post("/api/srs/check-spoken", json={"q": "What is overflow?", "a": "...", "said": "  sign flips  "}).get_json()
+    assert k["grade"] == "hard" and k["verdict"] == "partly"
+    assert client.post("/api/srs/check-spoken", json={"q": "q", "a": "a", "said": " "}).status_code == 400
+    jobs = {}
+    monkeypatch.setattr(hub, "start_job", lambda title, prompt, **kw: jobs.update(kw) or "j1")
+    monkeypatch.setitem(hub.JOBS, "j1", {})
+    monkeypatch.setattr(hub, "upcoming_deadlines", lambda m: [])
+    monkeypatch.setattr(hub, "modules", lambda: [])
+    client.post("/api/chat", json={"message": "Overflow is...", "mode": "teachback", "note_teachback": "Overflow"})
+    note = jobs["extra"]["note"]
+    assert note == "Teach-backs/Overflow.md" and "[[Overflow]]" in (v / note).read_text(encoding="utf-8")
+    hub.append_chat_transcript({"note": note, "result": "Accuracy 7/10...", "user_message": "Overflow is when...", "chat_file": "c"})
+    t = (v / note).read_text(encoding="utf-8")
+    assert "Overflow is when..." in t and "**Feedback:** Accuracy 7/10" in t
+    day = (v / "Journal" / f"{dt.date.today()}.md").read_text(encoding="utf-8")
+    assert "Taught Overflow out loud" in day and "#skill/explaining" in day
+    assert "teachback" in hub.TUTOR_MODES

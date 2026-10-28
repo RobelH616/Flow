@@ -70,6 +70,8 @@
 | pypdf | 6.x | BSD | PDF page text for the local index (also a hub dependency since 2026-10-27, so new Library books index) | — |
 | WSL apt: ocrmypdf 16, tesseract-ocr 5 + English data, qpdf 12 (installed 2026-10-27) | Ubuntu repo | MPL-2.0 / Apache-2.0 / Apache-2.0 | text layer for scanned PDFs, so they can be searched and explained (originals kept in .hub/originals/) | wsl -u root apt remove ocrmypdf tesseract-ocr qpdf |
 | pdf.js (cdnjs) | 3.11.174 | Apache-2.0 | the hub book reader | PDFs open in the browser viewer instead |
+| faster-whisper + Whisper small.en model (via `uv run tools/voice.py`; model ~460 MB in the Hugging Face cache) | 1.2 / small.en | MIT / MIT | speech to text on this PC (spoken answers, teach-backs) | delete the cache folder; typing still works |
+| PyAV, wordfreq (same environment) | 16+ / 3.x | BSD / Apache-2.0 (data CC-BY-SA) | decoding recordings; picking the course words to prime the model with | — |
 | fastembed + BAAI/bge-small-en-v1.5 | 0.4+ / v1.5 | Apache-2.0 / MIT | meaning-based page search (local, CPU) | keyword search alone still works |
 | sympy | 1.13+ | BSD | computing exact answers (logic, K-maps, numbers, relations, sets) | — |
 | genanki | 0.13+ | MIT | Anki export | — |

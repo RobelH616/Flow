@@ -23,6 +23,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -463,6 +464,17 @@ TUTOR_MODES = {
                "Projects use Python (NumPy, Matplotlib, pytest; runs offline in the sandbox, data in data/) or the course "
                "languages. Record skill evidence for what they built themselves (level 4 once a milestone works). Never use "
                "this for assessed coursework.",
+    "teachback": "MODE Teach-back (learning by teaching): the student has just TAUGHT you the topic out loud, as if to a "
+                 "classmate (a speech transcript: ignore filler words and small transcription slips, but not wrong terms). "
+                 "First check every claim they made against the lecture material in ONE `ask_course.py --many` call. Then "
+                 "give feedback as a supportive but exacting lecturer: 1) what they explained well (quote them); 2) anything "
+                 "WRONG, with the lecture's version and citation (record each with `python tools/mistakes.py add ...`); "
+                 "3) what a complete explanation still needs (definitions, the key example, edge cases, how it connects to "
+                 "other topics); 4) clarity: structure, examples, jargon explained or not; 5) scores out of 10 for accuracy, "
+                 "completeness and clarity. Then ask the 2 questions a confused classmate would ask next, and invite them to "
+                 "answer out loud. Update the concept's mastery from accuracy+completeness per the Mastery rules, and record "
+                 "skill evidence for `explaining` (level 2 for a clear correct explanation of one topic, 3 if it also handled "
+                 "the classmate's follow-ups well).",
 }
 HISTORY = History(VAULT)
 INTERRUPTED = ("This stopped before finishing because the Study Hub was closed or restarted. "
@@ -701,6 +713,11 @@ def append_chat_transcript(job: dict):
     Mentor chats about a roadmap task or a project are also kept in that task's note / the project's notes.md."""
     if (job.get("note") or "").startswith("Coding/") and job.get("result"):
         practice_log.log_coach(VAULT, (VAULT / job["note"]).parent, job["user_message"], autolink(job["result"]))
+    elif (job.get("note") or "").startswith("Teach-backs/") and job.get("result"):
+        n = VAULT / job["note"]
+        with n.open("a", encoding="utf-8") as fh:
+            fh.write(f"\n### {dt.datetime.now():%Y-%m-%d %H:%M}\n{job['user_message']}\n\n**Feedback:** {autolink(job['result'].strip())}\n")
+        record("teachback", f"Taught {n.stem} out loud and got feedback", rel(n), ("explaining",))
     elif job.get("note") and job.get("result"):
         n = VAULT / job["note"]
         if n.exists():
@@ -1043,6 +1060,18 @@ def api_roadmap_toggle():
         abort(404)
     record("roadmap", f"{'Done' if b['done'] else 'Reopened'}: {re.sub(r'[*_]', '', str(b['text']))[:140]}", roadmap.NOTE)
     return jsonify({"ok": True})
+
+
+def teachback_note(topic: str) -> Path:
+    """Teach-backs/<Topic>.md: every time the student taught this topic out loud (transcript, recording, feedback),
+    linked to the topic's concept note so Obsidian shows it from there."""
+    name = re.sub(r'[\\/:*?"<>|#^\[\]]', "", topic).strip()[:100] or "Topic"
+    n = VAULT / "Teach-backs" / f"{name}.md"
+    if not n.exists():
+        n.parent.mkdir(exist_ok=True)
+        n.write_text(f"---\ntags: [teach-back]\ntopic: \"[[{name}]]\"\n---\n# Teaching {name}\n\n"
+                     f"_Each session: what you said (with the recording), then the feedback. Topic note: [[{name}]]._\n", encoding="utf-8")
+    return n
 
 
 def roadmap_note(text: str, create: bool = False) -> Path:
@@ -2439,6 +2468,99 @@ def api_flashcards():
     return jsonify(cards)
 
 
+# ---------------------------------------------------------------- voice: speak answers, explain your thinking, teach-backs
+AUDIO_EXT = {".webm", ".ogg", ".opus", ".m4a", ".mp4", ".wav", ".mp3", ".aac", ".3gp"}
+
+
+def transcribe_audio(path: Path, hint: str = "") -> dict:
+    """Speech to text on this PC (tools/voice.py: faster-whisper, local, no Claude usage)."""
+    r = subprocess.run(["uv", "run", "-q", str(TOOLS / "voice.py"), "transcribe", str(path), "--hint", hint[:8000]],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900, cwd=VAULT)
+    try:
+        return json.loads(r.stdout.strip().splitlines()[-1])
+    except (IndexError, json.JSONDecodeError):
+        raise RuntimeError((r.stderr or r.stdout).strip()[-300:] or "the transcriber didn't answer")
+
+
+def speech_hint(hint: str) -> str:
+    """Course vocabulary for the speech model, so "Karnaugh map" isn't heard as "Carnorf map": the topic itself, then
+    the topic names of its module (or of every module), as many as fit in Whisper's prompt."""
+    names = {c["name"]: c["module"] for c in concepts()}
+    module = hint if hint in {m["name"] for m in modules()} else names.get(hint, "")
+    pool = [n for n, m in names.items() if not module or m == module]
+    # the topic first, then every topic name: tools/voice.py keeps the rarest words (by English word frequency),
+    # because those (Karnaugh, Verilog, malloc…) are what a speech model mishears
+    return ((hint if hint and hint != module else "") + " || " + " | ".join(pool))[:8000]
+
+
+@app.post("/api/voice/transcribe")
+def api_voice_transcribe():
+    """A recording from the mic button (or the phone's recorder) → text. Kept in Recordings/ (for Obsidian) when asked:
+    teach-backs are; a spoken flashcard answer isn't."""
+    f = request.files.get("audio") or abort(400, "no recording")
+    ext = (Path(f.filename or "a.webm").suffix.lower() or ".webm")
+    if ext not in AUDIO_EXT:
+        abort(400, f"Recordings must be one of {', '.join(sorted(AUDIO_EXT))}")
+    data = f.read()
+    if not data or len(data) > 80 * 1024 * 1024:
+        abort(400, "That recording is empty or over 80 MB.")
+    keep = request.form.get("keep") == "1"
+    if keep:
+        p = VAULT / "Recordings" / f"{dt.datetime.now():%Y-%m-%d %H%M%S} {slug(request.form.get('label') or 'recording', 50)}{ext}"
+    else:
+        p = VAULT / ".hub" / "audio" / f"{uuid.uuid4().hex[:10]}{ext}"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(data)
+    try:
+        out = transcribe_audio(p, speech_hint(request.form.get("hint", "")))
+    except (RuntimeError, subprocess.TimeoutExpired) as e:
+        p.unlink(missing_ok=True)
+        abort(502, f"Couldn't turn the recording into text: {str(e)[-200:]}")
+    if not keep:
+        p.unlink(missing_ok=True)
+    return jsonify(out | {"audio": rel(p) if keep else ""})
+
+
+CARD_CHECK_SCHEMA = {"type": "object", "required": ["verdict", "grade", "feedback"], "properties": {
+    "verdict": {"type": "string", "enum": ["correct", "partly", "wrong"]},
+    "grade": {"type": "string", "enum": ["again", "hard", "good", "easy"]},
+    "missing": {"type": "string"}, "feedback": {"type": "string"}}}
+CARD_CHECK_SYSTEM = ("You check a student's SPOKEN answer to a flashcard (a speech transcript: ignore filler words and small "
+                     "transcription slips, but not wrong terms or numbers) against the card's answer, which is from their "
+                     "lecture notes and is the standard. verdict: correct (has every key point of the card's answer, wording "
+                     "may differ), partly (some key points right, some missing or vague), wrong (missing the key point or says "
+                     "something false). grade (FSRS): easy = correct, complete and confident; good = correct; hard = partly; "
+                     "again = wrong. missing: the exact key points they left out or got wrong, quoting the card. feedback: "
+                     "one or two short sentences to the student, specific, no praise padding.")
+
+
+def check_spoken(q: str, a: str, said: str) -> dict:
+    """A quick, cheap check of a spoken flashcard answer: Haiku, no tools, the card's own answer as the standard."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        raise RuntimeError("not run in tests")
+    cmd = [CLAUDE, "-p", "--model", "haiku", "--output-format", "json", "--json-schema", json.dumps(CARD_CHECK_SCHEMA),
+           "--system-prompt", CARD_CHECK_SYSTEM, "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
+           "--no-session-persistence"]
+    r = subprocess.run(cmd, input=f"Card question: {q}\nCard answer: {a}\nStudent said: {said}", capture_output=True,
+                       text=True, encoding="utf-8", errors="replace", timeout=120, cwd=tempfile.gettempdir())
+    out = json.loads(r.stdout)
+    if out.get("is_error"):
+        raise RuntimeError(out.get("result") or "Claude error")
+    return out.get("structured_output") or json.loads(re.search(r"\{.*\}", out.get("result", ""), re.S).group(0))
+
+
+@app.post("/api/srs/check-spoken")
+def api_srs_check_spoken():
+    b = request.get_json()
+    said = " ".join(str(b.get("said", "")).split())
+    if not said:
+        abort(400, "Nothing was said.")
+    try:
+        return jsonify(check_spoken(str(b["q"]), str(b["a"]), said))
+    except (RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError, AttributeError) as e:
+        abort(502, f"Couldn't check it just now ({str(e)[:120]}): compare with the answer and grade it yourself.")
+
+
 # ---------------------------------------------------------------- spaced repetition (FSRS) over the same cards
 def deck() -> "srs.Deck":
     return srs.Deck(VAULT)
@@ -2669,6 +2791,8 @@ def api_chat():
     note = None
     if d.get("note_task"):    # a roadmap task's chat: kept in its note (created on the first message)
         note = rel(roadmap_note(str(d["note_task"]), create=True))
+    elif d.get("note_teachback"):   # a teach-back: kept in Teach-backs/<Topic>.md, linked to the topic's note
+        note = rel(teachback_note(str(d["note_teachback"])))
     elif str(d.get("note") or "").startswith(("Projects/", "Coding/", "Library/Notes/")) and str(d["note"]).endswith(".md"):
         note = rel(safe_path(str(d["note"])))
     if note and note.startswith("Coding/"):   # a practice problem: the coach starts from its Obsidian note + coding profile

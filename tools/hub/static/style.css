@@ -781,3 +781,16 @@ a.ts { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric
 .rd-sw { width: 22px; height: 22px; padding: 0; border-radius: 50%; background: var(--c); border: 2px solid var(--panel); box-shadow: 0 0 0 1px var(--line); }
 .rd-sw.on { box-shadow: 0 0 0 2px var(--ink); }
 #rd-draw.on { background: var(--sunk); }
+
+/* Voice */
+.mic-wrap { display: inline-flex; }
+.mic { white-space: nowrap; }
+.mic.rec { color: var(--weak); background: color-mix(in srgb, var(--weak) 10%, transparent); font-variant-numeric: tabular-nums; animation: mic-pulse 1.4s ease-in-out infinite; }
+@keyframes mic-pulse { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--weak) 18%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .mic.rec { animation: none; } }
+.mic-big { font-size: 1.05em; padding: 10px 18px; border: 1px solid var(--line); }
+.cp-bigmic { display: flex; justify-content: center; margin: 10px 0; }
+.ans-mic { margin: 4px 0; }
+.said { margin-top: 10px; text-align: left; }
+.fchk { margin-top: 6px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--sunk); text-align: left; }
+.grades .suggest { outline: 2px solid var(--accent); outline-offset: 1px; }
