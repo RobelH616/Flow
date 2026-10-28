@@ -279,9 +279,15 @@ def ocr(vault: Path, file: str) -> bool:
     if not keep.exists():
         shutil.copy2(src, keep)
     tmp = vault / ".hub" / f"ocr-{abs(hash(file))}.pdf"
+    fixed = vault / ".hub" / f"ocr-{abs(hash(file))}-fixed.pdf"
     wsl = lambda p: "/mnt/" + p.resolve().as_posix()[0].lower() + p.resolve().as_posix()[2:]  # noqa: E731
-    r = subprocess.run(["wsl", "-e", "ocrmypdf", "--skip-text", "--jobs", "4", "--output-type", "pdf", "-q", wsl(src), wsl(tmp)],
+    # qpdf first rewrites a malformed PDF (broken cross-references are common in downloaded books); exit code 3
+    # means "fixed, with warnings". Without it OCRmyPDF can refuse the output (exit code 4).
+    q = subprocess.run(["wsl", "-e", "qpdf", wsl(keep), wsl(fixed)], capture_output=True, text=True, timeout=1800)
+    inp = fixed if q.returncode in (0, 3) and fixed.exists() else src
+    r = subprocess.run(["wsl", "-e", "ocrmypdf", "--skip-text", "--jobs", "4", "--output-type", "pdf", "-q", wsl(inp), wsl(tmp)],
                        capture_output=True, text=True, timeout=3 * 3600)
+    fixed.unlink(missing_ok=True)
     if r.returncode != 0 or not tmp.exists():
         tmp.unlink(missing_ok=True)
         return False

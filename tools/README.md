@@ -68,7 +68,7 @@
 | monaco-editor | 0.45.0 | MIT | code editor | — |
 | pytest (for WSL sandbox, in `tools/.cache/wsl-pylib`) | 8.3.3 | MIT | running Python tests inside WSL | — |
 | pypdf | 6.x | BSD | PDF page text for the local index (also a hub dependency since 2026-10-27, so new Library books index) | — |
-| WSL apt: ocrmypdf 16, tesseract-ocr 5 + English data (installed 2026-10-27) | Ubuntu repo | MPL-2.0 / Apache-2.0 | text layer for scanned PDFs, so they can be searched and explained (originals kept in .hub/originals/) | wsl -u root apt remove ocrmypdf tesseract-ocr |
+| WSL apt: ocrmypdf 16, tesseract-ocr 5 + English data, qpdf 12 (installed 2026-10-27) | Ubuntu repo | MPL-2.0 / Apache-2.0 / Apache-2.0 | text layer for scanned PDFs, so they can be searched and explained (originals kept in .hub/originals/) | wsl -u root apt remove ocrmypdf tesseract-ocr qpdf |
 | pdf.js (cdnjs) | 3.11.174 | Apache-2.0 | the hub book reader | PDFs open in the browser viewer instead |
 | fastembed + BAAI/bge-small-en-v1.5 | 0.4+ / v1.5 | Apache-2.0 / MIT | meaning-based page search (local, CPU) | keyword search alone still works |
 | sympy | 1.13+ | BSD | computing exact answers (logic, K-maps, numbers, relations, sets) | — |
