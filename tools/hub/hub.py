@@ -56,6 +56,7 @@ import problem_lists  # noqa: E402  (every problem on each practice site, groupe
 import game  # noqa: E402  (XP, levels, streak and the growing world, from real work)
 import practice_log  # noqa: E402  (each practice problem's Obsidian note + the coding profile the coach adapts to)
 import schedule  # noqa: E402  (teaching weeks and where each module is up to)
+import journal  # noqa: E402  (a record of everything the student does, in Obsidian, and the portfolio)
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -95,6 +96,14 @@ Workflow for every message, keeping it fast:
 3. TEACH: answer concisely and pitch it at their mastery. When explaining, finish by asking them to explain it back or by giving one quick check question. When quizzing, ask ONE question at a time.
    PROBLEMS ARE THEIRS TO SOLVE: when they bring an exercise, worksheet, lab or past-paper question, don't solve it for them. Ask for their attempt (or their first step) first, then help ONE step at a time: say whether the step is right, and give the next nudge, not the rest of the solution. Give a full worked solution only after they've made a real attempt or explicitly ask for it, and then follow it with a similar question for them to do unaided. (Evidence: an unguarded GPT-4 tutor raised practice scores but cut exam scores by 17% once removed; a step-at-a-time tutor that made students try first doubled learning gains. Bastani et al., PNAS 2025; Kestin et al., Sci. Rep. 2025.) Explaining concepts and checking their answers are always fine.
 4. RECORD: when they answer a check/quiz question, update that concept's mastery per the Mastery rules. When they get something wrong or reveal a misconception, record it with `python tools/mistakes.py add ...` (see `--help`; it writes the dated `## Gaps` line and flags repeats). When a retest message gives a mistake id, record the outcome with `python tools/mistakes.py result <id> correct|wrong`. Do not create other files: the hub saves the chat transcript itself.
+4a. CHANGE THINGS WHEN ASKED: the student can change their plan by telling you ("move my Monday study block to 4pm", "I've done lectures 3 and 4", "put the Kaggle project after micrograd", "my CA formative is on 6 Nov"). Do it straight away with these commands (never by editing the notes by hand), then say in one line what changed:
+   - timetable (Progress/Timetable.md): `python tools/timetable.py add --day Mon --time 16:00-18:00 --what "..."` (add `--uni --where "..." --source "student"` for a timetabled class), `python tools/timetable.py remove --day Mon --time 14:00-16:00`, `python tools/timetable.py note "<one-off change and why>"`
+   - lectures studied: `python tools/schedule.py studied "<lecture name or part of it>" ["<another>"]` (or `--undo`)
+   - roadmap (Progress/Roadmap.md): `python tools/roadmap.py add "<task>" --section "<## heading>" [--sub "<### heading>"] [--after "<task>"]`, `move "<task>" ...`, `tick|untick "<task>"`, `rename "<task>" "<new text>"`, `remove "<task>"` (put things in a sensible order: after what they depend on, in the right term)
+   - books: `python tools/library.py attach "<file>" "<task>"`, `python tools/library.py recommend "<file>" --chapter N --title "..." --why "..." --task "..."`
+   - deadlines: `python tools/timetable.py deadline add --module "<Module>" --name "..." --date YYYY-MM-DD --weight "10%"` (only a date the student gave you or a unit site states; never guess one), `deadline remove ...`
+   - anything else they did that should be in their record: `python tools/journal.py log <kind> "<what they did>" --link "<note>" --skill <id>`
+   Every change is recorded in their journal automatically, so their portfolio stays complete.
 4b. BUILD ON THEIR HISTORY: when a "(Their history on this topic …)" block is present, every explanation builds on it: what they already got right, each recorded misconception tackled head-on with a concrete counterexample, a different angle if an earlier explanation didn't stick, and one discriminating check question at the end. Never explain a topic they've struggled with as if it were the first time.
 5. EXAMINER STANDARD: the student is aiming for full marks, so mark every answer as a strict examiner would. First list the mark points a full-marks answer needs, taken from the lecture material. Tick the ones they hit and name exactly what is missing or imprecise: terminology, notation, a step of working, a justification, an edge case, units. Give the mark (no rounding up: credit only what is written). Then show a model full-marks answer, and set the next question at the weakest point. Never call an answer "correct" when it would lose marks in the exam.
 6. TEACH TO THE PROFILE: each message starts with a "(Student profile ...)" block of their weak topics, open mistakes, error patterns, over-confidence and deadlines. Use it: pitch to their level, link new ideas to the mistakes they've made, retest open mistakes when the topic comes up (then record the result), and when they've been confidently wrong, make them justify each step.
@@ -675,6 +684,11 @@ def append_chat_transcript(job: dict):
         f.write_text(f"---\ntags: [chat]\nstarted: {dt.datetime.now():%Y-%m-%d %H:%M}\n---\n# {job['chat_file']}\n", encoding="utf-8")
     with f.open("a", encoding="utf-8") as fh:
         fh.write(f"\n**You:** {job['user_message']}\n\n**Tutor:** {autolink(job['result'].strip())}\n")
+    # the journal: one line per conversation per day, linked to where it's kept
+    where = job.get("note") or rel(f)
+    topic = re.sub(r"^\d{4}-\d\d-\d\d \d{4} ", "", job["chat_file"])
+    record("tutor", f"Talked with the {'mentor' if job.get('note') else 'tutor'} about: {topic[:90]}", where,
+           key=f"chat-{slug(job['chat_file'], 40)}")
 
 
 # ---------------------------------------------------------------- auth + static
@@ -918,15 +932,18 @@ def api_lecture_studied():
     p = safe_path(str(b["path"]))
     if not (p.parent.name == "Lectures" and p.suffix == ".md" and p.exists()):
         abort(400)
-    raw = p.read_text(encoding="utf-8")
-    fm = re.match(r"---\r?\n(.*?)\r?\n---", raw, re.S)
-    if not fm:
-        abort(400, "That lecture note has no frontmatter.")
-    lines = [x for x in fm.group(1).splitlines() if not x.startswith("studied:")]
-    if b.get("done", True):
-        lines.append(f"studied: {dt.date.today()}")
-    p.write_text(raw[:fm.start(1)] + "\n".join(lines) + raw[fm.end(1):], encoding="utf-8")
-    return jsonify({"ok": True, "studied": str(dt.date.today()) if b.get("done", True) else ""})
+    try:
+        when = schedule.set_studied(VAULT, p, bool(b.get("done", True)))
+    except ValueError as e:
+        abort(400, str(e))
+    if when:
+        record("lecture", f"Studied {p.stem} ({p.parent.parent.name})", rel(p), MODULE_SKILLS.get(p.parent.parent.name, ()))
+    return jsonify({"ok": True, "studied": when})
+
+
+# which skills a module's lectures build (for the journal and portfolio)
+MODULE_SKILLS = {"Computer Architecture": ("hardware",), "Imperative and Functional Programming": ("c-memory", "functional"),
+                 "Mathematics A": ("proof",), "Software Tools": ("shell", "git")}
 
 
 @app.get("/api/skills")
@@ -973,6 +990,7 @@ def api_roadmap_toggle():
         abort(409, str(e))
     except FileNotFoundError:
         abort(404)
+    record("roadmap", f"{'Done' if b['done'] else 'Reopened'}: {re.sub(r'[*_]', '', str(b['text']))[:140]}", roadmap.NOTE)
     return jsonify({"ok": True})
 
 
@@ -1094,7 +1112,74 @@ def api_library_upload():
     except ValueError as e:
         abort(400, str(e))
     index_library()
+    library.ensure_note(VAULT, item["file"])
+    if item["file"].lower().endswith(".pdf"):
+        library.sync_recommended(VAULT, item["file"])
+    record("book", f"Added {item['title']} to the Library", rel(library.note_path(VAULT, item["file"])))
+    if request.form.get("place", "1") == "1":   # Claude puts it on the roadmap, in a sensible place, with chapters to read
+        item["job"] = start_job(f"Place on the roadmap: {item['title'][:50]}", PLACE_BOOK.format(file=item["file"], title=item["title"]),
+                                kind="library", context="library")
     return jsonify(item)
+
+
+PLACE_BOOK = """The student just added a book to their Library: "{title}" (file `Library/{file}`). Fit it into their master's roadmap so it's used at the right time.
+1. Read `Progress/Roadmap.md` (terms, term-by-term tasks, project ladder, reading lists) and `python tools/library.py note "{file}"`.
+2. See what the book covers: `uv run --with pypdf python tools/library.py outline "{file}"` prints its chapters with page numbers and the first pages' text.
+3. Decide where it fits, in a sensible order: which term(s) and tasks it supports, and what it builds on / leads to. If it isn't in the roadmap's reading list yet, add ONE task for it with `python tools/roadmap.py add "<task text>" --section "<## section>" [--sub "<### subsection>"] [--after "<existing task text>"]` (place it after what it depends on; say which term in brackets like the other tasks, e.g. "(Y1 spring)"). Don't duplicate a task that already names the book.
+4. Attach it to each roadmap task it serves: `python tools/library.py attach "{file}" "<exact task text>"`.
+5. Recommend the chapters that matter for those tasks (and their degree where relevant): `python tools/library.py recommend "{file}" --chapter <n> --title "<chapter title>" --why "<one line: why, for what>" --task "<task text>"`. Be selective: the chapters that pay off, not the whole book.
+6. Finish with a short reply: where it went on the roadmap and why, and the chapters to start with (and which to skip for now).
+Don't edit Roadmap.md by hand: use the commands above (they keep the student's ticks and notes intact)."""
+
+
+_last_portfolio = [0.0]
+
+
+def record(kind: str, text: str, link: str = "", skills=(), key: str = ""):
+    """One line in today's journal note (Journal/), and the portfolio rebuilt at most once a minute."""
+    try:
+        journal.log(VAULT, kind, text, link, skills, key)
+        if time.time() - _last_portfolio[0] > 60:
+            _last_portfolio[0] = time.time()
+            journal.write_portfolio(VAULT)
+    except Exception as e:  # noqa: BLE001  (the record must never break what the student was doing)
+        print("journal:", e)
+
+
+@app.get("/api/library/note")
+def api_library_note():
+    """A book's Obsidian note: recommended chapters (roadmap + mentor), flags, annotations and reading log."""
+    try:
+        f = request.args["file"]
+        return jsonify(library.sync_recommended(VAULT, f) if f.lower().endswith(".pdf") else library.read_note(VAULT, f))
+    except KeyError:
+        abort(404)
+
+
+@app.post("/api/library/annotate")
+def api_library_annotate():
+    b = request.get_json()
+    try:
+        if b.get("remove"):
+            return jsonify(library.unannotate(VAULT, str(b["file"]), int(b["page"]), str(b["at"])))
+        n = library.annotate(VAULT, str(b["file"]), int(b["page"]), str(b.get("text", "")))
+    except (KeyError, ValueError) as e:
+        abort(400, str(e))
+    t = library.book(VAULT, b["file"])["title"]
+    record("annotation", f"Note on {t} p. {b['page']}: {' '.join(str(b['text']).split())[:120]}", n["note"])
+    return jsonify(n)
+
+
+@app.post("/api/library/flag")
+def api_library_flag():
+    b = request.get_json()
+    try:
+        n = library.flag(VAULT, str(b["file"]), int(b["page"]), str(b.get("chapter", "")), str(b.get("why", "")), bool(b.get("on", True)))
+    except KeyError:
+        abort(404)
+    if b.get("on", True):
+        record("annotation", f"Flagged {b.get('chapter') or 'p. ' + str(b['page'])} in {library.book(VAULT, b['file'])['title']}", n["note"])
+    return jsonify(n)
 
 
 @app.post("/api/library/attach")
@@ -1112,9 +1197,13 @@ def api_library_position():
     """The reader's page in a book, so it reopens there (and Progress/Reading.md shows how far through it you are)."""
     b = request.get_json()
     try:
-        return jsonify(library.set_position(VAULT, str(b["file"]), int(b["page"]), int(b["pages"])))
+        r = library.set_position(VAULT, str(b["file"]), int(b["page"]), int(b["pages"]))
     except KeyError:
         abort(404)
+    # one journal line per book per day, growing as they read ("pages 10-58 of 400")
+    record("reading", f"Read {r['title']}: {r['today'].split(': ', 1)[1]}", rel(library.note_path(VAULT, r["file"])),
+           key=f"read-{re.sub(r'[^a-z0-9]+', '-', r['file'].lower())}")
+    return jsonify(r)
 
 
 @app.get("/api/library/search")
@@ -1157,7 +1246,43 @@ def api_project():
     outs = [f.relative_to(d).as_posix() for f in sorted((d / "outputs").glob("*")) if f.is_file()] if (d / "outputs").exists() else []
     return jsonify({"dir": rel(d), "title": post.get("title") or d.name, "meta": json.loads(json.dumps(post.metadata, default=str)),
                     "milestones": ms, "files": projects.files(d), "runs": runs, "outputs": outs,
-                    "kind": "practice" if rel(d).startswith("Coding/") else "project", "abs": d.as_posix()})
+                    "kind": ("practice" if d.parent.name in coding.SITE else "folder") if rel(d).startswith("Coding/") else "project",
+                    "folder": coding.folder_meta(VAULT, d.parent.name) | {"slug": d.parent.name} if rel(d).startswith("Coding/") and d.parent.name not in coding.SITE else None,
+                    "abs": d.as_posix()})
+
+
+@app.get("/api/coding/folders")
+def api_coding_folders():
+    return jsonify(coding.folders(VAULT))
+
+
+@app.post("/api/coding/folder")
+def api_coding_folder():
+    """A folder the student names: Coding/<name>/, its own GitHub repository of that name."""
+    b = request.get_json()
+    try:
+        f = coding.make_folder(VAULT, str(b.get("name", "")), str(b.get("description", "")))
+    except ValueError as e:
+        abort(400, str(e))
+    record("project", f"New code folder: {f['title']} (repository {f['slug']})", "")
+    return jsonify(f)
+
+
+@app.post("/api/coding/folder/project")
+def api_coding_folder_project():
+    """A project in a folder; from the book reader ("Code this") the folder is the book's own, made if needed."""
+    b = request.get_json()
+    folder, book, page = str(b.get("folder", "")), str(b.get("book", "")), int(b.get("page") or 0)
+    try:
+        if book and not folder:
+            t = library.book(VAULT, book)["title"]
+            folder = coding.make_folder(VAULT, t, f"Code written while reading {t}", book)["slug"]
+        d = coding.folder_project(VAULT, folder, str(b.get("name", "")), str(b.get("language") or "python"), book, page)
+    except (ValueError, KeyError) as e:
+        abort(400, str(e))
+    practice_log.event(VAULT, d, f"started ({'from ' + book + ' p. ' + str(page) if book else 'new project'})")
+    record("project", f"Started {d.name} in {coding.SITE_LABEL(folder)}" + (f" (from {book}, p. {page})" if book else ""), rel(d / "notes.md"))
+    return jsonify({"dir": rel(d)})
 
 
 @app.route("/api/project/file", methods=["GET", "POST"])
@@ -1203,6 +1328,8 @@ def api_project_milestone():
         roadmap.toggle(d / "README.md", int(b["index"]), str(b["text"]), bool(b["done"]))
     except roadmap.Conflict as e:
         abort(409, str(e))
+    if b["done"]:
+        record("project", f"Milestone done in {load(d / 'README.md').get('title') or d.name}: {str(b['text'])[:120]}", rel(d / "README.md"))
     return jsonify({"ok": True})
 
 
@@ -1358,6 +1485,8 @@ def api_coding_accept():
     s = next((x for x in practice_log.stats(VAULT) if x["dir"] == rel(d)), {})
     practice_log.event(VAULT, d, f"accepted ✓ ({s.get('runs', 0)} runs, {s.get('hints', 0)} hints, {s.get('reviews', 0)} reviews)")
     practice_log.write_profile(VAULT)
+    record("coding", f"Solved {s.get('title', d.name)} ({s.get('site_name', '')}, {s.get('language', '')}, {s.get('hints', 0)} hints)",
+           rel(d / "notes.md"), ("dsa",))
     return jsonify(r)
 
 
@@ -1463,6 +1592,10 @@ def git_action(d: Path, action: str, b: dict):
             abort(404)
     except (RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
         abort(400, str(e))
+    if action in ("commit", "push"):
+        note = rel(d / "README.md") if (d / "README.md").exists() else ""
+        record("github", f"Pushed {name} to GitHub" + (f" ({st['web']})" if st.get("web") else "") if action == "push"
+               else f"Commit to {name}: {str(b.get('message', ''))[:100]}", note, ("git",))
     return jsonify(st)
 
 
@@ -1506,8 +1639,20 @@ def api_plan():
     plan = planner.build(concepts(), upcoming_deadlines(modules()), q["due"] + q["new"],
                          mistake_log.load(VAULT), recent_lectures(), int(st["settings"]["minutes"]),
                          set(day["done"]), set(day["skipped"]), dt.date.today(), results.load(VAULT),
-                         skill_map.summary(VAULT))
+                         skill_map.summary(VAULT), catchup_lectures())
     return jsonify(plan)
+
+
+def catchup_lectures() -> list[dict]:
+    """Lectures the units have already given that the student hasn't ticked Studied (for Today's plan)."""
+    out = []
+    for m in modules():
+        ls = lectures(m["name"])
+        st = schedule.status(ls)
+        behind = [l for i, l in enumerate(ls) if i <= st["upto"] and not l["studied"]]
+        out += [{"module": m["name"], "name": l["name"], "path": l["path"], "week": l["week"], "date": lecture_date(l),
+                 "behind": len(behind)} for l in behind]
+    return out
 
 
 @app.post("/api/plan/mark")
@@ -2416,7 +2561,7 @@ def api_chat():
     note = None
     if d.get("note_task"):    # a roadmap task's chat: kept in its note (created on the first message)
         note = rel(roadmap_note(str(d["note_task"]), create=True))
-    elif str(d.get("note") or "").startswith(("Projects/", "Coding/")) and str(d["note"]).endswith(".md"):
+    elif str(d.get("note") or "").startswith(("Projects/", "Coding/", "Library/Notes/")) and str(d["note"]).endswith(".md"):
         note = rel(safe_path(str(d["note"])))
     if note and note.startswith("Coding/"):   # a practice problem: the coach starts from its Obsidian note + coding profile
         ws = safe_path(note).parent

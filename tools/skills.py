@@ -90,6 +90,13 @@ def add_evidence(vault: Path, skill: str, what: str, level: int | None = None, s
         e = {"date": dt.date.today().isoformat(), "skill": skill, "what": what.strip(), "level": level, "source": source}
         data["evidence"].append(e)
         save(vault, data)
+    try:   # the student's record (Journal/ + portfolio) gets it too
+        sys.path.insert(0, str(Path(__file__).parent))
+        import journal
+        journal.log(vault, "skill", f"{dict((s[0], s[1]) for s in SKILLS)[skill]}: {e['what']}" + (f" (level {level})" if level is not None else ""),
+                    source.strip("[]") + ".md" if source.startswith("[[") else "", (skill,))
+    except Exception:
+        pass
     return e
 
 

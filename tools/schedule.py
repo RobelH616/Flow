@@ -78,8 +78,53 @@ def status(lectures: list[dict], today: dt.date | None = None) -> dict:
     return {"week": wk, "reading_week": wk == READING_WEEK, "upto": last, "next": nxt}
 
 
+def find_lecture(vault: Path, text: str) -> Path:
+    """A lecture note by its path, or by (part of) its name across all modules, if exactly one matches."""
+    p = vault / text
+    if p.suffix == ".md" and p.parent.name == "Lectures" and p.exists():
+        return p
+    hits = [n for n in vault.glob("Modules/*/Lectures/*.md") if text.lower() in n.stem.lower()]
+    if len(hits) != 1:
+        raise ValueError(f"No lecture matches '{text}'." if not hits else
+                         f"'{text}' matches {len(hits)} lectures: " + " | ".join(h.stem for h in hits[:6]))
+    return hits[0]
+
+
+def set_studied(vault: Path, note: Path, done: bool = True) -> str:
+    """Tick (or untick) a lecture as studied: `studied: <date>` in its Obsidian note's frontmatter."""
+    raw = note.read_text(encoding="utf-8")
+    fm = re.match(r"---\r?\n(.*?)\r?\n---", raw, re.S)
+    if not fm:
+        raise ValueError("That lecture note has no frontmatter.")
+    lines = [x for x in fm.group(1).splitlines() if not x.startswith("studied:")]
+    if done:
+        lines.append(f"studied: {dt.date.today()}")
+    note.write_text(raw[:fm.start(1)] + "\n".join(lines) + raw[fm.end(1):], encoding="utf-8")
+    return str(dt.date.today()) if done else ""
+
+
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).parent / "hub"))
-    print(f"Teaching week {teaching_week()}{' (reading week)' if teaching_week() == READING_WEEK else ''}")
-    print("Software Tools weeks:", st_weeks())
-    print("Maths A sessions:", [(n, *maths_session(n)) for n in (1, 10, 11, 20)])
+    import argparse
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd")
+    s = sub.add_parser("studied", help="tick a lecture as studied (by name or path), or --undo")
+    s.add_argument("lecture", nargs="+")
+    s.add_argument("--undo", action="store_true")
+    a = ap.parse_args()
+    if a.cmd == "studied":
+        sys.path.insert(0, str(Path(__file__).parent))
+        import journal
+        for name in a.lecture:
+            try:
+                n = find_lecture(VAULT, name)
+            except ValueError as e:
+                print(e)
+                continue
+            set_studied(VAULT, n, not a.undo)
+            if not a.undo:
+                journal.log(VAULT, "lecture", f"Studied {n.stem} ({n.parent.parent.name})", n.relative_to(VAULT).as_posix())
+            print(f"{'unticked' if a.undo else 'studied'}: {n.stem}")
+    else:
+        print(f"Teaching week {teaching_week()}{' (reading week)' if teaching_week() == READING_WEEK else ''}")
+        print("Software Tools weeks:", st_weeks())
+        print("Maths A sessions:", [(n, *maths_session(n)) for n in (1, 10, 11, 20)])

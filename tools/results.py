@@ -60,6 +60,16 @@ def add(vault: Path, q: str, concepts: list[str], qtype: str, marks: float, of: 
     f.parent.mkdir(exist_ok=True)
     with f.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    try:   # one line per paper (or source) per day in the student's journal, with the running total
+        sys.path.insert(0, str(Path(__file__).parent))
+        import journal
+        same = [r for r in load(vault) if r["date"][:10] == row["date"][:10] and r["paper"] == paper and r["source"] == source]
+        what = Path(paper).stem if paper else source
+        journal.log(vault, "paper", f"Marked {what}: {sum(r['marks'] for r in same):g}/{sum(r['of'] for r in same):g} "
+                    f"over {len(same)} part{'s' if len(same) != 1 else ''} ({module})", paper if paper.endswith(".md") else "",
+                    key=f"marked-{what.lower().replace(' ', '-')}")
+    except Exception:
+        pass
     return row
 
 

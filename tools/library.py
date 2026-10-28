@@ -56,6 +56,7 @@ def set_position(vault: Path, file: str, page: int, pages: int) -> dict:
         raise KeyError(file)
     b.update(page=max(1, int(page)), pages=max(1, int(pages)), read=str(dt.date.today()))
     save(vault, items)
+    b["today"] = log_reading(vault, file, b["page"], b["pages"])   # the book's own note: pages read today
     rows = [i for i in items if i.get("page")]
     lines = ["---", "tags: [progress, reading]", f"updated: {dt.date.today()}", "---", "# Reading", "",
              "_Written by the hub's book reader: where you stopped in each book in Library/._", ""]
@@ -110,14 +111,203 @@ def search(q: str, k: int = 8) -> list[dict]:
     return course_index.search("Library", q, k=k, hybrid=False)
 
 
+# ---------------------------------------------------------------- each book's Obsidian note (Library/Notes/<title>.md)
+# Fixed line formats, so the hub reads them back exactly:
+#   ## Recommended chapters   - Ch 2: Linear Algebra · why · for: <task>
+#   ## Flagged                - p. 34 · Ch 3: Analytic Geometry · why (2026-10-27)
+#   ## Annotations            - p. 12 · 2026-10-27 14:02 · text
+#   ## Reading log            - 2026-10-27: pages 10-25
+SECTIONS = ["Recommended chapters", "Flagged", "Annotations", "Reading log", "Mentor chats"]
+REC = re.compile(r"^- Ch (\S+?): (.*?)(?: · (.*?))?(?: · for: (.*))?$")
+FLAG = re.compile(r"^- p\. (\d+) · (.*?)(?: · (.*?))? \((\d{4}-\d\d-\d\d)\)$")
+NOTE = re.compile(r"^- p\. (\d+) · (\d{4}-\d\d-\d\d \d\d:\d\d) · (.*)$")
+
+
+def book(vault: Path, file: str) -> dict:
+    b = next((i for i in load(vault) if i["file"] == file), None)
+    if b is None:
+        raise KeyError(file)
+    return b
+
+
+def note_path(vault: Path, file: str) -> Path:
+    title = re.sub(r'[\\/:*?"<>|#^\[\]]', "", book(vault, file)["title"]).strip() or Path(file).stem
+    return lib(vault) / "Notes" / f"{title}.md"
+
+
+def ensure_note(vault: Path, file: str) -> Path:
+    """The book's own Obsidian note: links to the PDF and the hub's reader, then the sections above."""
+    b, n = book(vault, file), note_path(vault, file)
+    if not n.exists():
+        n.parent.mkdir(parents=True, exist_ok=True)
+        n.write_text(f"---\ntags: [book]\nfile: \"{file}\"\ntitle: \"{b['title']}\"\nadded: {b.get('added', dt.date.today())}\n---\n"
+                     f"# {b['title']}\n\n[[Library/{file}|Open the PDF in Obsidian]] · read it in the Study Hub (Library → {b['title']})\n",
+                     encoding="utf-8")
+    raw = n.read_text(encoding="utf-8")
+    for s in SECTIONS:
+        if f"\n## {s}\n" not in raw:
+            raw = raw.rstrip("\n") + f"\n\n## {s}\n"
+    n.write_text(raw, encoding="utf-8")
+    return n
+
+
+def _section_lines(raw: str, name: str) -> list[str]:
+    raw = raw.replace("\r\n", "\n")
+    head = f"\n## {name}\n"
+    return raw.split(head, 1)[1].split("\n## ", 1)[0].strip().splitlines() if head in raw else []
+
+
+def _append(n: Path, section: str, line: str, replace=None) -> None:
+    """Add a line at the end of a section; `replace(line) -> bool` removes matching lines first."""
+    raw = n.read_text(encoding="utf-8").replace("\r\n", "\n")
+    head = f"\n## {section}\n"
+    i = raw.index(head) + len(head)
+    j = raw.find("\n## ", i)
+    j = len(raw) if j < 0 else j
+    body = [x for x in raw[i:j].strip("\n").splitlines() if not (replace and replace(x))]
+    if line:
+        body.append(line)
+    n.write_text(raw[:i] + "\n".join(body) + ("\n" if body else "") + raw[j:], encoding="utf-8")
+
+
+def read_note(vault: Path, file: str) -> dict:
+    n = ensure_note(vault, file)
+    raw = n.read_text(encoding="utf-8")
+    rec = [m.groups() for m in (REC.match(x) for x in _section_lines(raw, "Recommended chapters")) if m]
+    flags = [m.groups() for m in (FLAG.match(x) for x in _section_lines(raw, "Flagged")) if m]
+    notes = [m.groups() for m in (NOTE.match(x) for x in _section_lines(raw, "Annotations")) if m]
+    return {"note": n.relative_to(vault).as_posix(),
+            "recommended": [{"chapter": c, "title": t, "why": w or "", "task": k or ""} for c, t, w, k in rec],
+            "flags": [{"page": int(p), "chapter": c, "why": w or "", "date": d} for p, c, w, d in flags],
+            "annotations": [{"page": int(p), "at": a, "text": t} for p, a, t in notes],
+            "log": [x[2:] for x in _section_lines(raw, "Reading log") if x.startswith("- ")]}
+
+
+def annotate(vault: Path, file: str, page: int, text: str) -> dict:
+    text = " ".join(text.split())
+    if not text:
+        raise ValueError("empty note")
+    _append(ensure_note(vault, file), "Annotations", f"- p. {int(page)} · {dt.datetime.now():%Y-%m-%d %H:%M} · {text}")
+    return read_note(vault, file)
+
+
+def unannotate(vault: Path, file: str, page: int, at: str) -> dict:
+    _append(ensure_note(vault, file), "Annotations", "", replace=lambda x: x.startswith(f"- p. {int(page)} · {at} · "))
+    return read_note(vault, file)
+
+
+def flag(vault: Path, file: str, page: int, chapter: str, why: str = "", on: bool = True) -> dict:
+    """Flag (or unflag) a chapter of the book, at the page it starts."""
+    chapter, why = " ".join(chapter.split()) or f"page {page}", " ".join(why.split())
+    line = f"- p. {int(page)} · {chapter}" + (f" · {why}" if why else "") + f" ({dt.date.today()})"
+    _append(ensure_note(vault, file), "Flagged", line if on else "", replace=lambda x: x.startswith(f"- p. {int(page)} · "))
+    return read_note(vault, file)
+
+
+def recommend(vault: Path, file: str, chapter: str, title: str, why: str = "", task: str = "") -> dict:
+    """A chapter recommended for the student (from the roadmap or the mentor), shown flagged in the reader."""
+    chapter = str(chapter).strip().removeprefix("Ch").strip()
+    line = f"- Ch {chapter}: {' '.join(title.split())}" + (f" · {' '.join(why.split())}" if why else "") + (f" · for: {task}" if task else "")
+    _append(ensure_note(vault, file), "Recommended chapters", line, replace=lambda x: x.startswith(f"- Ch {chapter}: "))
+    return read_note(vault, file)
+
+
+def log_reading(vault: Path, file: str, page: int, pages: int) -> str:
+    """Today's line in the book's reading log: the range of pages seen today (grows as they read)."""
+    n = ensure_note(vault, file)
+    today = str(dt.date.today())
+    old = next((x for x in _section_lines(n.read_text(encoding="utf-8"), "Reading log") if x.startswith(f"- {today}: ")), "")
+    m = re.search(r"pages (\d+)-(\d+)", old)
+    lo, hi = (min(int(m[1]), page), max(int(m[2]), page)) if m else (page, page)
+    line = f"- {today}: pages {lo}-{hi} of {pages}"
+    _append(n, "Reading log", line, replace=lambda x: x.startswith(f"- {today}: "))
+    return line[2:]
+
+
+def roadmap_chapters(vault: Path, file: str) -> list[dict]:
+    """Chapters the roadmap names for this book ("Mathematics for Machine Learning chapters 2-3 …"): matched by the
+    book's title words, so a book uploaded later picks up the chapters already planned for it."""
+    rm = vault / "Progress" / "Roadmap.md"
+    if not rm.exists():
+        return []
+    words = {w for w in re.findall(r"[a-z]{4,}", book(vault, file)["title"].lower())}
+    out = []
+    for line in rm.read_text(encoding="utf-8").splitlines():
+        m = re.match(r"\s*[-*] \[[ xX]\] (.*)", line)
+        if not m or len(words & set(re.findall(r"[a-z]{4,}", m[1].lower()))) < max(2, len(words) // 2):
+            continue
+        ch = re.search(r"chapters? (\d+)(?:\s*[-–]\s*(\d+))?", m[1], re.I)
+        if ch:
+            for c in range(int(ch[1]), int(ch[2] or ch[1]) + 1):
+                out.append({"chapter": str(c), "task": re.sub(r"[*_]", "", m[1]).strip()})
+    return out
+
+
+def sync_recommended(vault: Path, file: str) -> dict:
+    """Add the roadmap's chapters for this book to its note (kept alongside the mentor's own recommendations)."""
+    have = {r["chapter"] for r in read_note(vault, file)["recommended"]}
+    for r in roadmap_chapters(vault, file):
+        if r["chapter"] not in have:
+            recommend(vault, file, r["chapter"], f"Chapter {r['chapter']}", "on your roadmap", r["task"][:160])
+    return read_note(vault, file)
+
+
+def outline(vault: Path, file: str, first_pages: int = 3) -> str:
+    """The PDF's chapters (its bookmarks, with the page each starts on) and the text of its first pages. Needs pypdf:
+    `uv run --with pypdf python tools/library.py outline "<file>"`."""
+    from pypdf import PdfReader
+    r = PdfReader(str(lib(vault) / file))
+    lines = [f"{book(vault, file)['title']}: {len(r.pages)} pages", "", "Chapters (page each starts on):"]
+
+    def walk(items, depth):
+        for it in items:
+            if isinstance(it, list):
+                if depth < 1:
+                    walk(it, depth + 1)
+                continue
+            try:
+                lines.append(f"{'  ' * depth}- {it.title} (p. {r.get_destination_page_number(it) + 1})")
+            except Exception:
+                lines.append(f"{'  ' * depth}- {it.title}")
+    walk(r.outline or [], 0)
+    if len(lines) == 3:
+        lines.append("(no bookmarks in this PDF: use the contents pages below)")
+    for i in range(min(first_pages + 6, len(r.pages))):
+        lines += ["", f"--- page {i + 1} ---", (r.pages[i].extract_text() or "")[:2500]]
+    return "\n".join(lines)
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description="The Library: list, search, and each book's Obsidian note.")
     ap.add_argument("--search")
+    sub = ap.add_subparsers(dest="cmd")
+    r = sub.add_parser("recommend", help="recommend a chapter of a book (shown flagged in the reader)")
+    r.add_argument("file")
+    r.add_argument("--chapter", required=True)
+    r.add_argument("--title", required=True)
+    r.add_argument("--why", default="")
+    r.add_argument("--task", default="")
+    t = sub.add_parser("attach", help="attach a book to a roadmap task (exact task text)")
+    t.add_argument("file")
+    t.add_argument("task")
+    s = sub.add_parser("note", help="print a book's note (recommended, flagged, annotations, reading log)")
+    s.add_argument("file")
+    o = sub.add_parser("outline", help="chapters with page numbers + first pages (run with: uv run --with pypdf)")
+    o.add_argument("file")
     a = ap.parse_args()
     if a.search:
         for h in search(a.search):
             print(f"{h['path']} p.{h['page']}: {' '.join(h['text'].split())[:200]}")
+    elif a.cmd == "recommend":
+        print(json.dumps(recommend(VAULT, a.file, a.chapter, a.title, a.why, a.task)["recommended"], indent=1))
+    elif a.cmd == "attach":
+        attach(VAULT, a.file, a.task)
+        print("attached")
+    elif a.cmd == "outline":
+        print(outline(VAULT, a.file))
+    elif a.cmd == "note":
+        print(json.dumps(read_note(VAULT, a.file), indent=1, ensure_ascii=False))
     else:
         for i in load(VAULT):
             print(f"{i['path']}  {i['title']}  {'; '.join(i['tasks'])}")

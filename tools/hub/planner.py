@@ -11,6 +11,7 @@ import json
 import math
 import re
 from pathlib import Path
+from urllib.parse import quote
 
 HORIZON = 42          # days: a deadline further away than this doesn't raise urgency yet
 MAX_SESSIONS = 6
@@ -85,7 +86,7 @@ def score(c: dict, deadlines: list[dict], blocks: dict[str, int], recent: set[st
 
 def build(concepts: list[dict], deadlines: list[dict], due_cards: int, open_mistakes: list[dict],
           recent_lectures: set[str], minutes: int, done: set[str], skipped: set[str], today: dt.date,
-          results: list[dict] = (), skills: list[dict] = ()) -> dict:
+          results: list[dict] = (), skills: list[dict] = (), catchup: list[dict] = ()) -> dict:
     # confident but wrong (marked "sure", under half the marks): a hidden misconception worth going back to
     overconfident = {k for r in results if r.get("confidence") == "sure" and r["of"] and r["marks"] / r["of"] < 0.5
                      for k in r["concepts"]}
@@ -115,6 +116,19 @@ def build(concepts: list[dict], deadlines: list[dict], due_cards: int, open_mist
                              "minutes": 30, "module": d["module"], "href": "#/papers",
                              "why": f"{d['name']} is in {d['days']} day{'s' if d['days'] != 1 else ''}: answer questions in the real "
                                     "format and time limit, then mark them, rather than re-reading notes"})
+    # lectures already given but not ticked Studied (oldest first, one per module, at most two a day): reading the
+    # lecture's notes and doing its worksheet comes before practising topics from it
+    seen_mod: set[str] = set()
+    for lec in sorted(catchup, key=lambda l: (l.get("date") or "9999", l["name"])):
+        if len(seen_mod) >= 2 or lec["module"] in seen_mod:
+            continue
+        seen_mod.add(lec["module"])
+        sessions.append({"id": f"{today}-catchup-{lec['name']}", "kind": "catchup", "title": f"Catch up: {lec['name']}",
+                         "minutes": 30, "module": lec["module"], "path": lec["path"],
+                         "href": f"#/note?path={quote(lec['path'])}&seq={quote(lec['module'])}",
+                         "why": f"given in week {lec['week']}{' (' + lec['date'] + ')' if lec.get('date') else ''} and not ticked "
+                                f"Studied yet ({lec['behind']} behind in {lec['module']}); read the notes, do its worksheet or "
+                                "exercises, then tick it. Already covered it? Just tick it on the lecture or Schedule page"})
     # skills beyond the marks: a short session on spaced days, unless an assessment is 3 days away or less
     exam_close = any(0 <= d["days"] <= 3 for d in deadlines)
     if skills and today.weekday() in SKILL_DAYS and not exam_close:

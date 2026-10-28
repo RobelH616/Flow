@@ -397,7 +397,7 @@ STARTERS = {   # main file, extra file, run command, main body, extra body
              "#!/bin/bash\n# {title}: {url}\n# LeetCode's shell problems read file.txt; put the example input there.\n\n", ""),
 }
 MAIN_FILES = [v[0] for v in STARTERS.values()]
-SITE_LABEL = lambda site: SITE.get(site, {}).get("name", site)  # noqa: E731
+SITE_LABEL = lambda site: SITE.get(site, {}).get("name") or folder_meta(Path(__file__).resolve().parents[1], site).get("title") or site  # noqa: E731
 
 
 def _pattern_of(slug: str) -> str:
@@ -405,7 +405,7 @@ def _pattern_of(slug: str) -> str:
 
 
 # a problem's tags (Codeforces tags, CSES sections…) → the pattern whose course topics it exercises
-TAG_PATTERNS = [(r"greedy|sorting", "Greedy"), (r"binary search", "Binary Search"), (r"dp|dynamic programming", "1-D Dynamic Programming"),
+TAG_PATTERNS = [(r"greedy|sorting", "Greedy"), (r"binary search", "Binary Search"), (r"\bdp\b|dynamic programming", "1-D Dynamic Programming"),
                 (r"shortest path|dijkstra", "Advanced Graphs"), (r"graph|dfs|bfs", "Graphs"), (r"tree", "Trees"),
                 (r"bit", "Bit Manipulation"), (r"math|number theory|geometry|combinatorics", "Math & Geometry"),
                 (r"two pointers", "Two Pointers"), (r"string|hashing", "Arrays & Hashing"), (r"recurs|backtrack|brute", "Backtracking"),
@@ -533,12 +533,67 @@ def accept(vault: Path, d: Path) -> dict:
 
 
 def repo_name(site: str) -> str:
-    """Each practice site is its own GitHub repository: leetcode-solutions, codeforces-solutions, …"""
-    return f"{site}-solutions"
+    """Each practice site is its own GitHub repository (leetcode-solutions, …); a folder the student named is a
+    repository with that name."""
+    return f"{site}-solutions" if site in SITE else site
 
 
 def repo_description(site: str) -> str:
+    if site not in SITE:
+        m = folder_meta(Path(__file__).resolve().parents[1], site)
+        return m.get("description") or f"{m.get('title', site)}: written while studying Computer Science at the University of Bristol"
     return f"My {SITE_LABEL(site)} solutions, written while studying Computer Science at the University of Bristol"
+
+
+# ---------------------------------------------------------------- folders the student names (each its own GitHub repo)
+FOLDER_META = ".folder.json"
+
+
+def folder_slug(name: str) -> str:
+    s = re.sub(r"-+", "-", re.sub(r"[^a-z0-9-]", "-", name.lower())).strip("-")[:60]
+    if not s:
+        raise ValueError("Give the folder a name.")
+    if s in SITE:
+        raise ValueError(f"'{s}' is a practice site's folder already; pick another name.")
+    return s
+
+
+def folder_meta(vault: Path, slug: str) -> dict:
+    f = vault / "Coding" / slug / FOLDER_META
+    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+
+
+def make_folder(vault: Path, name: str, description: str = "", book: str = "") -> dict:
+    """A folder for the student's own code (book exercises, experiments…): Coding/<slug>/, a GitHub repo of that name."""
+    slug = folder_slug(name)
+    d = vault / "Coding" / slug
+    if not (d / FOLDER_META).exists():
+        d.mkdir(parents=True, exist_ok=True)
+        (d / FOLDER_META).write_text(json.dumps({"title": name.strip(), "description": description.strip(), "book": book,
+                                                 "created": str(dt.date.today())}, indent=1), encoding="utf-8")
+    return folder_meta(vault, slug) | {"slug": slug}
+
+
+def folders(vault: Path) -> list[dict]:
+    ws = workspaces(vault)
+    return [folder_meta(vault, f.parent.name) | {"slug": f.parent.name, "repo": repo_name(f.parent.name),
+                                                 "projects": sum(w["site"] == f.parent.name for w in ws)}
+            for f in sorted((vault / "Coding").glob(f"*/{FOLDER_META}"))]
+
+
+def folder_project(vault: Path, folder: str, name: str, language: str = "python", book: str = "", page: int = 0) -> Path:
+    """A project inside a folder: same editor, sandboxed runs, mentor and Obsidian note as practice problems."""
+    if not (vault / "Coding" / folder / FOLDER_META).exists():
+        raise ValueError("No such folder.")
+    pid = re.sub(r"-+", "-", re.sub(r"[^a-z0-9-]", "-", name.lower())).strip("-")[:60] or "project"
+    d = workspace(vault, folder, pid, name.strip() or pid, "", language)
+    if book:   # code from a book: the README says where in the book, so the mentor can read that page
+        rd = d / "README.md"
+        raw = rd.read_text(encoding="utf-8")
+        if "from_book:" not in raw:
+            rd.write_text(raw.replace("\ntags: [", f"\nfrom_book: \"{book}\"\nbook_page: {int(page)}\ntags: [", 1)
+                          + f"\nFrom the book **{book}**, page {int(page)} ([[Library/{book}]]).\n", encoding="utf-8")
+    return d
 
 
 def adopt_nested_repos(vault: Path, site: str) -> list[str]:
@@ -574,6 +629,13 @@ def adopt_nested_repos(vault: Path, site: str) -> list[str]:
 def write_repo_readme(vault: Path, site: str) -> None:
     """Coding/<site>/README.md: the front page of that site's solutions repository on GitHub."""
     ws = [w for w in workspaces(vault) if w["site"] == site]
+    if site not in SITE:   # a folder of the student's own projects
+        m = folder_meta(vault, site)
+        rows = [f"| [{w['title']}]({w['dir'].split('/')[-1]}/) | {w['language']} |" for w in sorted(ws, key=lambda w: w["title"])]
+        (vault / "Coding" / site / "README.md").write_text(
+            f"# {m.get('title', site)}\n\n{repo_description(site)}\n\n| Project | Language |\n| --- | --- |\n" + "\n".join(rows) + "\n",
+            encoding="utf-8")
+        return
     rows = [f"| [{w['title']}]({w['url']}) | {w['language']} | {'✅ accepted' if w['status'] == 'accepted' else w['status']} | [code]({w['dir'].split('/')[-1]}/) |"
             for w in sorted(ws, key=lambda w: w["title"])]
     done = sum(w["status"] == "accepted" for w in ws)

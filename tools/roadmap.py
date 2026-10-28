@@ -94,11 +94,150 @@ def toggle(path: Path, index: int, text: str, done: bool) -> None:
     path.write_text("\n".join(lines).replace("\n", eol), encoding="utf-8", newline="")
 
 
+# ---------------------------------------------------------------- edits by task text (the tutor and the hub's jobs use these)
+def _read(path: Path) -> tuple[list[str], str]:
+    raw = path.read_bytes().decode("utf-8")
+    return raw.replace("\r\n", "\n").split("\n"), ("\r\n" if "\r\n" in raw else "\n")
+
+
+def _write(path: Path, lines: list[str], eol: str) -> None:
+    path.write_text("\n".join(lines).replace("\n", eol), encoding="utf-8", newline="")
+
+
+def _plain(s: str) -> str:
+    return re.sub(r"[*_`]|\[([^\]]*)\]\([^)]*\)", r"\1", s).strip().lower()
+
+
+def find(ts: list[dict], text: str) -> dict:
+    """The task whose text is `text` (exactly, or the only one containing it, ignoring markdown and case)."""
+    exact = [t for t in ts if t["text"] == text.strip() or _plain(t["text"]) == _plain(text)]
+    hits = exact or [t for t in ts if _plain(text) in _plain(t["text"])]
+    if len(hits) == 1:
+        return hits[0]
+    raise ValueError(f"No roadmap task matches '{text}'." if not hits else
+                     f"'{text}' matches {len(hits)} tasks; be more specific: " + " | ".join(t["text"][:60] for t in hits[:5]))
+
+
+def _block_end(lines: list[str], n: int) -> int:
+    """The line after task n and anything indented under it."""
+    indent = len(lines[n]) - len(lines[n].lstrip())
+    k = n + 1
+    while k < len(lines) and lines[k].strip() and len(lines[k]) - len(lines[k].lstrip()) > indent:
+        k += 1
+    return k
+
+
+def _insert_at(lines: list[str], section: str, sub: str) -> int:
+    """Where a new task goes: after the last task of `## section` (/ `### sub`), creating the heading(s) if needed."""
+    def head_line(level: str, name: str, start: int, stop: int) -> int | None:
+        for k in range(start, stop):
+            m = HEAD.match(lines[k])
+            if m and m.group(1) == level and m.group(2).lower().startswith(name.lower()):
+                return k
+        return None
+    h2 = head_line("##", section, _body_start(lines), len(lines))
+    if h2 is None:
+        lines += ["", f"## {section}"]
+        h2 = len(lines) - 1
+    end = next((k for k in range(h2 + 1, len(lines)) if (m := HEAD.match(lines[k])) and m.group(1) == "##"), len(lines))
+    start = h2
+    if sub:
+        h3 = head_line("###", sub, h2 + 1, end)
+        if h3 is None:
+            lines[end:end] = ["", f"### {sub}"]
+            h3, end = end + 1, end + 2
+        start = h3
+        end = next((k for k in range(h3 + 1, end) if HEAD.match(lines[k])), end)
+    last = max((k for k in range(start + 1, end) if TASK.match(lines[k])), default=None)
+    return _block_end(lines, last) if last is not None else start + 1
+
+
+def add(path: Path, text: str, section: str = "", sub: str = "", after: str = "", done: bool = False) -> dict:
+    lines, eol = _read(path)
+    ts = tasks("\n".join(lines))
+    if any(_plain(t["text"]) == _plain(text) for t in ts):
+        raise ValueError("That task is already on the roadmap.")
+    if after:
+        a = find(ts, after)
+        at = _block_end(lines, a["line"])
+        indent = lines[a["line"]][:len(lines[a["line"]]) - len(lines[a["line"]].lstrip())]
+    else:
+        if not section:
+            raise ValueError("Say where: --section (and --sub), or --after a task.")
+        at, indent = _insert_at(lines, section, sub), ""
+    lines.insert(at, f"{indent}- [{'x' if done else ' '}] {text.strip()}")
+    _write(path, lines, eol)
+    return find(tasks("\n".join(lines)), text)
+
+
+def remove(path: Path, text: str) -> dict:
+    lines, eol = _read(path)
+    t = find(tasks("\n".join(lines)), text)
+    del lines[t["line"]:_block_end(lines, t["line"])]
+    _write(path, lines, eol)
+    return t
+
+
+def move(path: Path, text: str, section: str = "", sub: str = "", after: str = "") -> dict:
+    lines, _ = _read(path)
+    t = find(tasks("\n".join(lines)), text)
+    remove(path, t["text"])
+    return add(path, t["text"], section, sub, after, t["done"])
+
+
+def tick(path: Path, text: str, done: bool = True) -> dict:
+    lines, _ = _read(path)
+    t = find(tasks("\n".join(lines)), text)
+    toggle(path, t["i"], t["text"], done)
+    return t
+
+
+def rename(path: Path, text: str, new: str) -> dict:
+    lines, eol = _read(path)
+    t = find(tasks("\n".join(lines)), text)
+    m = TASK.match(lines[t["line"]])
+    lines[t["line"]] = f"{m.group(1)}{m.group(2)}{m.group(3)}{new.strip()}"
+    _write(path, lines, eol)
+    return find(tasks("\n".join(lines)), new)
+
+
 if __name__ == "__main__":
+    import argparse
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     p = VAULT / NOTE
     if not p.exists():
         sys.exit(f"No {NOTE} yet.")
-    ts = tasks(p.read_text(encoding="utf-8"))
-    for s in sections(ts):
-        print(f"{s['done']:>3}/{s['total']:<3} {s['h2']}{' / ' + s['h3'] if s['h3'] else ''}")
+    ap = argparse.ArgumentParser(description="Show the roadmap, or change it by task text (keeps every other line as it is).")
+    sub = ap.add_subparsers(dest="cmd")
+    for name in ("add", "move"):
+        s = sub.add_parser(name)
+        s.add_argument("text")
+        s.add_argument("--section", default="", help="the ## heading (start of its name is enough)")
+        s.add_argument("--sub", default="", help="the ### heading inside it, e.g. 'Year 1, spring'")
+        s.add_argument("--after", default="", help="put it right after this task instead")
+    for name in ("remove", "tick", "untick"):
+        sub.add_parser(name).add_argument("text")
+    r = sub.add_parser("rename")
+    r.add_argument("text")
+    r.add_argument("new")
+    a = ap.parse_args()
+    try:
+        if a.cmd == "add":
+            t = add(p, a.text, a.section, a.sub, a.after)
+        elif a.cmd == "move":
+            t = move(p, a.text, a.section, a.sub, a.after)
+        elif a.cmd == "remove":
+            t = remove(p, a.text)
+        elif a.cmd in ("tick", "untick"):
+            t = tick(p, a.text, a.cmd == "tick")
+        elif a.cmd == "rename":
+            t = rename(p, a.text, a.new)
+        else:
+            for s in sections(tasks(p.read_text(encoding="utf-8"))):
+                print(f"{s['done']:>3}/{s['total']:<3} {s['h2']}{' / ' + s['h3'] if s['h3'] else ''}")
+            sys.exit(0)
+    except ValueError as e:
+        sys.exit(str(e))
+    import journal   # the change goes in the student's record too
+    journal.log(VAULT, "roadmap", f"{'Done' if a.cmd == 'tick' else a.cmd.capitalize()}: {re.sub(r'[*_]', '', t['text'])[:140]}", NOTE)
+    print(f"{a.cmd}: {t['text']}  ({t['h2']}{' / ' + t['h3'] if t['h3'] else ''})")
