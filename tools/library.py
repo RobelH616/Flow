@@ -288,11 +288,22 @@ def ocr(vault: Path, file: str) -> bool:
     r = subprocess.run(["wsl", "-e", "ocrmypdf", "--skip-text", "--jobs", "4", "--output-type", "pdf", "-q", wsl(inp), wsl(tmp)],
                        capture_output=True, text=True, timeout=3 * 3600)
     fixed.unlink(missing_ok=True)
-    if r.returncode != 0 or not tmp.exists():
+    # exit 4 = OCRmyPDF's own validator didn't like the output, which happens when the source already had broken
+    # references; accept it only if it opens with every page there
+    ok = r.returncode == 0 or (r.returncode == 4 and tmp.exists() and _same_pages(keep, tmp))
+    if not ok or not tmp.exists():
         tmp.unlink(missing_ok=True)
         return False
     tmp.replace(src)
     return True
+
+
+def _same_pages(a: Path, b: Path) -> bool:
+    from pypdf import PdfReader
+    try:
+        return len(PdfReader(str(a)).pages) == len(PdfReader(str(b)).pages) > 0
+    except Exception:
+        return False
 
 
 def retitle(vault: Path, file: str, title: str) -> dict:
