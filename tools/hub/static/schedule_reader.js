@@ -59,7 +59,7 @@ async function pageSchedule() {
   view.innerHTML = `<div class="head page-head"><div><div class="eyebrow">Teaching week ${s.week}${wk ? ` · ${dshort(wk.from)}–${dshort(wk.to)}` : ""}</div>
       <h1>Schedule</h1></div></div>
     ${s.reading_week ? `<div class="notice small"><div class="row">${icon("book", 15)} <span><b>Reading week.</b> No new lectures this week: a good time to catch up on anything below and do a mock.</span></div></div>` : ""}
-    <p class="small muted" style="margin-top:-6px;max-width:760px">Where each module should be up to, from the units' own schedules (lecture dates, the Software Tools and Maths A timetables; week 6 is reading week). Tick a lecture once you've studied it: the tick is saved in that lecture's Obsidian note, and Today's plan uses it.</p>
+    <p class="small muted" style="margin-top:-6px;max-width:760px">Where each module should be up to, from the units' own schedules (lecture dates, the Software Tools and Maths A timetables; week 6 is reading week). Tick a lecture once you've studied it: the tick is saved in that lecture's Obsidian note.</p>
     <div class="sch-grid">${s.modules.map(moduleCard).join("")}</div>
     <div class="card" style="margin-top:var(--s4)"><h2>${icon("calendar", 15)} Term calendar</h2>
       <div class="sch-cal-wrap"><table class="sch-cal"><thead><tr><th>Week</th>${s.modules.map((m) => `<th>${esc(shortMod(m.module))}</th>`).join("")}</tr></thead>
