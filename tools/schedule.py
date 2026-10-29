@@ -36,6 +36,24 @@ def week_start(week: int) -> dt.date:
     return TERM_START + dt.timedelta(weeks=week - 1)
 
 
+# the day a module's lectures are given, where the unit says (for lectures with no date of their own):
+# Software Tools repo README (TB1): "All lectures are delivered on Tuesdays at 11:00"
+LECTURE_WEEKDAY = {"Software Tools": 1}
+
+
+def lecture_day(module: str, lec: dict) -> tuple[str, bool]:
+    """(date, exact): the lecture's own date if the unit site gives one, else the unit's lecture day in its week,
+    else the Monday of its week with exact=False (shown as "this week", never as a made-up day)."""
+    if lec.get("released"):
+        return str(lec["released"])[:10], True
+    if lec.get("week") is None or lec.get("term") == "TB2":
+        return "", False
+    start = week_start(int(lec["week"]))
+    if module in LECTURE_WEEKDAY:
+        return str(start + dt.timedelta(days=LECTURE_WEEKDAY[module])), True
+    return str(start), False
+
+
 def st_weeks(readme: Path = ST_README) -> dict[int, tuple[str, int]]:
     """Software Tools: lecture folder number → (term, teaching week), from the repo's TB1 and TB2 schedule tables."""
     if not readme.exists():
