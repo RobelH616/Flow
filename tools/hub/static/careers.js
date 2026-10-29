@@ -80,11 +80,13 @@ async function runInterview(box, q, cfg) {
           <div class="iv-bar"><span id="iv-bar"></span></div>
           <div class="row" style="justify-content:center;margin-top:10px"><button class="primary" id="iv-go">Start answering now</button></div></div></div></div>`;
   box.scrollIntoView({ behavior: "smooth", block: "start" });
-  let cam = null;
-  if (cfg.camera && navigator.mediaDevices) {
-    try { cam = await navigator.mediaDevices.getUserMedia({ video: true }); $("#iv-cam").srcObject = cam; } catch { $("#iv-cam").classList.add("hidden"); }
+  let cam = null, camOff = false;
+  if (cfg.camera && navigator.mediaDevices) {   // in the background: the buttons work straight away
+    navigator.mediaDevices.getUserMedia({ video: true })
+      .then((s) => { if (camOff) return s.getTracks().forEach((t) => t.stop()); cam = s; if ($("#iv-cam")) $("#iv-cam").srcObject = s; })
+      .catch(() => { if ($("#iv-cam")) $("#iv-cam").classList.add("hidden"); });
   }
-  const stopCam = () => { if (cam) cam.getTracks().forEach((t) => t.stop()); };
+  const stopCam = () => { camOff = true; if (cam) cam.getTracks().forEach((t) => t.stop()); };
   window.addEventListener("hashchange", stopCam, { once: true });
   const rec = recorder();
   let timer = null, phase = "prep", t0 = Date.now();
