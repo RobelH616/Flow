@@ -19,26 +19,50 @@ async function drawUpTo(box) {
   if (!s || !box || !document.body.contains(box)) return;
   box.innerHTML = `<div class="head"><h2>Lectures</h2><a class="small" href="#/schedule">Week ${s.week}${s.reading_week ? " · reading week" : ""} ${icon("arrow", 11)}</a></div>
     <ul class="list small">${s.modules.map((m) => {
-      const up = m.lectures[m.upto], n = m.behind.length;
-      return `<li><span><b>${esc(shortMod(m.module))}</b> · ${up ? `up to <a href="${lectureHref(up, m.module)}">${esc(up.name)}</a>` : "not started"}</span>
-        <a class="${n ? "sch-behind" : "faint"}" href="#/schedule">${n ? `${n} to catch up` : "on track"}</a></li>`;
+      const up = m.lectures[m.upto], me = m.lectures[m.mine];
+      return `<li><span><b>${esc(shortMod(m.module))}</b> · course ${up ? `<a href="${lectureHref(up, m.module)}">${esc(lecCode(up))}</a>` : "–"}
+        · you ${me ? `<a href="${lectureHref(me, m.module)}">${esc(lecCode(me))}</a>` : "–"}</span>${paceTag(m)}</li>`;
     }).join("")}</ul>`;
+}
+
+// "L05", "C13", "W06", "10-relations": the short code a lecture is known by
+const lecCode = (l) => l.name.split(" ")[0];
+const paceTag = (m) => {
+  const b = m.behind.length, a = (m.ahead || []).length;
+  return b ? `<a class="tag ${b > 2 ? "weak" : "shaky"}" href="#/schedule">${b} behind</a>`
+    : a ? `<span class="tag strong">${a} ahead</span>` : '<span class="tag strong">on track</span>';
+};
+function trackerCard(s) {
+  const strip = (m) => m.lectures.filter((l) => l.term !== "TB2").map((l, i) => `<a class="lp ${l.studied ? "done" : l.due ? "due" : ""} ${i === m.upto ? "now" : ""}"
+      href="${lectureHref(l, m.module)}" title="${esc(l.name)} · week ${l.week}${l.date ? " · " + dshort(l.date) : ""}${l.studied ? " · studied" : l.due ? " · given, not studied" : " · coming up"}"></a>`).join("");
+  return `<div class="card" id="trk"><div class="head"><h2>Where you are</h2><span class="small faint">week ${s.week}${s.reading_week ? " · reading week" : ""}</span></div>
+    <div class="trk">${s.modules.map((m) => {
+      const up = m.lectures[m.upto], me = m.lectures[m.mine], nx = m.next !== null ? m.lectures[m.next] : null;
+      return `<div class="trk-row"><div class="trk-mod"><b>${esc(shortMod(m.module))}</b>${paceTag(m)}</div>
+        <div class="trk-strip">${strip(m)}</div>
+        <div class="trk-at small"><span><span class="faint">Course</span> ${up ? `<a href="${lectureHref(up, m.module)}">${esc(up.name)}</a>` : "not started"}</span>
+          <span><span class="faint">You</span> ${me ? `<a href="${lectureHref(me, m.module)}">${esc(me.name)}</a>` : "nothing ticked yet"}</span>
+          <span class="faint">${nx ? `Next: ${esc(lecCode(nx))} ${nx.date ? dshort(nx.date) : ""}` : ""}</span></div></div>`;
+    }).join("")}</div>
+    <div class="small faint" style="margin-top:6px"><span class="lp done"></span> studied <span class="lp due"></span> given, not studied <span class="lp"></span> coming up <span class="lp now"></span> where the course is · tick lectures on their page or below</div></div>`;
 }
 
 const catchRow = (l, module) => `<li class="rm-row"><input type="checkbox" data-lst="${esc(l.path)}" aria-label="Studied">
   <div class="rm-text"><a href="${lectureHref(l, module)}">${esc(l.name)}</a> <span class="small faint">week ${l.week}${l.date ? " · " + dshort(l.date) : ""}</span></div></li>`;
 
+let LAST_SCHEDULE = null;
 // My week: the uni classes the units publish + the student's own study blocks (Progress/Timetable.md)
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-function weekCard(t) {
-  const today = WEEKDAYS[(new Date().getDay() + 6) % 7];
+function weekCard(t, s) {
+  const today = WEEKDAYS[(new Date().getDay() + 6) % 7], reading = s && s.reading_week;
   const days = WEEKDAYS.filter((d, i) => i < 5 || t.blocks.some((b) => b.day === d));
   return `<div class="card" id="tt"><div class="head"><h2>${icon("calendar", 15)} My week</h2>
       <a class="small" href="#/note?path=${encodeURIComponent(t.note)}">Timetable note</a></div>
+    ${reading ? `<div class="notice small" style="margin:0 0 8px"><div class="row">${icon("book", 15)} <span><b>Reading week: no lectures, labs or problem classes.</b> Your uni classes are greyed out below and start again on Monday. Your own study blocks still stand.</span></div></div>` : ""}
     <p class="small muted" style="margin-top:-4px">Uni classes come from the unit sites (Computer Architecture and IFP times aren't public: add them from your timetable).
       Change anything here, or just tell the <a href="#/tutor">Tutor</a> ("move my Monday study block to 4pm"). Every change is saved in Obsidian.</p>
     <div class="tt-grid" style="--n:${days.length}">${days.map((d) => `<div class="tt-day ${d === today ? "today" : ""}"><div class="tt-h">${d}${d === today ? ' <span class="tag strong">today</span>' : ""}</div>
-      ${t.blocks.filter((b) => b.day === d).map((b) => `<div class="tt-b ${b.uni ? "uni" : "mine"}" title="${esc(b.where || "")}${b.source ? " · " + esc(b.source) : ""}">
+      ${t.blocks.filter((b) => b.day === d).map((b) => `<div class="tt-b ${b.uni ? "uni" : "mine"}${b.uni && reading ? " off" : ""}" title="${esc(b.where || "")}${b.source ? " · " + esc(b.source) : ""}">
         <span class="small faint">${esc(b.time)}</span><span>${esc(b.what)}</span>${b.where ? `<span class="small faint">${esc(b.where)}</span>` : ""}
         <button class="ghost small tt-x" data-tt-x="${d}|${esc(b.time)}" title="Remove">×</button></div>`).join("") || '<div class="small faint">–</div>'}</div>`).join("")}</div>
     <div class="composer tt-add"><select id="tt-day">${WEEKDAYS.map((d) => `<option ${d === today ? "selected" : ""}>${d}</option>`).join("")}</select>
@@ -47,7 +71,7 @@ function weekCard(t) {
     ${t.changes.length ? `<details class="small" style="margin-top:8px"><summary class="faint">Recent changes</summary><ul class="list small">${t.changes.slice().reverse().map((c) => `<li><span>${esc(c)}</span></li>`).join("")}</ul></details>` : ""}</div>`;
 }
 function wireWeek() {
-  const redraw = (t) => { $("#tt").outerHTML = weekCard(t); wireWeek(); };
+  const redraw = (t) => { $("#tt").outerHTML = weekCard(t, LAST_SCHEDULE); wireWeek(); };
   $("#tt-add").onclick = async () => {
     const what = $("#tt-what").value.trim(); if (!what) return $("#tt-what").focus();
     try { redraw(await api("/api/timetable", { day: $("#tt-day").value, time: $("#tt-time").value, what, uni: $("#tt-uni").checked })); toast("Added to your week"); }
@@ -62,6 +86,7 @@ function wireWeek() {
 
 async function pageSchedule() {
   const [s, tt] = await Promise.all([api("/api/schedule"), api("/api/timetable")]);
+  LAST_SCHEDULE = s;
   const wk = s.weeks.find((w) => w.week === s.week);
   const moduleCard = (m) => {
     const L = m.lectures, up = L[m.upto], nx = m.next !== null ? L[m.next] : null, mine = L[m.mine];
@@ -92,7 +117,8 @@ async function pageSchedule() {
       <h1>Schedule</h1></div></div>
     ${s.reading_week ? `<div class="notice small"><div class="row">${icon("book", 15)} <span><b>Reading week.</b> No new lectures this week: a good time to catch up on anything below and do a mock.</span></div></div>` : ""}
     <p class="small muted" style="margin-top:-6px;max-width:760px">Where each module should be up to, from the units' own schedules (lecture dates, the Software Tools and Maths A timetables; week 6 is reading week). Tick a lecture once you've studied it: the tick is saved in that lecture's Obsidian note.</p>
-    ${weekCard(tt)}
+    ${trackerCard(s)}
+    ${weekCard(tt, s)}
     <div class="sch-grid" style="margin-top:var(--s4)">${s.modules.map(moduleCard).join("")}</div>
     <div class="card" style="margin-top:var(--s4)"><h2>${icon("calendar", 15)} Term calendar</h2>
       <div class="sch-cal-wrap"><table class="sch-cal"><thead><tr><th>Week</th>${s.modules.map((m) => `<th>${esc(shortMod(m.module))}</th>`).join("")}</tr></thead>
@@ -276,6 +302,86 @@ function inkTools(file) {
   };
 }
 
+// ---------------------------------------------------------------- Code beside a book: the reader's Code tab
+// Make a project for this page (named here, in an existing folder or a new one), then write and run it next to the
+// book. It's the same project as on the Code page (sandboxed runs, Obsidian note, GitHub repo of its folder).
+async function bookCodePane(pane, ctx) {
+  const { file, page, chapter, title } = ctx;
+  const st = (bookCodePane.st ||= {});
+  const [projects, folders] = await Promise.all([api(`/api/coding/book-projects?file=${encodeURIComponent(file)}`), api("/api/coding/folders")]);
+  const bookFolder = folders.find((f) => f.book === file);
+  if (st.file !== file) Object.assign(st, { file, dir: projects[0] ? projects[0].dir : "", path: "" });
+  const form = () => `<div class="bc-new"><div class="small faint" style="margin-bottom:6px">New project for page ${page}</div>
+      <input id="bc-name" placeholder="Project name" value="${esc(`p${page} ${chapter ? chapter.replace(/^\s*(chapter\s*)?\d+[.:]?\s*/i, "").slice(0, 36) : "exercise"}`.trim())}">
+      <div class="row" style="gap:6px;margin-top:6px"><select id="bc-folder" style="flex:1;min-width:0">
+          ${bookFolder ? "" : `<option value="__book">New folder: ${esc(title.slice(0, 40))}</option>`}
+          ${folders.map((f) => `<option value="${esc(f.slug)}" ${bookFolder && f.slug === bookFolder.slug ? "selected" : ""}>${esc(f.title || f.slug)}</option>`).join("")}
+          <option value="__new">New folder…</option></select>
+        <select id="bc-lang">${LANGS.filter(([k]) => k !== "all").map(([k, n]) => `<option value="${k}">${n}</option>`).join("")}</select></div>
+      <input id="bc-newfolder" class="hidden" placeholder="New folder name (its GitHub repo gets this name)" style="margin-top:6px">
+      <div class="row" style="margin-top:8px"><button class="primary small" id="bc-make">Create project</button>
+        ${projects.length ? '<button class="ghost small" id="bc-cancel">Cancel</button>' : ""}</div></div>`;
+  const header = () => `<div class="row bc-head"><select id="bc-pick" style="flex:1;min-width:0">${projects.map((p) => `<option value="${esc(p.dir)}" ${p.dir === st.dir ? "selected" : ""}>${esc(p.title)}${p.page ? ` · p. ${p.page}` : ""}</option>`).join("")}</select>
+      <button class="ghost small" id="bc-add" title="New project">+ New</button></div>`;
+  if (!st.dir || st.making) {
+    pane.innerHTML = `${projects.length ? header() : ""}${form()}`;
+    const fs = $("#bc-folder", pane);
+    fs.onchange = () => $("#bc-newfolder", pane).classList.toggle("hidden", fs.value !== "__new");
+    if ($("#bc-cancel", pane)) $("#bc-cancel", pane).onclick = () => { st.making = false; bookCodePane(pane, ctx); };
+    if ($("#bc-pick", pane)) $("#bc-pick", pane).onchange = (e) => { st.dir = e.target.value; st.making = false; st.path = ""; bookCodePane(pane, ctx); };
+    $("#bc-make", pane).onclick = async () => {
+      const name = $("#bc-name", pane).value.trim(); if (!name) return $("#bc-name", pane).focus();
+      let folder = fs.value;
+      try {
+        if (folder === "__new") {
+          const n = $("#bc-newfolder", pane).value.trim(); if (!n) return $("#bc-newfolder", pane).focus();
+          folder = (await api("/api/coding/folder", { name: n })).slug;
+        }
+        const r = await api("/api/coding/folder/project", { folder: folder === "__book" ? "" : folder, book: file, page, name, language: $("#bc-lang", pane).value });
+        Object.assign(st, { dir: r.dir, making: false, path: "" });
+        toast("Project made: it's also on the Code page, in its folder");
+        bookCodePane(pane, ctx);
+      } catch (e) { toast(e.message.replace(/^\d+ /, ""), 6000); }
+    };
+    return;
+  }
+  let pj;
+  try { pj = await api(`/api/project?dir=${encodeURIComponent(st.dir)}`); }
+  catch { st.dir = ""; return bookCodePane(pane, ctx); }
+  const files = pj.files.filter((f) => f.text && f.path !== "README.md" && f.path !== "notes.md");
+  if (!st.path || !files.some((f) => f.path === st.path)) st.path = (files.find((f) => /^(main|solution|Solution)\./.test(f.path)) || files[0] || { path: "" }).path;
+  pane.innerHTML = `${header()}
+    <div class="row small bc-files">${files.map((f) => `<button class="ghost small ${f.path === st.path ? "on" : ""}" data-bcf="${esc(f.path)}">${esc(f.path)}</button>`).join("")}
+      <a class="small" href="#/project?dir=${encodeURIComponent(st.dir)}" title="Full workspace: files, tests, mentor, GitHub">Open full ↗</a></div>
+    <div id="bc-ed" class="bc-ed"></div>
+    <div class="row bc-run"><button class="primary small" id="bc-run">${icon("play", 12)} Run</button>
+      <input id="bc-cmd" class="pj-cmd" value="${esc(pj.meta.run_cmd || "python3 main.py")}" aria-label="Run command" style="flex:1;min-width:0"><span class="small faint" id="bc-save"></span></div>
+    <pre class="pj-pre bc-out hidden" id="bc-out"></pre>`;
+  $("#bc-pick", pane).onchange = (e) => { st.dir = e.target.value; st.path = ""; bookCodePane(pane, ctx); };
+  $("#bc-add", pane).onclick = () => { st.making = true; bookCodePane(pane, ctx); };
+  $$("[data-bcf]", pane).forEach((b) => (b.onclick = async () => { await save(); st.path = b.dataset.bcf; bookCodePane(pane, ctx); }));
+  const monaco = await loadMonaco();
+  const f = await api(`/api/project/file?dir=${encodeURIComponent(st.dir)}&path=${encodeURIComponent(st.path)}`);
+  const ed = monaco.editor.create($("#bc-ed", pane), { value: f.content, language: LANG[st.path.split(".").pop()] || "plaintext",
+    theme: matchMedia("(prefers-color-scheme: dark)").matches ? "vs-dark" : "vs", automaticLayout: true, fontSize: 13,
+    fontFamily: "JetBrains Mono, Consolas, monospace", minimap: { enabled: false }, scrollBeyondLastLine: false, tabSize: 4, lineNumbersMinChars: 3 });
+  let timer = null;
+  const save = async () => { if (timer) { clearTimeout(timer); timer = null; }
+    await api("/api/project/file", { dir: st.dir, path: st.path, content: ed.getValue() }); if ($("#bc-save", pane)) $("#bc-save", pane).textContent = "saved"; };
+  ed.onDidChangeModelContent(() => { $("#bc-save", pane).textContent = "…"; clearTimeout(timer); timer = setTimeout(save, 900); });
+  const run = async () => {
+    await save();
+    const out = $("#bc-out", pane); out.classList.remove("hidden"); out.textContent = "Running in the sandbox…";
+    $("#bc-run", pane).disabled = true;
+    try { const r = await api("/api/project/run", { dir: st.dir, cmd: $("#bc-cmd", pane).value }); out.textContent = `${r.ok ? "✓" : "✗ exit " + r.code} · ${r.secs}s\n${r.output || "(no output)"}`; out.classList.toggle("bad", !r.ok); }
+    catch (e) { out.textContent = e.message; }
+    $("#bc-run", pane).disabled = false;
+  };
+  $("#bc-run", pane).onclick = run;
+  ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, run);
+  bookCodePane.flush = save;
+}
+
 async function pageRead() {
   const file = qs().get("file") || "", path = qs().get("path") || (file ? `Library/${file}` : "");
   if (!path.toLowerCase().endsWith(".pdf")) { view.innerHTML = '<div class="card empty">Only PDFs open in the reader.</div>'; return; }
@@ -308,7 +414,7 @@ async function pageRead() {
         <p class="small faint rd-hint">← → or swipe to turn pages · click the left or right half of the page · F for full screen · ✏ Draw to write on the page</p>
       </div>
       <aside class="rd-side card">
-        <div class="seg rd-tabs">${[["chapters", "Chapters"], ...(file ? [["notes", "Notes"]] : []), ["ai", "Ask AI"]].map(([k, n]) =>
+        <div class="seg rd-tabs">${[["chapters", "Chapters"], ...(file ? [["notes", "Notes"]] : []), ["ai", "Ask AI"], ...(file ? [["code", "Code"]] : [])].map(([k, n]) =>
           `<button data-rt="${k}" class="${tab() === k ? "on" : ""}">${n}</button>`).join("")}</div>
         <div id="rd-pane"></div>
       </aside>
@@ -329,6 +435,7 @@ async function pageRead() {
   const drawPane = () => {
     const pane = $("#rd-pane"); if (!pane) return;
     $$("[data-rt]").forEach((b) => b.classList.toggle("on", b.dataset.rt === tab()));
+    $("#rd-wrap").classList.toggle("side-code", tab() === "code");
     if (tab() === "chapters") {
       const cur = chapterAt(page);
       const recs = note ? note.recommended : [];
@@ -359,6 +466,9 @@ async function pageRead() {
         const t = $("#rd-ann").value.trim(); if (!t) return;
         note = await api("/api/library/annotate", { file, page, text: t }); drawPane(); toast("Saved to the book's note");
       };
+    } else if (tab() === "code") {
+      const c = chapterAt(page);
+      bookCodePane(pane, { file, page, chapter: c ? c.title : "", title });
     } else {
       pane.innerHTML = '<div id="rd-chat"></div>';
       const c = chapterAt(page);
@@ -403,7 +513,7 @@ async function pageRead() {
     $("#rd-chap").textContent = c ? c.title : "";
     history.replaceState(null, "", `#/read?${file ? "file=" + encodeURIComponent(file) : "path=" + encodeURIComponent(path)}&page=${page}`);
     if (file) { clearTimeout(saveT); saveT = setTimeout(() => api("/api/library/position", { file, page, pages: total }).catch(() => {}), 1200); }
-    if (tab() !== "ai") drawPane();
+    if (tab() !== "ai" && tab() !== "code") drawPane();
     busy = false;
   };
   const step = () => (wide() ? 2 : 1);
@@ -424,13 +534,10 @@ async function pageRead() {
     $("#rd-wrap").classList.toggle("drawing", on); $("#rd-draw").classList.toggle("on", on);
     if (!on && tab() === "notes") drawPane();
   });
-  window.addEventListener("hashchange", () => ink && ink.flush(), { once: true });
-  if ($("#rd-code")) $("#rd-code").onclick = async () => {
-    const c = chapterAt(page);
-    const name = prompt("Name this project (it goes in a folder and GitHub repo for this book):", `p${page} ${c ? c.title.slice(0, 40) : "exercise"}`);
-    if (!name) return;
-    try { const r = await api("/api/coding/folder/project", { book: file, page, name, language: "python" }); location.hash = `#/project?dir=${encodeURIComponent(r.dir)}`; }
-    catch (e) { toast(e.message.replace(/^\d+ /, ""), 6000); }
+  window.addEventListener("hashchange", () => { if (ink) ink.flush(); if (bookCodePane.flush) bookCodePane.flush(); }, { once: true });
+  if ($("#rd-code")) $("#rd-code").onclick = () => {
+    if (!store.get("rd-side-open", true)) { store.set("rd-side-open", true); $("#rd-wrap").classList.add("side-open"); }
+    store.set("rd-tab", "code"); bookCodePane.st = Object.assign(bookCodePane.st || {}, { making: true }); drawPane(); render(page);
   };
   $$("[data-rt]").forEach((b) => (b.onclick = () => { store.set("rd-tab", b.dataset.rt); drawPane(); }));
   $("#rd-pane").onclick = async (e) => {
@@ -446,7 +553,7 @@ async function pageRead() {
   };
   sp();
   document.onkeydown = (e) => {
-    if (!location.hash.startsWith("#/read") || /INPUT|TEXTAREA/.test(document.activeElement.tagName)) return;
+    if (!location.hash.startsWith("#/read") || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) || document.activeElement.closest(".monaco-editor")) return;
     if (e.key === "ArrowRight" || e.key === "PageDown") { e.preventDefault(); next(); }
     if (e.key === "ArrowLeft" || e.key === "PageUp") { e.preventDefault(); prev(); }
     if (e.key === "f" || e.key === "F") fullscreen();

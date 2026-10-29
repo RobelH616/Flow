@@ -11,12 +11,12 @@ function micButton(opts) {
   const wrap = document.createElement("span");
   wrap.className = "mic-wrap";
   const b = document.createElement("button");
-  b.type = "button"; b.className = `ghost small mic ${opts.big ? "mic-big" : ""}`;
+  b.type = "button"; b.className = `mic ${opts.big ? "mic-big" : ""}`;
   b.title = opts.title || "Speak instead of typing (turned into text on this PC)";
-  const idle = () => { b.innerHTML = opts.big ? `🎤 ${esc(opts.bigLabel || "Start speaking")}` : "🎤"; b.classList.remove("rec"); b.disabled = false; };
+  const idle = () => { b.innerHTML = icon("mic", opts.big ? 18 : 16) + (opts.big ? `<span>${esc(opts.bigLabel || "Start speaking")}</span>` : ""); b.classList.remove("rec", "busy"); b.disabled = false; };
   idle(); wrap.appendChild(b);
   const upload = async (blob, name) => {
-    b.disabled = true; b.innerHTML = '<span class="spinner"></span> turning it into text…';
+    b.disabled = true; b.classList.remove("rec"); b.classList.add("busy"); b.innerHTML = '<span class="spinner"></span><span>Transcribing…</span>';
     const fd = new FormData();
     fd.append("audio", blob, name);
     fd.append("hint", (typeof opts.hint === "function" ? opts.hint() : opts.hint) || "");
@@ -57,7 +57,7 @@ function micButton(opts) {
     rec.start(250);
     const t0 = Date.now();
     b.classList.add("rec");
-    const show = () => { const s = Math.round((Date.now() - t0) / 1000); b.innerHTML = `■ Stop · ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+    const show = () => { const s = Math.round((Date.now() - t0) / 1000); b.innerHTML = `<span class="rec-dot"></span><span class="rec-t">${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}</span><span class="rec-stop"></span>`; };
     show(); tick = setInterval(show, 500);
     if (opts.onStart) opts.onStart();
   };

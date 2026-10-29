@@ -25,7 +25,7 @@ LOG = Path("Progress") / "journal.jsonl"
 PORTFOLIO = Path("Progress") / "Portfolio.md"
 KIND_NAMES = {"lecture": "Studied", "reading": "Reading", "annotation": "Book note", "coding": "Coding", "project": "Project",
               "roadmap": "Roadmap", "paper": "Paper", "github": "GitHub", "tutor": "Tutor", "book": "Library",
-              "timetable": "Timetable", "skill": "Skill", "lesson": "Lesson", "teachback": "Teach-back"}
+              "timetable": "Timetable", "skill": "Skill", "lesson": "Lesson", "teachback": "Teach-back", "careers": "Careers"}
 
 
 def _day_note(vault: Path, day: dt.date) -> Path:

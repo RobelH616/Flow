@@ -2,6 +2,24 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<script>
+// On this PC, use the hub at localhost: browsers only allow the microphone on secure pages, and localhost counts as
+// one while the network address (192.168…) doesn't. Saved settings (chat threads, choices) are carried across once.
+(function () {
+  var h = location.hostname;
+  if (window.HUB_ON_PC && !window.isSecureContext && h !== "localhost" && h !== "127.0.0.1") {
+    var ls = {};
+    try { for (var i = 0; i < localStorage.length; i++) { var k = localStorage.key(i); ls[k] = localStorage.getItem(k); } } catch (e) {}
+    location.replace("http://localhost:" + location.port + "/?carry=" + encodeURIComponent(JSON.stringify(ls)) + location.hash);
+    return;
+  }
+  var m = location.search.match(/[?&]carry=([^&#]*)/);
+  if (m) {
+    try { var o = JSON.parse(decodeURIComponent(m[1])); for (var k2 in o) if (localStorage.getItem(k2) === null) localStorage.setItem(k2, o[k2]); } catch (e) {}
+    history.replaceState(null, "", location.pathname + location.hash);
+  }
+})();
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Study Hub</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23171717'/><path d='M9 20.5 16 11l7 9.5' stroke='white' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
@@ -34,6 +52,7 @@
     <a href="#/progress" data-tab="progress"><span data-icon="chart"></span>Progress</a>
     <a href="#/skills" data-tab="skills"><span data-icon="target"></span>Skills</a>
     <a href="#/roadmap" data-tab="roadmap"><span data-icon="map"></span>Roadmap</a>
+    <a href="#/careers" data-tab="careers"><span data-icon="briefcase"></span>Careers</a>
     <a href="#/library" data-tab="library"><span data-icon="book"></span>Library</a>
   </nav>
   <div class="nav nav-foot">
@@ -46,6 +65,7 @@
 <script src="/static/world.js"></script>
 <script src="/static/schedule_reader.js"></script>
 <script src="/static/voice.js"></script>
+<script src="/static/careers.js"></script>
 <script src="/static/app.js"></script>
 <script>document.querySelectorAll("[data-icon]").forEach((el) => (el.outerHTML = icon(el.dataset.icon, 17)));</script>
 </body>

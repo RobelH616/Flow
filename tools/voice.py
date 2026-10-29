@@ -57,13 +57,17 @@ def vocabulary(hint: str, limit: int = 600) -> str:
     return out
 
 
-def transcribe(path: str, hint: str = "") -> dict:
+def transcribe(path: str, hint: str = "", verbatim: bool = False) -> dict:
     from faster_whisper import WhisperModel
     t = time.time()
     vocab = vocabulary(hint)
     model = WhisperModel(MODEL, device="cpu", compute_type="int8", cpu_threads=min(8, os.cpu_count() or 4))
-    segments, info = model.transcribe(decode(path), language="en", beam_size=5, vad_filter=True,
-                                      initial_prompt=(f"A computer science student explaining: {vocab}." if vocab else None))
+    # verbatim (interview practice): Whisper normally drops "um"/"uh"; a prompt written with fillers keeps them, so the
+    # delivery feedback can count them honestly
+    prompt = ("Umm, so, uh, I think, like, you know, I'd say, hmm, basically, sort of... " + (vocab or "")) if verbatim \
+        else (f"A computer science student explaining: {vocab}." if vocab else None)
+    segments, info = model.transcribe(decode(path), language="en", beam_size=5, vad_filter=not verbatim,
+                                      initial_prompt=prompt)
     text = " ".join(s.text.strip() for s in segments).strip()
     return {"text": text, "seconds": round(info.duration, 1), "took": round(time.time() - t, 1), "model": MODEL}
 
@@ -74,5 +78,6 @@ if __name__ == "__main__":
     tr = sub.add_parser("transcribe")
     tr.add_argument("path")
     tr.add_argument("--hint", default="")
+    tr.add_argument("--verbatim", action="store_true", help="keep filler words (interview practice)")
     a = ap.parse_args()
-    print(json.dumps(transcribe(a.path, a.hint)))
+    print(json.dumps(transcribe(a.path, a.hint, a.verbatim)))

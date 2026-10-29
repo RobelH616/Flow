@@ -60,6 +60,7 @@ import practice_log  # noqa: E402  (each practice problem's Obsidian note + the 
 import schedule  # noqa: E402  (teaching weeks and where each module is up to)
 import journal  # noqa: E402  (a record of everything the student does, in Obsidian, and the portfolio)
 import timetable  # noqa: E402  (the student's week, in Progress/Timetable.md)
+import careers  # noqa: E402  (interview practice and online tests for spring weeks / internships)
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -464,6 +465,18 @@ TUTOR_MODES = {
                "Projects use Python (NumPy, Matplotlib, pytest; runs offline in the sandbox, data in data/) or the course "
                "languages. Record skill evidence for what they built themselves (level 4 once a milestone works). Never use "
                "this for assessed coursework.",
+    "interview": "MODE Interview coach (video interviews for spring weeks, internships, graduate schemes; HireVue-style): the "
+                 "student has just answered the question out loud under a time limit (a speech transcript with filler words "
+                 "kept; delivery numbers are given). Coach like an experienced graduate recruiter, honestly. 1) What the "
+                 "interviewer is assessing with this question. 2) Structure: for experience questions, mark STAR (Situation, "
+                 "Task, Action, Result) present / weak / missing each, with the student's own words; for motivation questions, "
+                 "specificity and genuine reasons. 3) Content: relevance, THEIR contribution ('I' not 'we'), concrete details "
+                 "and numbers, a clear result and what they learned. 4) Delivery from the numbers: pace (120-160 wpm is good), "
+                 "filler words, length vs the time limit, hedging, a strong first sentence. 5) Scores out of 5: structure, "
+                 "content, delivery, overall impression. 6) A better answer as a short OUTLINE (bullet points, not a script "
+                 "to memorise), built from the student's real experiences: read `Progress/Portfolio.md` (and their projects) "
+                 "and suggest the strongest true example they could use; never invent experiences. 7) One likely follow-up "
+                 "question, and invite them to answer it out loud. Don't record mistakes or mastery for this mode.",
     "teachback": "MODE Teach-back (learning by teaching): the student has just TAUGHT you the topic out loud, as if to a "
                  "classmate (a speech transcript: ignore filler words and small transcription slips, but not wrong terms). "
                  "First check every claim they made against the lecture material in ONE `ask_course.py --many` call. Then "
@@ -713,6 +726,11 @@ def append_chat_transcript(job: dict):
     Mentor chats about a roadmap task or a project are also kept in that task's note / the project's notes.md."""
     if (job.get("note") or "").startswith("Coding/") and job.get("result"):
         practice_log.log_coach(VAULT, (VAULT / job["note"]).parent, job["user_message"], autolink(job["result"]))
+    elif (job.get("note") or "").startswith("Careers/") and job.get("result"):
+        n = VAULT / job["note"]
+        with n.open("a", encoding="utf-8") as fh:
+            fh.write(f"\n### {dt.datetime.now():%Y-%m-%d %H:%M}\n{job['user_message']}\n\n**Feedback:** {autolink(job['result'].strip())}\n")
+        record("careers", f"Interview practice: {n.stem[16:][:80]}", rel(n), ("explaining",))
     elif (job.get("note") or "").startswith("Teach-backs/") and job.get("result"):
         n = VAULT / job["note"]
         with n.open("a", encoding="utf-8") as fh:
@@ -966,7 +984,9 @@ def api_schedule():
                  for i, l in enumerate(ls)]
         mine = max((i for i, x in enumerate(items) if x["studied"]), default=-1)
         out.append({"module": m["name"], "lectures": items, "upto": st["upto"], "next": st["next"], "mine": mine,
-                    "behind": [i for i, x in enumerate(items) if x["due"] and not x["studied"]]})
+                    "behind": [i for i, x in enumerate(items) if x["due"] and not x["studied"]],
+                    # studied before the unit gave them (this term only)
+                    "ahead": [i for i, x in enumerate(items) if x["studied"] and not x["due"] and x["term"] != "TB2"]})
     weeks = [{"week": w, "from": str(schedule.week_start(w)), "to": str(schedule.week_start(w) + dt.timedelta(days=4)),
               "reading": w == schedule.READING_WEEK} for w in range(1, schedule.TB1_WEEKS + 1)]
     return jsonify({"week": wk, "reading_week": wk == schedule.READING_WEEK, "today": str(dt.date.today()),
@@ -1391,6 +1411,19 @@ def api_project():
 @app.get("/api/coding/folders")
 def api_coding_folders():
     return jsonify(coding.folders(VAULT))
+
+
+@app.get("/api/coding/book-projects")
+def api_coding_book_projects():
+    """Projects made from a book (any folder), newest first, for the reader's Code tab."""
+    f = request.args.get("file", "")
+    out = []
+    for rd in (VAULT / "Coding").glob("*/*/README.md"):
+        meta = load(rd).metadata
+        if str(meta.get("from_book") or "") == f:
+            out.append({"dir": rel(rd.parent), "title": str(meta.get("title") or rd.parent.name), "folder": rd.parent.parent.name,
+                        "page": meta.get("book_page"), "language": str(meta.get("language") or ""), "updated": rd.stat().st_mtime})
+    return jsonify(sorted(out, key=lambda x: -x["updated"]))
 
 
 @app.post("/api/coding/folder")
@@ -2472,9 +2505,10 @@ def api_flashcards():
 AUDIO_EXT = {".webm", ".ogg", ".opus", ".m4a", ".mp4", ".wav", ".mp3", ".aac", ".3gp"}
 
 
-def transcribe_audio(path: Path, hint: str = "") -> dict:
+def transcribe_audio(path: Path, hint: str = "", verbatim: bool = False) -> dict:
     """Speech to text on this PC (tools/voice.py: faster-whisper, local, no Claude usage)."""
-    r = subprocess.run(["uv", "run", "-q", str(TOOLS / "voice.py"), "transcribe", str(path), "--hint", hint[:8000]],
+    r = subprocess.run(["uv", "run", "-q", str(TOOLS / "voice.py"), "transcribe", str(path), "--hint", hint[:8000]]
+                       + (["--verbatim"] if verbatim else []),
                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900, cwd=VAULT)
     try:
         return json.loads(r.stdout.strip().splitlines()[-1])
@@ -2512,13 +2546,104 @@ def api_voice_transcribe():
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(data)
     try:
-        out = transcribe_audio(p, speech_hint(request.form.get("hint", "")))
+        out = transcribe_audio(p, speech_hint(request.form.get("hint", "")), request.form.get("verbatim") == "1")
     except (RuntimeError, subprocess.TimeoutExpired) as e:
         p.unlink(missing_ok=True)
         abort(502, f"Couldn't turn the recording into text: {str(e)[-200:]}")
     if not keep:
         p.unlink(missing_ok=True)
     return jsonify(out | {"audio": rel(p) if keep else ""})
+
+
+# ---------------------------------------------------------------- careers: video-interview practice, online tests
+@app.get("/api/careers/questions")
+def api_careers_questions():
+    """The question bank, plus questions tailored to a firm/role (Careers/Tailored questions.md, by a Claude job)."""
+    qs = [{"category": c, "question": q, "assessing": a} for c, q, a in careers.QUESTIONS]
+    f = VAULT / careers.ROOT / "Tailored questions.md"
+    if f.exists():
+        for line in f.read_text(encoding="utf-8").splitlines():
+            m = re.match(r"- \[(.+?)\] (.+?) — (.+)$", line)
+            if m:
+                qs.insert(0, {"category": m[1], "question": m[2], "assessing": m[3], "tailored": True})
+    return jsonify(qs)
+
+
+@app.post("/api/careers/metrics")
+def api_careers_metrics():
+    b = request.get_json()
+    return jsonify(careers.metrics(str(b.get("text", "")), float(b.get("seconds") or 0), float(b.get("limit") or 0)))
+
+
+TAILOR = """Write video-interview practice questions for the student, tailored to: {target}.
+Research the firm and the programme on the web (its careers pages, its stated values/competencies, what its first-round video interviews are known to ask, recent news). Then write 10 questions a candidate could realistically be asked, mixing motivation (why this firm/programme, using real facts about it), competency (teamwork, resilience, leadership…, in the firm's own competency language if it publishes one), and commercial awareness about the firm.
+Append them to `Careers/Tailored questions.md` (create it with a `# Tailored interview questions` heading if missing) under a `## {target} ({date})` heading, one per line, EXACTLY in this format so the hub can read them:
+- [<category>] <question> — <what the interviewer is assessing>
+Reply with the questions and the 3-5 facts about the firm worth knowing before the interview, each with its source link."""
+
+OA = """Write a practice online-assessment test for the student (spring weeks, internships): {kind_name}, {n} questions, {minutes} minutes{firm}.
+Match the real test style (SHL / Cut-e / Talent Q / Cappfinity type). {style}
+Write it as JSON to `{path}` with EXACTLY this shape:
+{{"title": "...", "kind": "{kind}", "minutes": {minutes}, "created": "{date}", "instructions": "<one or two lines, as the real test words them>",
+ "questions": [{{"question": "...", "data": "<optional: the table/passage/scenario as markdown>", "options": ["...", "..."], "answer": "<exactly one of the options>", "explanation": "<why, with the working>"}}]}}
+Questions that share a table or passage repeat it in "data". Make difficulty realistic (some hard), distractors plausible, and every answer unambiguous.
+Then run `python tools/careers.py check "{path}"` and fix anything it reports until it prints OK.{verify}
+Reply in one line: what the test covers. Don't reveal the answers."""
+OA_STYLE = {
+    "numerical": "Each question gives a data table (markdown) or figures and asks a percentage, ratio, change, currency conversion or estimate; 4-5 options; a calculator is allowed.",
+    "verbal": "Each question gives a short business-style passage and a statement; options are exactly [\"True\", \"False\", \"Cannot say\"], judged ONLY on the passage.",
+    "logical": "Text-only inductive/deductive reasoning: number and letter sequences, rules from examples, syllogisms; 4-5 options.",
+    "sjt": "Each question is a realistic workplace scenario for an intern/analyst; options are 4 possible actions; the answer is the MOST effective one, explained against typical firm values (integrity, teamwork, client focus, ownership).",
+}
+
+
+@app.post("/api/careers/tailor")
+def api_careers_tailor():
+    target = " ".join(str(request.get_json().get("target", "")).split())[:120]
+    if not target:
+        abort(400, "Say which firm and programme, e.g. 'Goldman Sachs Spring into Engineering'.")
+    return jsonify({"job": start_job(f"Interview questions: {target[:40]}", TAILOR.format(target=target, date=dt.date.today()),
+                                     kind="careers", context="careers")})
+
+
+@app.post("/api/careers/oa")
+def api_careers_oa():
+    b = request.get_json()
+    kind = str(b.get("kind", ""))
+    if kind not in careers.TEST_KINDS:
+        abort(400, "unknown test type")
+    n, minutes = min(max(int(b.get("n") or 12), 4), 30), min(max(int(b.get("minutes") or 15), 3), 60)
+    firm = " ".join(str(b.get("firm", "")).split())[:80]
+    path = f"Careers/Tests/{dt.datetime.now():%Y-%m-%d %H%M} {careers.TEST_KINDS[kind]}.json"
+    prompt = OA.format(kind_name=careers.TEST_KINDS[kind], kind=kind, n=n, minutes=minutes, path=path, date=dt.date.today(),
+                       firm=f", in the style {firm} uses" if firm else "", style=OA_STYLE[kind],
+                       verify=" For numerical questions, compute every answer with Python before writing it." if kind == "numerical" else "")
+    return jsonify({"job": start_job(f"{careers.TEST_KINDS[kind]} test", prompt, kind="careers", context="careers"), "path": path})
+
+
+@app.get("/api/careers/tests")
+def api_careers_tests():
+    return jsonify(careers.tests(VAULT))
+
+
+@app.get("/api/careers/test")
+def api_careers_test():
+    p = safe_path(request.args["path"])
+    if not (rel(p).startswith("Careers/Tests/") and p.suffix == ".json" and p.exists()):
+        abort(404)
+    return jsonify(careers.public(json.loads(p.read_text(encoding="utf-8"))))
+
+
+@app.post("/api/careers/test/submit")
+def api_careers_test_submit():
+    b = request.get_json()
+    p = safe_path(str(b["path"]))
+    if not (rel(p).startswith("Careers/Tests/") and p.suffix == ".json" and p.exists()):
+        abort(404)
+    r = careers.mark(VAULT, rel(p), list(b.get("answers") or []), float(b.get("seconds") or 0))
+    t = json.loads(p.read_text(encoding="utf-8"))
+    record("careers", f"{careers.TEST_KINDS.get(t['kind'], t['kind'])} test: {r['score']}% ({len(r['review'])} questions)", r["note"])
+    return jsonify(r)
 
 
 CARD_CHECK_SCHEMA = {"type": "object", "required": ["verdict", "grade", "feedback"], "properties": {
@@ -2793,6 +2918,8 @@ def api_chat():
         note = rel(roadmap_note(str(d["note_task"]), create=True))
     elif d.get("note_teachback"):   # a teach-back: kept in Teach-backs/<Topic>.md, linked to the topic's note
         note = rel(teachback_note(str(d["note_teachback"])))
+    elif d.get("note_interview"):   # an interview answer: kept in Careers/Interview practice/
+        note = rel(careers.interview_note(VAULT, str(d["note_interview"])[:200]))
     elif str(d.get("note") or "").startswith(("Projects/", "Coding/", "Library/Notes/")) and str(d["note"]).endswith(".md"):
         note = rel(safe_path(str(d["note"])))
     if note and note.startswith("Coding/"):   # a practice problem: the coach starts from its Obsidian note + coding profile
