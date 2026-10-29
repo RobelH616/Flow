@@ -1177,6 +1177,7 @@ async function pageCode() {
       : !x.problem_url && Object.keys(done).length ? `<div class="card"><h2>Done</h2><ul class="list small">${Object.entries(done).map(([k, v]) => `<li><span>${esc(v.title || k)}</span><span class="faint">${agoText(v.at)}</span></li>`).join("")}</ul></div>` : ""}`; };
   const navItem = (k, n, count, ok) => `<button class="${k === cur ? "on" : ""}${ok ? "" : " off"}" data-tab-cp="${k}">${esc(n)}${count ? `<span>${count}</span>` : ""}</button>`;
   const body = {
+    algo: () => "",   // filled by algoPanel (static/algo.js)
     course: () => { const mine = ps.filter((p) => lang === "all" || (p.language || "").toLowerCase().startsWith(lang));
       return `<div class="cols"><div class="card"><h2>Your course problems</h2><ul class="list">${mine.map((p) => `
         <li><div><a href="#/problem?dir=${encodeURIComponent(p.dir)}">${esc(p.name)}</a><div class="small faint">${esc(p.module)} · ${esc(p.language)} · level ${esc(p.level)}</div></div>
@@ -1227,12 +1228,13 @@ async function pageCode() {
     <div class="code-bar"><span class="small faint">Language</span><div class="seg" aria-label="Language">${LANGS.map(([k, n]) => `<button class="${k === lang ? "on" : ""}" data-lang="${k}">${n}</button>`).join("")}</div></div>
     <div class="code-layout">
       <nav class="code-nav" aria-label="Practice sources">
-        ${[["course", "Course problems", ps.length], ["leetcode", "LeetCode", siteCount("leetcode")]].map(([k, n, x]) => navItem(k, n, x, true)).join("")}
+        ${[["course", "Course problems", ps.length], ["algo", "Algorithms", ""], ["leetcode", "LeetCode", siteCount("leetcode")]].map(([k, n, x]) => navItem(k, n, x, true)).join("")}
         ${GROUPS.map(([g, ids]) => `<div class="code-nav-h">${g}</div>` + ids.filter((id) => SITE_BY[id]).map((id) => navItem(id, SITE_BY[id].name, siteCount(id), fits(SITE_BY[id].langs))).join("")).join("")}
         <div class="code-nav-h">You</div>${navItem("folders", "My folders", folders.length, true)}${navItem("tracker", "Tracker", c.tracker.length, true)}${navItem("github", "GitHub", "", true)}
       </nav>
       <div id="cp-body">${body[cur] ? body[cur]() : SITE_BY[cur] ? sitePage(SITE_BY[cur]) : body.course()}</div></div></div>`;
   const root = $("#cp-root");
+  if (cur === "algo") algoPanel($("#cp-body"));   // static/algo.js: trace + complexity questions
   $$("[data-tab-cp]").forEach((b) => (b.onclick = () => { store.set("code-tab", b.dataset.tabCp); location.hash = `#/code?tab=${b.dataset.tabCp}`; }));
   $$("[data-lang]").forEach((b) => (b.onclick = () => { store.set("code-lang", b.dataset.lang); route(); }));
   $("#cp-save").onclick = async () => {

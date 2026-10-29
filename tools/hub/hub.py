@@ -54,6 +54,7 @@ import roadmap  # noqa: E402  (the master's roadmap checklist in Progress/Roadma
 import library  # noqa: E402  (the student's own books in Library/)
 import coding  # noqa: E402  (LeetCode & other practice sites, synced from public profiles)
 import gitpub  # noqa: E402  (projects on GitHub)
+import algo_practice  # noqa: E402  (trace and complexity questions marked by running the lecture code)
 import modules as unit_registry  # noqa: E402  (units added with tools/new_module.py; hub.py has its own modules())
 import problem_lists  # noqa: E402  (every problem on each practice site, grouped)
 import game  # noqa: E402  (XP, levels, streak and the growing world, from real work)
@@ -2737,6 +2738,29 @@ def api_voice_transcribe():
     if not keep:
         p.unlink(missing_ok=True)
     return jsonify(out | {"audio": rel(p) if keep else ""})
+
+
+# ---------------------------------------------------------------- algorithms: trace and complexity questions
+@app.post("/api/algo/new")
+def api_algo_new():
+    """A trace or complexity question with its answer computed from the lecture code (kept here, not sent)."""
+    b = request.get_json(force=True) or {}
+    kind = b.get("kind") if b.get("kind") in ("trace", "growth") else "trace"
+    alg = b.get("alg") if b.get("alg") in algo_practice.CONCEPTS else None
+    return jsonify(algo_practice.new_question(VAULT, kind, alg))
+
+
+@app.post("/api/algo/check")
+def api_algo_check():
+    b = request.get_json(force=True) or {}
+    try:
+        steps = [s for s in str(b.get("steps", "")).splitlines() if s.strip()]
+        r = algo_practice.mark(VAULT, str(b["id"]), steps, str(b.get("answer", "")), str(b.get("confidence", "")),
+                               float(b["seconds"]) if b.get("seconds") else None)
+    except (KeyError, FileNotFoundError):
+        abort(404, "That question was already answered or doesn't exist: get a new one.")
+    record("algorithms", f"Algorithms practice: {r['marks']}/{r['of']}", algo_practice.LOG, ("dsa",))
+    return jsonify(r)
 
 
 # ---------------------------------------------------------------- careers: video-interview practice, online tests
