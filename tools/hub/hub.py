@@ -495,6 +495,8 @@ INTERRUPTED = ("This stopped before finishing because the Study Hub was closed o
 
 
 def save_jobs():
+    if "pytest" in sys.modules:   # tests never write the student's real job list
+        return
     with LOCK:
         recent = dict(sorted(JOBS.items(), key=lambda kv: kv[1]["started"])[-80:])
         JOBS_FILE.write_text(json.dumps(recent, indent=1), encoding="utf-8")
@@ -3118,7 +3120,9 @@ def api_upload():
     return jsonify({"saved": saved})
 
 
-restore_jobs()
+# The tests import this module: they must never pick up (and finish writing) the student's real running jobs
+if not os.environ.get("PYTEST_CURRENT_TEST") and "pytest" not in sys.modules:
+    restore_jobs()
 
 
 # ---------------------------------------------------------------- main
