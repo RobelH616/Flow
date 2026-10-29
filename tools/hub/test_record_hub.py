@@ -239,3 +239,19 @@ def test_careers_interview_and_online_tests(tmp_path, monkeypatch):
     assert r["path"].endswith("Verbal reasoning.json") and '"True", "False", "Cannot say"' in jobs["prompt"]
     assert client.post("/api/careers/oa", json={"kind": "nope"}).status_code == 400
     assert "interview" in hub.TUTOR_MODES
+
+
+def test_cancel_stops_a_job_and_saves_nothing(tmp_path, monkeypatch):
+    vault(tmp_path, monkeypatch)
+    saved = []
+    monkeypatch.setattr(hub, "append_chat_transcript", lambda job: saved.append(job))
+    monkeypatch.setattr(hub.HISTORY, "checkpoint", lambda msg: None)
+    monkeypatch.setattr(hub.HISTORY, "changed", lambda a, b: [])
+    job = {"id": "jx", "title": "oops", "kind": "chat", "status": "running", "started": 1, "pid": None, "result": "",
+           "log": [], "on_done": "append_chat_transcript", "ended_ok": True}
+    monkeypatch.setitem(hub.JOBS, "jx", job)
+    assert client.post("/api/job/jx/cancel", json={}).get_json()["ok"]
+    hub.finish(job)
+    assert job["status"] == "cancelled" and saved == []           # no transcript, no journal line
+    assert client.post("/api/job/jx/cancel", json={}).get_json() == {"ok": False, "status": "cancelled"}
+    assert hub.model_for({"kind": "chat"}) == "sonnet" and hub.model_for({"kind": "paper_full"}) == "opus"
