@@ -109,7 +109,7 @@ def crawl(site: str, max_pages: int = 40, depth: int = 2, get=_get) -> dict[str,
             path = unquote(p.path).lower()
             if any(h in p.netloc for h in LOGIN_HOSTS):
                 if path.endswith(FILE_EXT):
-                    login.add(u.replace("/:b:/r/", "/").split("?")[0])
+                    login.add(re.sub(r"/:[a-z]:/r/", "/", u).split("?")[0])   # SharePoint share forms (:b: file, :f: folder)
             elif path.endswith(FILE_EXT) and not path.endswith(SITE_ASSETS):
                 public.add(u.split("?")[0])   # a file the unit's own page links to, wherever it's hosted
             elif p.netloc == base.netloc and p.path.startswith(prefix) and d < depth and                     (path.endswith((".html", ".htm", "/")) or "." not in path.rsplit("/", 1)[-1]):

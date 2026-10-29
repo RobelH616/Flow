@@ -90,3 +90,9 @@ def test_crawl_follows_site_pages_and_splits_login_files():
 def test_github_repo_detection():
     assert modules.github_repo("https://github.com/cs-uob/COMS10018") == "https://github.com/cs-uob/COMS10018.git"
     assert modules.github_repo("https://cs-uob.github.io/COMS10018/") is None
+
+
+def test_sharepoint_share_links_are_normalised():
+    page = '<a href="https://uob.sharepoint.com/:f:/r/teams/T/Class%20Materials/la/l1.pdf?d=x">a</a>'
+    found = modules.crawl("https://u.github.io/C/", get=lambda u: page.encode())
+    assert found["login"] == ["https://uob.sharepoint.com/teams/T/Class%20Materials/la/l1.pdf"]
