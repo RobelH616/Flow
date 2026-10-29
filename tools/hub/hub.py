@@ -649,6 +649,9 @@ FAST_KINDS = {"chat", "hint", "followup", "check", "teach"}
 
 
 def model_for(job: dict) -> str:
+    """"Deeper answer" (the switch by Send) puts a message back on Opus, fact checks included."""
+    if job.get("deep"):
+        return MODEL
     return os.environ.get("HUB_MODEL") or ("sonnet" if job.get("kind") in FAST_KINDS else MODEL)
 
 
@@ -668,8 +671,10 @@ def launch(job_id: str):
     flags = (0x00000008 | 0x00000200) if os.name == "nt" else 0  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     try:
         with (JOB_LOGS / f"{job_id}.jsonl").open("w", encoding="utf-8") as out:
+            # a deeper answer's lecture fact checks (ask_course.py, run by Claude) use Opus too
+            env = os.environ | ({"STUDY_FACT_MODEL": MODEL} if job.get("deep") else {})
             proc = subprocess.Popen(cmd, cwd=VAULT, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                    creationflags=flags, start_new_session=os.name != "nt")
+                                    creationflags=flags, start_new_session=os.name != "nt", env=env)
         job["pid"] = proc.pid
         save_jobs()
         follow(job_id)
@@ -3099,7 +3104,7 @@ def api_chat():
         prompt = practice_log.context(VAULT, ws) + PRACTICE_COACH.format(dir=rel(ws)) + prompt
     jid = start_job(msg[:60], prompt, kind="chat", context=f"chat:{chat_id}", resume=resume,
                     system="tutor", chat_id=chat_id, on_done="append_chat_transcript",
-                    extra={"user_message": msg, "note": note})
+                    extra={"user_message": msg, "note": note, "deep": bool(d.get("deep"))})
     first = prev[0] if prev else None
     JOBS[jid]["chat_file"] = first["chat_file"] if first else f"{dt.datetime.now():%Y-%m-%d %H%M} {slug(msg, 40)}"
     JOBS[jid]["user_message"] = msg
@@ -3133,7 +3138,7 @@ def api_job_followup(jid):
              "edit their files unless they've attempted it and say 'show solution'. If they show they've understood or "
              "fixed something themselves, record skill evidence as before.)\n\n")
     new = start_job(f"Follow-up: {q[:50]}", rules + q, kind="followup", context=j.get("context", ""),
-                    resume=j.get("session_id"), extra={"user_message": q, "parent": jid})
+                    resume=j.get("session_id"), extra={"user_message": q, "parent": jid, "deep": bool(j.get("deep"))})
     return jsonify({"job": new})
 
 
@@ -3165,7 +3170,7 @@ def api_job_retry(jid):
         return api_sync()
     new = start_job(j["title"], j["prompt"], j["kind"], j.get("context", ""), resume=j.get("resume"),
                     system=j.get("system"), chat_id=j.get("chat_id"), on_done=j.get("on_done"),
-                    extra={k: j[k] for k in ("user_message", "chat_file", "tools") if k in j})
+                    extra={k: j[k] for k in ("user_message", "chat_file", "tools", "deep") if k in j})
     j["retried_as"] = new
     save_jobs()
     return jsonify({"job": new})

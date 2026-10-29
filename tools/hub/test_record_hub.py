@@ -255,3 +255,19 @@ def test_cancel_stops_a_job_and_saves_nothing(tmp_path, monkeypatch):
     assert job["status"] == "cancelled" and saved == []           # no transcript, no journal line
     assert client.post("/api/job/jx/cancel", json={}).get_json() == {"ok": False, "status": "cancelled"}
     assert hub.model_for({"kind": "chat"}) == "sonnet" and hub.model_for({"kind": "paper_full"}) == "opus"
+
+
+def test_deeper_answer_switch_uses_opus(tmp_path, monkeypatch):
+    vault(tmp_path, monkeypatch)
+    jobs = []
+    monkeypatch.setattr(hub, "start_job", lambda title, prompt, **kw: jobs.append(kw) or "j1")
+    monkeypatch.setitem(hub.JOBS, "j1", {})
+    monkeypatch.setattr(hub, "upcoming_deadlines", lambda m: [])
+    monkeypatch.setattr(hub, "modules", lambda: [])
+    client.post("/api/chat", json={"message": "prove it", "deep": True})
+    client.post("/api/chat", json={"message": "quick one"})
+    assert jobs[0]["extra"]["deep"] is True and jobs[1]["extra"]["deep"] is False
+    assert hub.model_for({"kind": "chat", "deep": True}) == "opus" and hub.model_for({"kind": "chat"}) == "sonnet"
+    monkeypatch.setitem(hub.JOBS, "p1", {"id": "p1", "context": "chat:x", "session_id": "s", "deep": True})
+    client.post("/api/job/p1/followup", json={"question": "why?"})
+    assert jobs[-1]["extra"]["deep"] is True        # a follow-up on a deeper answer stays deep

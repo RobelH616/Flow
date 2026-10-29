@@ -1448,7 +1448,7 @@ async function pageTutor() {
   view.innerHTML = `<div class="head"><h1>Tutor</h1><div class="row"><select id="t-mode" aria-label="Tutor mode">${MODES.map(([k, l]) => `<option value="${k}" ${k === mode ? "selected" : ""}>${l}</option>`).join("")}</select><select id="t-module">${moduleOptions(mod)}</select><a class="btn ghost" href="#/teachback" title="Teach a topic out loud and get feedback">${icon("mic", 14)} Teach it back</a><button id="newchat">New chat</button></div></div>
     <p class="small muted" style="margin-top:-6px">Checks your Obsidian notes and past mistakes first, checks exact course content against your lecture files (with page numbers), then teaches and quizzes you. Every chat is saved in <em>Chats/</em> in Obsidian.</p>
     <div class="chat" id="chat"></div>
-    <div class="composer"><textarea id="cmsg" rows="1" placeholder="Ask anything, e.g. 'quiz me on K-maps' or 'why is my overflow answer wrong' (or press the mic and talk it through)"></textarea><span class="mic-slot" id="t-mic"></span><button class="primary" id="csend">Send</button></div>`;
+    <div class="composer"><textarea id="cmsg" rows="1" placeholder="Ask anything, e.g. 'quiz me on K-maps' or 'why is my overflow answer wrong' (or press the mic and talk it through)"></textarea><span class="mic-slot" id="t-mic"></span>${deepSwitch("t-deep")}<button class="primary" id="csend">Send</button></div>`;
   // speaking sends straight away (Cancel on the reply takes it back)
   attachMic($("#t-mic"), $("#cmsg"), { hint: () => $("#t-module").value, after: () => send() });
   const chat = $("#chat");
@@ -1469,7 +1469,7 @@ async function pageTutor() {
     const module = $("#t-module").value; store.set("tutor-module", module);
     const me = addMe(m);
     const md = $("#t-mode").value; store.set("tutor-mode", md);
-    const r = await api("/api/chat", { message: m, chat_id: chatId, module, mode: md });
+    const r = await api("/api/chat", { message: m, chat_id: chatId, module, mode: md, deep: deepOn("t-deep") });
     chatId = r.chat_id; store.set("chat-id", chatId);
     const bot = addBot(r.job, () => { me.remove(); bot.remove(); $("#cmsg").value = m; $("#cmsg").focus(); toast("Cancelled: edit it and send again"); });
     window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
@@ -1730,13 +1730,18 @@ async function pageSkills() {
 // ---------------------------------------------------------------- Embedded chat: one remembered thread per task/project
 // opts: key (what the thread belongs to), mode (tutor mode), about() → context sent with each message, starters, placeholder,
 //   noteTask (roadmap task text: the chat is also kept in that task's Obsidian note) or note (a project's notes.md)
+// "Deeper answer": this message (and its lecture fact checks) on Opus instead of the faster Sonnet. Remembered.
+const deepSwitch = (id) => `<label class="deep-sw" title="Deeper answer: the most capable model (Opus) answers and checks the lecture facts. Slower (roughly twice as long); best for hard questions, proofs and stubborn misconceptions">
+  <input type="checkbox" class="deep-in" ${id ? `id="${id}"` : ""} ${store.get("deep-answer", false) ? "checked" : ""} onchange="store.set('deep-answer', this.checked)"><span>Deeper</span></label>`;
+const deepOn = (id, scope) => !!(id ? document.getElementById(id) : $(".deep-in", scope))?.checked;
+
 async function chatPanel(el, opts) {
   const threads = store.get("threads", {});
   let chatId = threads[opts.key] || null;
   el.innerHTML = `<div class="cp"><div class="cp-msgs"></div>
     <div class="cp-starters">${(opts.starters || []).map((s) => `<button class="ghost small" data-s="${esc(s)}">${esc(s)}</button>`).join("")}</div>
     ${opts.micBig ? '<div class="cp-bigmic"></div>' : ""}
-    <div class="composer cp-comp"><textarea rows="1" placeholder="${esc(opts.placeholder || "Ask anything…")}"></textarea><span class="mic-slot"></span><button class="primary cp-send">Send</button></div></div>`;
+    <div class="composer cp-comp"><textarea rows="1" placeholder="${esc(opts.placeholder || "Ask anything…")}"></textarea><span class="mic-slot"></span>${deepSwitch()}<button class="primary cp-send">Send</button></div></div>`;
   const msgs = $(".cp-msgs", el), ta = $("textarea", el);
   // speak instead of typing; with micKeep the recording is kept in Recordings/ and linked from the message
   const micOpts = { keep: !!opts.micKeep, label: opts.micLabel, hint: opts.micHint || opts.module || "" };
@@ -1755,7 +1760,7 @@ async function chatPanel(el, opts) {
     ta.value = ""; $(".empty", msgs)?.remove();
     const me = addMe(m);
     const about = opts.about ? await opts.about() : "";
-    const r = await api("/api/chat", { message: m, chat_id: chatId, module: opts.module || "", mode: opts.mode || "project", about, note_task: opts.noteTask || "", note: opts.note || "", note_teachback: opts.noteTeachback || "", note_interview: opts.noteInterview || "" });
+    const r = await api("/api/chat", { message: m, chat_id: chatId, module: opts.module || "", mode: opts.mode || "project", about, note_task: opts.noteTask || "", note: opts.note || "", note_teachback: opts.noteTeachback || "", note_interview: opts.noteInterview || "", deep: deepOn(null, el) });
     if (!chatId) { chatId = r.chat_id; const t = store.get("threads", {}); t[opts.key] = chatId; store.set("threads", t); }
     const bot = addBot(r.job, () => { me.remove(); bot.remove(); ta.value = m; ta.focus(); toast("Cancelled: edit it and send again"); });
     msgs.scrollTop = msgs.scrollHeight;
