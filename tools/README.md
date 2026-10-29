@@ -72,6 +72,7 @@
 | pdf.js (cdnjs) | 3.11.174 | Apache-2.0 | the hub book reader | PDFs open in the browser viewer instead |
 | faster-whisper + Whisper small.en model (via `uv run tools/voice.py`; model ~460 MB in the Hugging Face cache) | 1.2 / small.en | MIT / MIT | speech to text on this PC (spoken answers, teach-backs) | delete the cache folder; typing still works |
 | PyAV, wordfreq (same environment) | 16+ / 3.x | BSD / Apache-2.0 (data CC-BY-SA) | decoding recordings; picking the course words to prime the model with | — |
+| kepano/obsidian-skills (in `.claude/skills/`, commit 3ccff53, 2026-09-15) | 1.0.1 | MIT | Claude writes valid Obsidian Markdown, Bases and Canvas; Obsidian CLI | delete the six skill folders |
 | fastembed + BAAI/bge-small-en-v1.5 | 0.4+ / v1.5 | Apache-2.0 / MIT | meaning-based page search (local, CPU) | keyword search alone still works |
 | sympy | 1.13+ | BSD | computing exact answers (logic, K-maps, numbers, relations, sets) | — |
 | genanki | 0.13+ | MIT | Anki export | — |
