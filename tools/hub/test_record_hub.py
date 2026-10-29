@@ -173,7 +173,7 @@ def test_voice_transcribe_check_and_teachback(tmp_path, monkeypatch):
     import io
     v = vault(tmp_path, monkeypatch)
     heard = []
-    monkeypatch.setattr(hub, "transcribe_audio", lambda p, hint="": heard.append((p.exists(), hint)) or {"text": "overflow is when the sign flips", "seconds": 3.0})
+    monkeypatch.setattr(hub, "transcribe_audio", lambda p, hint="", verbatim=False: heard.append((p.exists(), hint)) or {"text": "overflow is when the sign flips", "seconds": 3.0})
     r = client.post("/api/voice/transcribe", data={"audio": (io.BytesIO(b"fake"), "recording.webm"), "hint": "Overflow"},
                     content_type="multipart/form-data").get_json()
     assert r["text"].startswith("overflow") and r["audio"] == "" and heard == [(True, "Overflow || ")]   # topic, then course vocabulary
@@ -200,3 +200,42 @@ def test_voice_transcribe_check_and_teachback(tmp_path, monkeypatch):
     day = (v / "Journal" / f"{dt.date.today()}.md").read_text(encoding="utf-8")
     assert "Taught Overflow out loud" in day and "#skill/explaining" in day
     assert "teachback" in hub.TUTOR_MODES
+
+
+def test_careers_interview_and_online_tests(tmp_path, monkeypatch):
+    import careers
+    v = vault(tmp_path, monkeypatch)
+    m = careers.metrics("Um so I led the team, like, you know, we built it and uh it worked", 30, limit=120)
+    assert m["fillers"] == {"um": 1, "uh": 1, "like": 1, "you know": 1} and m["used_time"] == 25 and m["wpm"] == 32 and m["pace"] == "too slow"
+    qs = client.get("/api/careers/questions").get_json()
+    assert len(qs) == len(careers.QUESTIONS) and all(q["assessing"] for q in qs)
+    (v / "Careers").mkdir()
+    (v / "Careers" / "Tailored questions.md").write_text("# T\n\n## X (2026-10-27)\n- [motivation] Why X? — knowledge of X\n", encoding="utf-8")
+    assert client.get("/api/careers/questions").get_json()[0] == {"category": "motivation", "question": "Why X?", "assessing": "knowledge of X", "tailored": True}
+    t = {"title": "Numerical 1", "kind": "numerical", "minutes": 10, "questions": [
+        {"question": "2+2?", "options": ["3", "4"], "answer": "4", "explanation": "sum"},
+        {"question": "10% of 50?", "data": "| a |\n|---|\n| 50 |", "options": ["5", "10"], "answer": "5", "explanation": "0.1 x 50"}]}
+    assert careers.check(t) == [] and careers.check({**t, "questions": [{**t["questions"][0], "answer": "7"}]})
+    (v / "Careers" / "Tests").mkdir()
+    (v / "Careers" / "Tests" / "n1.json").write_text(json.dumps(t), encoding="utf-8")
+    pub = client.get("/api/careers/test?path=Careers/Tests/n1.json").get_json()
+    assert "answer" not in json.dumps(pub) and "explanation" not in json.dumps(pub) and pub["questions"][1]["data"]
+    r = client.post("/api/careers/test/submit", json={"path": "Careers/Tests/n1.json", "answers": ["4", "10"], "seconds": 75}).get_json()
+    assert r["score"] == 50 and not r["review"][1]["right"] and "**5**" in (v / r["note"]).read_text(encoding="utf-8")
+    assert client.get("/api/careers/tests").get_json()[0]["best"] == 50
+    assert "Numerical reasoning test: 50%" in (v / "Journal" / f"{dt.date.today()}.md").read_text(encoding="utf-8")
+    assert client.get("/api/careers/test?path=Progress/Roadmap.md").status_code == 404
+    jobs = {}
+    monkeypatch.setattr(hub, "start_job", lambda title, prompt, **kw: jobs.update(kw, prompt=prompt) or "j1")
+    monkeypatch.setitem(hub.JOBS, "j1", {})
+    monkeypatch.setattr(hub, "upcoming_deadlines", lambda m: [])
+    monkeypatch.setattr(hub, "modules", lambda: [])
+    client.post("/api/chat", json={"message": "Question: Tell me about yourself...", "mode": "interview", "note_interview": "Tell me about yourself."})
+    note = jobs["extra"]["note"]
+    assert note.startswith("Careers/Interview practice/") and note.endswith("Tell me about yourself.md")
+    hub.append_chat_transcript({"note": note, "result": "Structure 3/5...", "user_message": "Question: ...", "chat_file": "c"})
+    assert "**Feedback:** Structure 3/5" in (v / note).read_text(encoding="utf-8")
+    r = client.post("/api/careers/oa", json={"kind": "verbal", "n": 10, "minutes": 12}).get_json()
+    assert r["path"].endswith("Verbal reasoning.json") and '"True", "False", "Cannot say"' in jobs["prompt"]
+    assert client.post("/api/careers/oa", json={"kind": "nope"}).status_code == 400
+    assert "interview" in hub.TUTOR_MODES
