@@ -1011,6 +1011,121 @@ def api_lecture_studied():
     return jsonify({"ok": True, "studied": when})
 
 
+# ---------------------------------------------------------------- the week, day by day, with what each lecture taught
+# first match wins: a lab's _s is its solution, not slides
+FILE_KINDS = [(r"^lab-\d\d_s$|_solutions$|^answer", "solutions"), (r"^lab|lab$", "lab"), (r"_questions$|^sheet|^w\d\d-", "worksheet"),
+              (r"_s$|slides", "slides"), (r"_n$|notes", "notes"), (r"^chap", "chapter")]
+
+
+def file_kind(p: Path) -> str:
+    if p.suffix.lower() in (".hs", ".c", ".h", ".v", ".sh", ".sql"):
+        return "code"
+    stem = p.stem.lower()
+    return next((k for rx, k in FILE_KINDS if re.search(rx, stem)), "notes" if p.suffix.lower() == ".pdf" else "file")
+
+
+def lecture_files(module: str, lec: dict) -> list[dict]:
+    """The lecturers' files a lecture note was made from (its `source:` names them in words), as slides, notes,
+    worksheets, labs, code: what was taught that day, to open from the timetable."""
+    post = load(VAULT / lec["path"])
+    src = str(post.get("source") or "")
+    tokens = {t.lower() for t in re.findall(r"[\w-]+(?:\.[\w-]+)*\.(?:pdf|hs|c|md|v|sh|sql)\b", src)}   # COMS10016_13.pdf, TypesBP.hs
+    tokens |= {t.lower() for t in re.findall(r"'([^']+)'", src)}
+    for base, a, b in re.findall(r"\b((?:lec|lab)-\d\d(?:-\d)?)_(\w)/_(\w)\b", src):   # lec-05-1_s/_n → both
+        tokens |= {f"{base}_{a}".lower(), f"{base}_{b}".lower()}
+    tokens |= {t.lower() for t in re.findall(r"\b((?:lec|lab|chap)-[\w-]+)\b", src)}
+    for a, b in re.findall(r"\b(sheet\d\d)/(answer\d\d)\b", src):
+        tokens |= {a.lower(), b.lower()}
+    tokens |= {t.lower() for t in re.findall(r"\b[A-Za-z][\w-]{7,}\b", src)}   # a bare file name: StructuralInductiveProofs
+    tokens = {t.strip(" .") for t in tokens if t.strip(" .")}
+    out, seen = [], set()
+    for f in sorted((VAULT / "Modules" / module / "Sources").rglob("*")):
+        if not f.is_file() or ".bundles" in f.parts or "Dyslexic" in f.name or f.suffix.lower() not in (".pdf", ".md", ".hs", ".c", ".v", ".sh", ".sql"):
+            continue
+        if f.name.lower() in tokens or f.stem.lower() in tokens or f.name.lower().removesuffix(".pdf") in tokens:
+            if f.name not in seen:
+                seen.add(f.name)
+                out.append({"name": f.name, "path": rel(f), "kind": file_kind(f)})
+    for w in worksheets_for(module, lec["name"]):   # Maths A: the lecture's worksheet (+ solutions)
+        out.append({"name": Path(w["path"]).name, "path": w["path"], "kind": "worksheet"})
+        if w.get("solutions"):
+            out.append({"name": Path(w["solutions"]).name, "path": w["solutions"], "kind": "solutions"})
+    order = ["slides", "notes", "chapter", "worksheet", "lab", "solutions", "code", "file"]
+    return sorted(out, key=lambda x: (order.index(x["kind"]), x["name"]))
+
+
+MODULE_WORDS = {"Mathematics A": ("maths", "math"), "Software Tools": ("software tools",),
+                "Computer Architecture": ("comp arch", "computer architecture", "architecture"),
+                "Imperative and Functional Programming": ("ifp", "imperative", "functional", "haskell")}
+
+
+def module_of(text: str) -> str:
+    t = text.lower()
+    return next((m for m, words in MODULE_WORDS.items() if any(re.search(rf"\b{re.escape(w)}\b", t) for w in words)), "")
+
+
+@app.get("/api/week")
+def api_week():
+    """One teaching week, day by day: classes (timetable), and each lecture given that day with its slides, notes
+    and worksheets; lectures whose day the unit doesn't publish are listed for the week. Also kept in Obsidian as
+    Timetable/Week NN.md, for reference later."""
+    wk = int(request.args.get("week") or schedule.teaching_week())
+    wk = min(max(wk, 1), schedule.TB1_WEEKS)
+    start = schedule.week_start(wk)
+    tt = timetable.week(VAULT)
+    days = [{"date": str(start + dt.timedelta(days=i)), "dow": timetable.DAYS[i], "lectures": [],
+             "blocks": [b | {"module": module_of(b["what"])} for b in tt["blocks"] if b["day"] == timetable.DAYS[i]]} for i in range(7)]
+    undated = []
+    for m in modules():
+        for l in lectures(m["name"]):
+            if l["term"] == "TB2" or l["week"] is None or int(l["week"]) != wk:
+                continue
+            day, exact = schedule.lecture_day(m["name"], l)
+            item = {"module": m["name"], "name": l["name"], "path": l["path"], "title": l["title"], "studied": l["studied"],
+                    "files": lecture_files(m["name"], l)}
+            if exact and day:
+                d = next((x for x in days if x["date"] == day), None)
+                (d["lectures"] if d else undated).append(item)
+            else:
+                undated.append(item)
+    out = {"week": wk, "now": schedule.teaching_week(), "from": str(start), "to": str(start + dt.timedelta(days=4)),
+           "reading": wk == schedule.READING_WEEK, "days": days, "undated": undated, "max": schedule.TB1_WEEKS}
+    try:
+        week_note(out)
+    except OSError:
+        pass
+    return jsonify(out)
+
+
+def week_note(w: dict) -> None:
+    """Timetable/Week NN.md: the week as an Obsidian note (classes, and each day's lecture material, linked)."""
+    lines = ["---", "tags: [timetable]", f"week: {w['week']}", f"from: {w['from']}", "---",
+             f"# Week {w['week']} · {dt.date.fromisoformat(w['from']):%d %b} – {dt.date.fromisoformat(w['to']):%d %b %Y}", ""]
+    if w["reading"]:
+        lines += ["> [!note] Reading week: no lectures, labs or problem classes.", ""]
+    link = lambda p: f"[[{p}|{Path(p).name}]]"  # noqa: E731
+    for d in w["days"]:
+        if not (d["lectures"] or (d["blocks"] and not w["reading"])) or d["dow"] in ("Sat", "Sun") and not d["lectures"]:
+            continue
+        lines.append(f"## {d['dow']} {dt.date.fromisoformat(d['date']):%d %b}")
+        if not w["reading"]:
+            lines += [f"- {b['time']} {b['what']}" + (f" ({b['where']})" if b.get("where") else "") for b in d["blocks"]]
+        for l in d["lectures"]:
+            lines.append(f"- **[[{Path(l['path']).with_suffix('').as_posix()}|{l['name']}]]** ({l['module']})")
+            lines += [f"    - {f['kind']}: {link(f['path'])}" for f in l["files"]]
+        lines.append("")
+    if w["undated"]:
+        lines += ["## This week (day not on the unit site)"]
+        for l in w["undated"]:
+            lines.append(f"- **[[{Path(l['path']).with_suffix('').as_posix()}|{l['name']}]]** ({l['module']})")
+            lines += [f"    - {f['kind']}: {link(f['path'])}" for f in l["files"]]
+    n = VAULT / "Timetable" / f"Week {w['week']:02d}.md"
+    text = "\n".join(lines) + "\n"
+    if not n.exists() or n.read_text(encoding="utf-8") != text:
+        n.parent.mkdir(exist_ok=True)
+        n.write_text(text, encoding="utf-8")
+
+
 @app.route("/api/timetable", methods=["GET", "POST"])
 def api_timetable():
     """The student's week (Progress/Timetable.md): uni classes the units publish + their own study blocks."""

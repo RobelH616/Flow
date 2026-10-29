@@ -73,3 +73,35 @@ def test_reader_remembers_the_page_and_writes_reading_progress(tmp_path, monkeyp
     assert next(x for x in client.get("/api/library").get_json() if x["file"] == "Deep Learning.pdf")["page"] == 42
     assert "**Understanding Deep Learning**: page 42 of 500 (8%)" in (tmp_path / "Progress" / "Reading.md").read_text(encoding="utf-8")
     assert client.post("/api/library/position", json={"file": "nope.pdf", "page": 1, "pages": 1}).status_code == 404
+
+
+def test_week_view_puts_each_lectures_files_on_its_day(tmp_path, monkeypatch):
+    monkeypatch.setattr(hub, "VAULT", tmp_path)
+    m = "Mathematics A"
+    (tmp_path / "Modules" / m / "Sources" / "Notes").mkdir(parents=True)
+    (tmp_path / "Modules" / m / "Sources" / "Worksheets").mkdir(parents=True)
+    (tmp_path / "Modules" / m / "_Overview.md").write_text("---\ncode: X\n---\n", encoding="utf-8")
+    for f in ("Notes/09-functions.pdf", "Notes/09-functions_slides.pdf", "Notes/10-relations.pdf",
+              "Worksheets/w09-functions_questions.pdf", "Worksheets/w09-functions_solutions.pdf"):
+        (tmp_path / "Modules" / m / "Sources" / f).write_bytes(b"%PDF")
+    lecture(tmp_path, m, "09-functions Functions", week=5, term="TB1", released="2026-10-19", order='"05"',
+            source="\"the sources named '09-functions.pdf' and '09-functions_slides.pdf'\"")
+    ca = "Computer Architecture"
+    (tmp_path / "Modules" / ca / "Sources" / "Labs").mkdir(parents=True)
+    (tmp_path / "Modules" / ca / "_Overview.md").write_text("---\ncode: Y\n---\n", encoding="utf-8")
+    for f in ("lec-05-1_s.pdf", "lec-05-1_n.pdf", "Labs/lab-05_q.pdf", "Labs/lab-05_s.pdf"):
+        (tmp_path / "Modules" / ca / "Sources" / f).write_bytes(b"%PDF")
+    lecture(tmp_path, ca, "L05 Verilog", week=5, term="TB1", order='"05"', source="\"week 5 lectures: sources lec-05-1_s/_n, plus lab-05_q, lab-05_s\"")
+    w = client.get("/api/week?week=5").get_json()
+    mon = w["days"][0]
+    assert mon["date"] == "2026-10-19" and [l["name"] for l in mon["lectures"]] == ["09-functions Functions"]
+    kinds = {f["name"]: f["kind"] for f in mon["lectures"][0]["files"]}
+    assert kinds == {"09-functions_slides.pdf": "slides", "09-functions.pdf": "notes",
+                     "w09-functions_questions.pdf": "worksheet", "w09-functions_solutions.pdf": "solutions"}
+    assert any(b["what"] == "Maths A lecture" and b["module"] == m for b in mon["blocks"])   # the slot it shows under
+    ca_files = {f["name"]: f["kind"] for f in w["undated"][0]["files"]}   # no day published: "also this week"
+    assert ca_files == {"lec-05-1_s.pdf": "slides", "lec-05-1_n.pdf": "notes", "lab-05_q.pdf": "lab", "lab-05_s.pdf": "solutions"}
+    note = (tmp_path / "Timetable" / "Week 05.md").read_text(encoding="utf-8")
+    assert "## Mon 19 Oct" in note and "[[Modules/Mathematics A/Sources/Notes/09-functions_slides.pdf|09-functions_slides.pdf]]" in note
+    assert "## This week (day not on the unit site)" in note
+    assert hub.module_of("IFP lecture") == "Imperative and Functional Programming" and hub.module_of("Gym") == ""

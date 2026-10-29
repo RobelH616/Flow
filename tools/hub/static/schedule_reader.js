@@ -53,35 +53,91 @@ const catchRow = (l, module) => `<li class="rm-row"><input type="checkbox" data-
 let LAST_SCHEDULE = null;
 // My week: the uni classes the units publish + the student's own study blocks (Progress/Timetable.md)
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-function weekCard(t, s) {
-  const today = WEEKDAYS[(new Date().getDay() + 6) % 7], reading = s && s.reading_week;
-  const days = WEEKDAYS.filter((d, i) => i < 5 || t.blocks.some((b) => b.day === d));
-  return `<div class="card" id="tt"><div class="head"><h2>${icon("calendar", 15)} My week</h2>
-      <a class="small" href="#/note?path=${encodeURIComponent(t.note)}">Timetable note</a></div>
-    ${reading ? `<div class="notice small" style="margin:0 0 8px"><div class="row">${icon("book", 15)} <span><b>Reading week: no lectures, labs or problem classes.</b> Your uni classes are greyed out below and start again on Monday. Your own study blocks still stand.</span></div></div>` : ""}
-    <p class="small muted" style="margin-top:-4px">Uni classes come from the unit sites (Computer Architecture and IFP times aren't public: add them from your timetable).
-      Change anything here, or just tell the <a href="#/tutor">Tutor</a> ("move my Monday study block to 4pm"). Every change is saved in Obsidian.</p>
-    <div class="tt-grid" style="--n:${days.length}">${days.map((d) => `<div class="tt-day ${d === today ? "today" : ""}"><div class="tt-h">${d}${d === today ? ' <span class="tag strong">today</span>' : ""}</div>
-      ${t.blocks.filter((b) => b.day === d).map((b) => `<div class="tt-b ${b.uni ? "uni" : "mine"}${b.uni && reading ? " off" : ""}" title="${esc(b.where || "")}${b.source ? " · " + esc(b.source) : ""}">
-        <span class="small faint">${esc(b.time)}</span><span>${esc(b.what)}</span>${b.where ? `<span class="small faint">${esc(b.where)}</span>` : ""}
-        <button class="ghost small tt-x" data-tt-x="${d}|${esc(b.time)}" title="Remove">×</button></div>`).join("") || '<div class="small faint">–</div>'}</div>`).join("")}</div>
-    <div class="composer tt-add"><select id="tt-day">${WEEKDAYS.map((d) => `<option ${d === today ? "selected" : ""}>${d}</option>`).join("")}</select>
-      <input id="tt-time" placeholder="14:00-16:00" style="width:120px"><input id="tt-what" placeholder="What (e.g. IFP: pointer exercises)" style="flex:1;min-width:0">
-      <label class="small"><input type="checkbox" id="tt-uni"> uni class</label><button class="primary" id="tt-add">Add</button></div>
-    ${t.changes.length ? `<details class="small" style="margin-top:8px"><summary class="faint">Recent changes</summary><ul class="list small">${t.changes.slice().reverse().map((c) => `<li><span>${esc(c)}</span></li>`).join("")}</ul></details>` : ""}</div>`;
+// The week, day by day: your classes (uni timetable + study blocks) and, under each lecture, what was taught that
+// day (slides, notes, worksheets) to open straight away. ‹ › moves between teaching weeks; each week is also a note
+// in Obsidian (Timetable/Week NN.md) for reference later.
+const KIND_NAME = { slides: "Slides", notes: "Notes", chapter: "Chapter", worksheet: "Worksheet", lab: "Lab", solutions: "Solutions", code: "Code", file: "File" };
+const fileHref = (f) => (/\.pdf$/i.test(f.path) ? `#/read?path=${encodeURIComponent(f.path)}` : /\.md$/i.test(f.path) ? `#/note?path=${encodeURIComponent(f.path)}` : fileUrl(f.path));
+let WEEK_SHOWN = null, WEEK_OPEN = new Set();
+
+function lectureDetail(l) {
+  const groups = {};
+  l.files.forEach((f) => (groups[f.kind] ||= []).push(f));
+  return `<div class="tw-detail">
+    <div class="tw-lec"><label class="tw-tick" title="Studied (saved in the lecture's Obsidian note)"><input type="checkbox" data-lst="${esc(l.path)}" ${l.studied ? "checked" : ""}></label>
+      <a href="${lectureHref(l, l.module)}">${esc(l.name)}</a></div>
+    ${Object.entries(groups).map(([k, fs]) => `<div class="tw-files"><span class="tw-k">${KIND_NAME[k] || k}</span>${fs.map((f) =>
+      `<a href="${fileHref(f)}" ${/\.(pdf|md)$/i.test(f.path) ? "" : 'target="_blank" rel="noopener"'} title="${esc(f.name)}">${esc(f.name.replace(/\.(pdf|md)$/i, ""))}</a>`).join("")}</div>`).join("")
+      || '<div class="small faint">No files found for this lecture.</div>'}</div>`;
 }
-function wireWeek() {
-  const redraw = (t) => { $("#tt").outerHTML = weekCard(t, LAST_SCHEDULE); wireWeek(); };
+
+function weekView(w) {
+  const today = new Date().toLocaleDateString("en-CA");
+  const days = w.days.filter((d, i) => i < 5 || d.blocks.length || d.lectures.length);
+  const fmt = (s) => new Date(s + "T12:00").toLocaleDateString([], { day: "numeric", month: "short" });
+  const item = (id, time, title, sub, lecs, study) => {
+    const open = WEEK_OPEN.has(id);
+    return `<div class="tw-item ${lecs.length ? "has" : ""} ${open ? "open" : ""} ${study ? "study" : ""}" ${lecs.length ? `data-tw="${esc(id)}"` : ""}>
+      <div class="tw-row">${time ? `<span class="tw-time">${esc(time)}</span>` : ""}<span class="tw-title">${esc(title)}</span>
+        ${sub ? `<span class="tw-sub">${esc(sub)}</span>` : ""}${lecs.length ? `<span class="tw-chev">${open ? "−" : "+"}</span>` : ""}</div>
+      ${open ? lecs.map(lectureDetail).join("") : ""}</div>`;
+  };
+  const col = (d) => {
+    const used = new Set();
+    const rows = d.blocks.filter((b) => !(w.reading && b.uni)).map((b, i) => {
+      // a lecture slot shows that day's lecture of its module (problem classes and labs show it too: same material)
+      const lecs = b.uni && b.module ? d.lectures.filter((l) => l.module === b.module && !used.has(l.path)) : [];
+      if (/lecture/i.test(b.what)) lecs.forEach((l) => used.add(l.path));
+      return item(`${d.date}-${i}`, b.time, b.what, b.uni ? b.where : "Study", lecs, !b.uni);
+    });
+    // lectures given that day with no class in your timetable for them (e.g. IFP: add its times to see them in place)
+    d.lectures.filter((l) => !used.has(l.path) && !d.blocks.some((b) => b.uni && b.module === l.module))
+      .forEach((l) => rows.push(item(`${d.date}-${l.path}`, "", `${shortMod(l.module)} lecture`, l.name, [l])));
+    return `<div class="tw-day ${d.date === today ? "today" : ""}"><div class="tw-h"><b>${d.dow}</b><span>${fmt(d.date)}</span></div>
+      ${rows.join("") || `<div class="tw-empty">${w.reading && d.blocks.some((b) => b.uni) ? "No classes" : "—"}</div>`}</div>`;
+  };
+  return `<div class="card tw" id="tt"><div class="tw-top">
+      <div class="tw-nav"><button class="ghost small" data-wk="${w.week - 1}" ${w.week <= 1 ? "disabled" : ""} aria-label="Previous week">‹</button>
+        <h2>Week ${w.week}<span class="tw-dates">${fmt(w.from)} – ${fmt(w.to)}</span></h2>
+        <button class="ghost small" data-wk="${w.week + 1}" ${w.week >= w.max ? "disabled" : ""} aria-label="Next week">›</button>
+        ${w.week !== w.now ? `<button class="ghost small" data-wk="${w.now}">This week</button>` : ""}</div>
+      <a class="small" href="#/note?path=${encodeURIComponent(`Timetable/Week ${String(w.week).padStart(2, "0")}.md`)}">Week note in Obsidian</a></div>
+    ${w.reading ? '<p class="tw-note">Reading week: no lectures, labs or problem classes. Your own study blocks still stand.</p>' : ""}
+    <div class="tw-grid" style="--n:${days.length}">${days.map(col).join("")}</div>
+    ${w.undated.length ? `<div class="tw-undated"><div class="tw-h"><b>Also this week</b><span>day not published by the unit</span></div>
+      <div class="tw-ulist">${w.undated.map((l) => item(`u-${l.path}`, "", `${shortMod(l.module)} · ${l.name}`, "", [l])).join("")}</div></div>` : ""}
+    <details class="tw-add"><summary>Add to your week</summary>
+      <div class="composer"><select id="tt-day">${WEEKDAYS.map((d) => `<option>${d}</option>`).join("")}</select>
+        <input id="tt-time" placeholder="14:00-16:00" style="width:120px"><input id="tt-what" placeholder="What, e.g. IFP lecture, or Study: pointers" style="flex:1;min-width:0">
+        <label class="small"><input type="checkbox" id="tt-uni"> uni class</label><button class="primary" id="tt-add">Add</button></div>
+      <p class="small faint" style="margin:6px 0 0">Classes repeat every week. Computer Architecture and IFP times aren't on their public pages: add them here (tick "uni class") and their lectures appear in their slots. Or just tell the Tutor.</p>
+      ${WEEK_TT && WEEK_TT.blocks.length ? `<ul class="list small" style="margin-top:6px">${WEEK_TT.blocks.map((b) => `<li><span>${b.day} ${esc(b.time)} · ${esc(b.what)}</span><button class="ghost small" data-tt-x="${b.day}|${esc(b.time)}">Remove</button></li>`).join("")}</ul>` : ""}</details></div>`;
+}
+let WEEK_TT = null;
+
+async function drawWeek(week) {
+  const box = $("#tt"); if (!box) return;
+  const [w, tt] = await Promise.all([api(`/api/week${week ? "?week=" + week : ""}`), api("/api/timetable")]);
+  WEEK_SHOWN = w.week; WEEK_TT = tt;
+  box.outerHTML = weekView(w);
+  const card = $("#tt");
+  card.onclick = (e) => {
+    const nav = e.target.closest("[data-wk]");
+    if (nav) { WEEK_OPEN.clear(); return drawWeek(+nav.dataset.wk); }
+    const it = e.target.closest("[data-tw]");
+    if (it && !e.target.closest("a, input, label")) { const id = it.dataset.tw; WEEK_OPEN.has(id) ? WEEK_OPEN.delete(id) : WEEK_OPEN.add(id); return drawWeek(WEEK_SHOWN); }
+    const x = e.target.closest("[data-tt-x]");
+    if (x) {
+      if (!x.dataset.sure) { x.dataset.sure = "1"; x.textContent = "Remove?"; return; }
+      const [day, time] = x.dataset.ttX.split("|");
+      api("/api/timetable", { day, time, remove: true }).then(() => drawWeek(WEEK_SHOWN));
+    }
+  };
   $("#tt-add").onclick = async () => {
     const what = $("#tt-what").value.trim(); if (!what) return $("#tt-what").focus();
-    try { redraw(await api("/api/timetable", { day: $("#tt-day").value, time: $("#tt-time").value, what, uni: $("#tt-uni").checked })); toast("Added to your week"); }
-    catch (e) { toast(e.message.replace(/^\d+ /, ""), 5000); }
+    try { await api("/api/timetable", { day: $("#tt-day").value, time: $("#tt-time").value, what, uni: $("#tt-uni").checked }); toast("Added to your week"); drawWeek(WEEK_SHOWN); }
+    catch (err) { toast(err.message.replace(/^\d+ /, ""), 5000); }
   };
-  $$("[data-tt-x]").forEach((b) => (b.onclick = async () => {
-    const [day, time] = b.dataset.ttX.split("|");
-    if (!b.dataset.sure) { b.dataset.sure = "1"; b.textContent = "remove?"; return; }
-    redraw(await api("/api/timetable", { day, time, remove: true }));
-  }));
 }
 
 async function pageSchedule() {
@@ -118,7 +174,7 @@ async function pageSchedule() {
     ${s.reading_week ? `<div class="notice small"><div class="row">${icon("book", 15)} <span><b>Reading week.</b> No new lectures this week: a good time to catch up on anything below and do a mock.</span></div></div>` : ""}
     <p class="small muted" style="margin-top:-6px;max-width:760px">Where each module should be up to, from the units' own schedules (lecture dates, the Software Tools and Maths A timetables; week 6 is reading week). Tick a lecture once you've studied it: the tick is saved in that lecture's Obsidian note.</p>
     ${trackerCard(s)}
-    ${weekCard(tt, s)}
+    <div class="card" id="tt"><span class="spinner"></span> Loading your week…</div>
     <div class="sch-grid" style="margin-top:var(--s4)">${s.modules.map(moduleCard).join("")}</div>
     <div class="card" style="margin-top:var(--s4)"><h2>${icon("calendar", 15)} Term calendar</h2>
       <div class="sch-cal-wrap"><table class="sch-cal"><thead><tr><th>Week</th>${s.modules.map((m) => `<th>${esc(shortMod(m.module))}</th>`).join("")}</tr></thead>
@@ -128,7 +184,7 @@ async function pageSchedule() {
       <div class="small faint" style="margin-top:8px"><span class="sch-chip done sample">studied</span> <span class="sch-chip due sample">due, not ticked</span> <span class="sch-chip sample">coming up</span></div></div>
     ${tb2.length ? `<div class="card" style="margin-top:var(--s4)"><h2>Next term (TB2)</h2><p class="small muted" style="margin-top:-4px">Dates come once the unit publishes them.</p>
       ${tb2.map((x) => `<div class="small"><b>${esc(x.m.module)}</b>: ${x.ls.map((l) => `<a href="${lectureHref(l, x.m.module)}">${esc(l.name)}</a> <span class="faint">(week ${l.week})</span>`).join(" · ")}</div>`).join("")}</div>` : ""}`;
-  wireWeek();
+  drawWeek(WEEK_SHOWN);
   view.onchange = async (e) => {   // one handler on the page (replaced, not stacked, on each visit)
     const b = e.target.closest("[data-lst]"); if (!b || !location.hash.startsWith("#/schedule")) return;
     if (await setStudied(b.dataset.lst, b.checked)) { toast(b.checked ? "Ticked: saved in the lecture's note" : "Unticked"); setTimeout(route, 300); }
