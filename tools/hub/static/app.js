@@ -191,11 +191,16 @@ function addUndo(el, j) {
   };
 }
 // Render a live job card into `el`. Resolves when the job finishes.
-function jobCard(el, id, { onDone, compact } = {}) {
+function jobCard(el, id, { onDone, compact, onCancel } = {}) {
   const token = alive;
   running.add(id); updateBadge();
-  el.innerHTML = `<div class="job"><div class="title"><span class="spinner"></span><span class="t">Working…</span></div>
+  el.innerHTML = `<div class="job"><div class="title"><span class="spinner"></span><span class="t">Working…</span><button class="ghost small job-stop" title="Stop this (e.g. a message sent by mistake)">Cancel</button></div>
     <ul class="steps"></ul><div class="live"></div><div class="result"></div><div class="links"></div></div>`;
+  $(".job-stop", el).onclick = async (e) => {
+    e.stopPropagation(); e.target.disabled = true; e.target.textContent = "Cancelling…";
+    await api(`/api/job/${id}/cancel`, {}).catch(() => {});
+    if (onCancel) onCancel();
+  };
   let shownStream = "";
   return new Promise((resolve) => {
     const tick = async () => {
@@ -208,6 +213,8 @@ function jobCard(el, id, { onDone, compact } = {}) {
         return setTimeout(tick, 900);
       }
       running.delete(id); updateBadge(); loadUsage();
+      $(".job-stop", el)?.remove();
+      if (j.status === "cancelled") { $(".spinner", el).outerHTML = `<span class="faint">${icon("x", 14)}</span>`; $(".steps", el).remove(); $(".result", el).textContent = "Cancelled."; return resolve(j); }
       if (j.status === "done") $(".steps", el).remove();  // the step trail is only progress; once done, show just the answer
       $(".spinner", el).outerHTML = j.status === "done" ? `<span class="ok">${icon("check")}</span>` : `<span class="bad">${icon("alert")}</span>`;
       $(".live", el).innerHTML = "";
@@ -940,7 +947,7 @@ async function pagePaper() {
     if (part.options && part.options.length >= 2) {
       d.innerHTML = `<div class="mcq" data-id="${esc(part.answer)}">${part.options.map((o) => `<label><input type="radio" name="${esc(part.answer)}" value="${o}" ${part.text.trim().toUpperCase().slice(0, 1) === o ? "checked" : ""}><span>${o}</span></label>`).join("")}</div>${wk}`;
     } else {
-      d.innerHTML = `<textarea data-id="${esc(part.answer)}" placeholder="Your answer… (or press 🎤 and talk through your working)">${esc(part.text)}</textarea><div class="ans-mic"></div>${wk}`;
+      d.innerHTML = `<textarea data-id="${esc(part.answer)}" placeholder="Your answer… (or press the mic and talk through your working)">${esc(part.text)}</textarea><div class="ans-mic"></div>${wk}`;
       attachMic($(".ans-mic", d), $("textarea", d), { title: "Say your answer or talk through your working (turned into text on this PC)" });
     }
     box.appendChild(d);
@@ -1438,19 +1445,21 @@ async function pageTutor() {
   const MODES = [["auto", "Any (just ask)"], ["teach", "Teach me"], ["deep", "Deep understanding"], ["socratic", "Socratic (don't tell me)"],
     ["worked", "Worked example"], ["exam", "Exam practice (marked)"], ["code", "Programming help"], ["misconception", "Find my misconception"], ["revise", "Revise my weak spots"], ["project", "Project mentor"], ["teachback", "I'll teach it to you (feedback)"]];
   const mode = store.get("tutor-mode", "auto");
-  view.innerHTML = `<div class="head"><h1>Tutor</h1><div class="row"><select id="t-mode" aria-label="Tutor mode">${MODES.map(([k, l]) => `<option value="${k}" ${k === mode ? "selected" : ""}>${l}</option>`).join("")}</select><select id="t-module">${moduleOptions(mod)}</select><a class="btn ghost" href="#/teachback" title="Teach a topic out loud and get feedback">🎤 Teach it back</a><button id="newchat">New chat</button></div></div>
+  view.innerHTML = `<div class="head"><h1>Tutor</h1><div class="row"><select id="t-mode" aria-label="Tutor mode">${MODES.map(([k, l]) => `<option value="${k}" ${k === mode ? "selected" : ""}>${l}</option>`).join("")}</select><select id="t-module">${moduleOptions(mod)}</select><a class="btn ghost" href="#/teachback" title="Teach a topic out loud and get feedback">${icon("mic", 14)} Teach it back</a><button id="newchat">New chat</button></div></div>
     <p class="small muted" style="margin-top:-6px">Checks your Obsidian notes and past mistakes first, checks exact course content against your lecture files (with page numbers), then teaches and quizzes you. Every chat is saved in <em>Chats/</em> in Obsidian.</p>
     <div class="chat" id="chat"></div>
-    <div class="composer"><textarea id="cmsg" rows="1" placeholder="Ask anything, e.g. 'quiz me on K-maps' or 'why is my overflow answer wrong' (or press 🎤 and talk through your thinking)"></textarea><span class="mic-slot" id="t-mic"></span><button class="primary" id="csend">Send</button></div>`;
-  attachMic($("#t-mic"), $("#cmsg"), { hint: () => $("#t-module").value });
+    <div class="composer"><textarea id="cmsg" rows="1" placeholder="Ask anything, e.g. 'quiz me on K-maps' or 'why is my overflow answer wrong' (or press the mic and talk it through)"></textarea><span class="mic-slot" id="t-mic"></span><button class="primary" id="csend">Send</button></div>`;
+  // speaking sends straight away (Cancel on the reply takes it back)
+  attachMic($("#t-mic"), $("#cmsg"), { hint: () => $("#t-module").value, after: () => send() });
   const chat = $("#chat");
-  const addMe = (text) => { const d = document.createElement("div"); d.className = "msg me"; d.textContent = text; chat.appendChild(d); };
-  const addBot = (jobId) => {
+  const addMe = (text) => { const d = document.createElement("div"); d.className = "msg me"; d.textContent = text; chat.appendChild(d); return d; };
+  const addBot = (jobId, onCancel) => {
     const d = document.createElement("div"); d.className = "msg bot"; chat.appendChild(d);
-    jobCard(d, jobId).then(() => window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" }));
+    jobCard(d, jobId, { onCancel }).then(() => window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" }));
+    return d;
   };
   if (chatId) {
-    const js = (await api(`/api/jobs?context=${encodeURIComponent("chat:" + chatId)}`)).reverse();
+    const js = (await api(`/api/jobs?context=${encodeURIComponent("chat:" + chatId)}`)).reverse().filter((j) => j.status !== "cancelled");
     js.forEach((j) => { addMe(j.user_message || j.title); addBot(j.id); });
   }
   if (!chat.children.length) chat.innerHTML = '<div class="empty" id="hello">Try: “Explain two\'s complement overflow with an example”, or “Quiz me on what I got wrong this week”.</div>';
@@ -1458,11 +1467,11 @@ async function pageTutor() {
     const m = $("#cmsg").value.trim(); if (!m) return;
     $("#cmsg").value = ""; $("#hello")?.remove();
     const module = $("#t-module").value; store.set("tutor-module", module);
-    addMe(m);
+    const me = addMe(m);
     const md = $("#t-mode").value; store.set("tutor-mode", md);
     const r = await api("/api/chat", { message: m, chat_id: chatId, module, mode: md });
     chatId = r.chat_id; store.set("chat-id", chatId);
-    addBot(r.job);
+    const bot = addBot(r.job, () => { me.remove(); bot.remove(); $("#cmsg").value = m; $("#cmsg").focus(); toast("Cancelled: edit it and send again"); });
     window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
   };
   $("#csend").onclick = send;
@@ -1731,23 +1740,25 @@ async function chatPanel(el, opts) {
   const msgs = $(".cp-msgs", el), ta = $("textarea", el);
   // speak instead of typing; with micKeep the recording is kept in Recordings/ and linked from the message
   const micOpts = { keep: !!opts.micKeep, label: opts.micLabel, hint: opts.micHint || opts.module || "" };
-  attachMic($(".mic-slot", el), ta, micOpts);
-  if (opts.micBig) attachMic($(".cp-bigmic", el), ta, { ...micOpts, big: true, bigLabel: "Start teaching" });
-  const addMe = (t) => { const d = document.createElement("div"); d.className = "msg me"; d.textContent = t; msgs.appendChild(d); };
-  const addBot = (id) => { const d = document.createElement("div"); d.className = "msg bot"; msgs.appendChild(d); return jobCard(d, id).then(() => (msgs.scrollTop = msgs.scrollHeight)); };
+  const sendNow = () => send();   // speaking sends straight away (Cancel on the reply takes it back)
+  attachMic($(".mic-slot", el), ta, { ...micOpts, after: sendNow });
+  if (opts.micBig) attachMic($(".cp-bigmic", el), ta, { ...micOpts, big: true, bigLabel: "Start teaching", after: sendNow });
+  const addMe = (t) => { const d = document.createElement("div"); d.className = "msg me"; d.textContent = t; msgs.appendChild(d); return d; };
+  const addBot = (id, onCancel) => { const d = document.createElement("div"); d.className = "msg bot"; msgs.appendChild(d); jobCard(d, id, { onCancel }).then(() => (msgs.scrollTop = msgs.scrollHeight)); return d; };
   if (chatId) {
-    const js = (await api(`/api/jobs?context=${encodeURIComponent("chat:" + chatId)}`)).reverse();
+    const js = (await api(`/api/jobs?context=${encodeURIComponent("chat:" + chatId)}`)).reverse().filter((j) => j.status !== "cancelled");
     js.forEach((j) => { addMe(j.user_message || j.title); addBot(j.id); });
   }
   if (!msgs.children.length) msgs.innerHTML = `<div class="empty small">${esc(opts.empty || "Ask a question to start.")}</div>`;
   const send = async (m) => {
     m = (m ?? ta.value).trim(); if (!m) return;
     ta.value = ""; $(".empty", msgs)?.remove();
-    addMe(m);
+    const me = addMe(m);
     const about = opts.about ? await opts.about() : "";
     const r = await api("/api/chat", { message: m, chat_id: chatId, module: opts.module || "", mode: opts.mode || "project", about, note_task: opts.noteTask || "", note: opts.note || "", note_teachback: opts.noteTeachback || "", note_interview: opts.noteInterview || "" });
     if (!chatId) { chatId = r.chat_id; const t = store.get("threads", {}); t[opts.key] = chatId; store.set("threads", t); }
-    addBot(r.job); msgs.scrollTop = msgs.scrollHeight;
+    const bot = addBot(r.job, () => { me.remove(); bot.remove(); ta.value = m; ta.focus(); toast("Cancelled: edit it and send again"); });
+    msgs.scrollTop = msgs.scrollHeight;
     if (opts.onReply) (async () => {   // tell the page once the reply has finished (it was saved to Obsidian by then)
       for (let k = 0; k < 120; k++) { await new Promise((ok) => setTimeout(ok, 3000));
         const jb = await api(`/api/job/${r.job}`).catch(() => null); if (jb && jb.status !== "running") return opts.onReply(jb); }

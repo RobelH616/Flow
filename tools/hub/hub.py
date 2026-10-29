@@ -582,7 +582,9 @@ def handle_event(job: dict, ev: dict):
 
 
 def finish(job: dict):
-    if job.get("ended_ok"):
+    if job.get("cancelled"):
+        job["status"], job["result"] = "cancelled", "Cancelled."
+    elif job.get("ended_ok"):
         job["status"] = "done"
     elif job.get("error"):
         job["status"] = "error"
@@ -640,11 +642,25 @@ def follow(job_id: str):
     finish(job)
 
 
+# Speed where you're waiting for an answer, depth where the work is long: conversations, hints, follow-ups and
+# code reviews run on Sonnet (far quicker to reply; every course fact still goes through the word-for-word checked
+# lecture lookup); writing and marking papers, problem sets and research jobs stay on Opus.
+FAST_KINDS = {"chat", "hint", "followup", "check", "teach"}
+
+
+def model_for(job: dict) -> str:
+    return os.environ.get("HUB_MODEL") or ("sonnet" if job.get("kind") in FAST_KINDS else MODEL)
+
+
 def launch(job_id: str):
     job = JOBS[job_id]
     job["before"] = HISTORY.checkpoint(f"Before: {job['title']}")
-    cmd = [CLAUDE, "-p", job["prompt"], "--model", MODEL, "--output-format", "stream-json", "--verbose",
-           "--include-partial-messages", "--allowedTools", *ALLOWED_TOOLS, *job.get("tools", [])]
+    if job.get("cancelled"):   # cancelled before Claude even started
+        return finish(job)
+    # --strict-mcp-config: hub jobs never use the PC's other MCP servers (Roblox, Blender, Chrome…), and connecting to
+    # them on every start cost ~1.5 s
+    cmd = [CLAUDE, "-p", job["prompt"], "--model", model_for(job), "--output-format", "stream-json", "--verbose",
+           "--include-partial-messages", "--strict-mcp-config", "--allowedTools", *ALLOWED_TOOLS, *job.get("tools", [])]
     if job.get("system"):
         cmd += ["--append-system-prompt", SYSTEM_PROMPTS[job["system"]]]
     if job.get("resume"):
@@ -2622,8 +2638,43 @@ def api_flashcards():
 AUDIO_EXT = {".webm", ".ogg", ".opus", ".m4a", ".mp4", ".wav", ".mp3", ".aac", ".3gp"}
 
 
+WARM = "http://127.0.0.1:8766"
+
+
+def warm_call(path: str, body: dict, timeout: float = 60) -> dict:
+    """A request to the models service (tools/warm.py); OSError if it isn't running."""
+    import urllib.request
+    req = urllib.request.Request(WARM + path, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        out = json.loads(r.read())
+    if isinstance(out, dict) and out.get("error"):
+        raise RuntimeError(out["error"])
+    return out
+
+
+def keep_models_warm():
+    """Start the models service (tools/warm.py) and restart it if it ever stops: checked every minute."""
+    import urllib.request
+    while True:
+        try:
+            urllib.request.urlopen(WARM + "/health", timeout=3).read()
+        except OSError:
+            try:
+                subprocess.Popen(["uv", "run", "-q", str(TOOLS / "warm.py")], cwd=VAULT, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 creationflags=0x08000000 if os.name == "nt" else 0)   # CREATE_NO_WINDOW
+            except OSError as e:
+                print("models service:", e)
+        time.sleep(60)
+
+
 def transcribe_audio(path: Path, hint: str = "", verbatim: bool = False) -> dict:
-    """Speech to text on this PC (tools/voice.py: faster-whisper, local, no Claude usage)."""
+    """Speech to text on this PC (tools/voice.py: faster-whisper, local, no Claude usage): through the models service
+    when it's running (model already loaded), else by starting voice.py (which loads the model first)."""
+    try:
+        return warm_call("/transcribe", {"path": str(path), "hint": hint[:8000], "verbatim": verbatim}, timeout=600)
+    except (OSError, ValueError, RuntimeError):
+        pass
     r = subprocess.run(["uv", "run", "-q", str(TOOLS / "voice.py"), "transcribe", str(path), "--hint", hint[:8000]]
                        + (["--verbatim"] if verbatim else []),
                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900, cwd=VAULT)
@@ -3082,6 +3133,27 @@ def api_job_followup(jid):
     return jsonify({"job": new})
 
 
+@app.post("/api/job/<jid>/cancel")
+def api_job_cancel(jid):
+    """Stop a running job (a message sent by mistake): its Claude process and anything it started are ended, and
+    nothing is saved to the chat transcript or journal. Files it already changed can still be put back with Undo."""
+    j = JOBS.get(jid) or abort(404)
+    if j.get("status") != "running":
+        return jsonify({"ok": False, "status": j.get("status")})
+    j["cancelled"] = True
+    pid = j.get("pid")
+    if pid:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
+        else:
+            try:
+                os.killpg(pid, 15)
+            except OSError:
+                pass
+    save_jobs()
+    return jsonify({"ok": True})
+
+
 @app.post("/api/job/<jid>/retry")
 def api_job_retry(jid):
     j = JOBS.get(jid) or abort(404)
@@ -3268,5 +3340,6 @@ if __name__ == "__main__":
         host = "0.0.0.0"
         print(f"On your phone (same Wi-Fi): http://{lan_ip()}:{args.port}/?token={TOKEN}", flush=True)
     seed_usage_from_logs()
+    threading.Thread(target=keep_models_warm, daemon=True).start()   # speech + search models stay loaded
     from waitress import serve
     serve(app, host=host, port=args.port, threads=8)

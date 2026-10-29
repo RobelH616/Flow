@@ -130,8 +130,17 @@ def terms(q: str) -> list[str]:
 
 def reranked(module: str, q: str, keyword: list, k: int) -> list[tuple[str, int]]:
     """Keyword hits fused with meaning-based hits, then put in final order by a cross-encoder that reads the
-    question against each candidate page (tools/embed.py search). Empty if it can't run."""
+    question against each candidate page (tools/embed.py search). Empty if it can't run. Uses the models service
+    (tools/warm.py, models already loaded: ~0.5 s) when it's running, else starts embed.py (~4 s)."""
     import subprocess
+    import urllib.request
+    body = json.dumps({"q": q, "module": module, "k": k, "keyword": [[p, int(n)] for p, n, *_ in keyword]}).encode("utf-8")
+    try:
+        req = urllib.request.Request("http://127.0.0.1:8766/search", data=body, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return [(p, int(n)) for p, n, _ in json.loads(r.read())]
+    except Exception:
+        pass
     try:
         r = subprocess.run(["uv", "run", "-q", str(VAULT / "tools" / "embed.py"), "search", q, "--module", module, "-k", str(k)],
                            input=json.dumps([[p, int(n)] for p, n, *_ in keyword]), capture_output=True, text=True,

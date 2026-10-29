@@ -879,3 +879,5 @@ a.ts { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric
 .tw-add summary { cursor: pointer; color: var(--muted); }
 .tw-add .composer { margin-top: 8px; flex-wrap: wrap; }
 @media (max-width: 760px) { .tw-grid { grid-template-columns: 1fr; } .tw-day { border-right: 0; border-bottom: 1px solid var(--line-soft); } }
+.job .title .job-stop { margin-left: auto; padding: 2px 10px; font-size: .8em; color: var(--muted); }
+.job .title .job-stop:hover { color: var(--weak); }

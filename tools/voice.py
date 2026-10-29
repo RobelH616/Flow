@@ -57,11 +57,20 @@ def vocabulary(hint: str, limit: int = 600) -> str:
     return out
 
 
+_loaded: dict = {}   # loads once per process (tools/warm.py keeps one running, so later recordings skip the load)
+
+
+def whisper():
+    if "model" not in _loaded:
+        from faster_whisper import WhisperModel
+        _loaded["model"] = WhisperModel(MODEL, device="cpu", compute_type="int8", cpu_threads=min(8, os.cpu_count() or 4))
+    return _loaded["model"]
+
+
 def transcribe(path: str, hint: str = "", verbatim: bool = False) -> dict:
-    from faster_whisper import WhisperModel
     t = time.time()
     vocab = vocabulary(hint)
-    model = WhisperModel(MODEL, device="cpu", compute_type="int8", cpu_threads=min(8, os.cpu_count() or 4))
+    model = whisper()
     # verbatim (interview practice): Whisper normally drops "um"/"uh"; a prompt written with fillers keeps them, so the
     # delivery feedback can count them honestly
     prompt = ("Umm, so, uh, I think, like, you know, I'd say, hmm, basically, sort of... " + (vocab or "")) if verbatim \

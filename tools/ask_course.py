@@ -36,7 +36,9 @@ import course_index  # noqa: E402
 
 NLM = str(Path.home() / ".local" / "bin" / "notebooklm")
 CLAUDE = shutil.which("claude") or "claude"
-MODEL = os.environ.get("STUDY_FACT_MODEL", "opus")
+# Sonnet: reads the excerpts and quotes them; every quote is then checked word-for-word against the page, so a
+# slip is caught either way. 2.5x faster than Opus (15 s vs 39 s per check, measured 2026-10-28).
+MODEL = os.environ.get("STUDY_FACT_MODEL", "sonnet")
 QA_DIR = VAULT / "Saved" / "Lecture checks"
 OLD_QA_DIR = VAULT / "Saved" / "NotebookLM"   # answers saved before the switch to local checking
 PENDING = VAULT / "Progress" / "To verify.md"

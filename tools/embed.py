@@ -35,9 +35,21 @@ CACHE = VAULT / "tools" / ".cache" / "fastembed"
 MAX_CHARS = 2000   # the model reads ~512 tokens; the start of a page carries its title and main point
 
 
+_loaded: dict = {}   # models load once per process (tools/warm.py keeps one process, and so the models, running)
+
+
 def model():
-    from fastembed import TextEmbedding
-    return TextEmbedding(MODEL, cache_dir=str(CACHE))
+    if "embed" not in _loaded:
+        from fastembed import TextEmbedding
+        _loaded["embed"] = TextEmbedding(MODEL, cache_dir=str(CACHE))
+    return _loaded["embed"]
+
+
+def reranker():
+    if "rerank" not in _loaded:
+        from fastembed.rerank.cross_encoder import TextCrossEncoder
+        _loaded["rerank"] = TextCrossEncoder(RERANKER, cache_dir=str(CACHE))
+    return _loaded["rerank"]
 
 
 def connect():
@@ -71,7 +83,8 @@ def build():
 
 
 RERANKER = "Xenova/ms-marco-MiniLM-L-6-v2"
-RERANK_POOL = 24
+RERANK_POOL = 12      # 24 → 12 candidates, 1000 chars each: 2.5 s → 1.6 s a search, same top pages in tests
+RERANK_CHARS = 1000
 
 
 def semantic(c, q: str, module: str, k: int) -> list[tuple[str, int, float]]:
@@ -86,7 +99,8 @@ def semantic(c, q: str, module: str, k: int) -> list[tuple[str, int, float]]:
     return [(rows[i][0], int(rows[i][1]), float(scores[i])) for i in np.argsort(-scores)[:k]]
 
 
-def search(q: str, module: str, k: int, keyword: list[list]):
+def rank(q: str, module: str, k: int, keyword: list[list]) -> list[list]:
+    """Keyword hits fused with meaning-based hits, reranked by the cross-encoder: [[path, page, score], ...]."""
     c = connect()
     fused: dict[tuple[str, int], float] = {}
     for ranked in ([(p, int(n)) for p, n, *_ in keyword], [(p, n) for p, n, _ in semantic(c, q, module, RERANK_POOL * 2)]):
@@ -98,13 +112,14 @@ def search(q: str, module: str, k: int, keyword: list[list]):
         [x for key in pool for x in key])} if pool else {}
     pool = [key for key in pool if texts.get(key)]
     if not pool:
-        print("[]")
-        return
-    from fastembed.rerank.cross_encoder import TextCrossEncoder
-    ce = TextCrossEncoder(RERANKER, cache_dir=str(CACHE))
-    scores = list(ce.rerank(q, [texts[key][:MAX_CHARS] for key in pool]))
+        return []
+    scores = list(reranker().rerank(q, [texts[key][:RERANK_CHARS] for key in pool]))
     order = sorted(range(len(pool)), key=lambda i: -scores[i])[:k * 3]
-    print(json.dumps([[pool[i][0], pool[i][1], round(float(scores[i]), 3)] for i in order]))
+    return [[pool[i][0], pool[i][1], round(float(scores[i]), 3)] for i in order]
+
+
+def search(q: str, module: str, k: int, keyword: list[list]):
+    print(json.dumps(rank(q, module, k, keyword)))
 
 
 def query(q: str, module: str, k: int):
