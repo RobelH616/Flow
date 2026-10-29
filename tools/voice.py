@@ -60,17 +60,25 @@ def vocabulary(hint: str, limit: int = 600) -> str:
 _loaded: dict = {}   # loads once per process (tools/warm.py keeps one running, so later recordings skip the load)
 
 
-def whisper():
-    if "model" not in _loaded:
+FAST_MODEL = os.environ.get("HUB_WHISPER_FAST", "base.en")   # dictation: 2x faster, still right on course words
+
+
+def whisper(name: str = MODEL):
+    """8 threads: more (this PC has 22, many are hyperthreads) measured slower."""
+    if name not in _loaded:
         from faster_whisper import WhisperModel
-        _loaded["model"] = WhisperModel(MODEL, device="cpu", compute_type="int8", cpu_threads=min(8, os.cpu_count() or 4))
-    return _loaded["model"]
+        _loaded[name] = WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=min(8, os.cpu_count() or 4))
+    return _loaded[name]
 
 
-def transcribe(path: str, hint: str = "", verbatim: bool = False) -> dict:
+def transcribe(path: str, hint: str = "", verbatim: bool = False, best: bool = False) -> dict:
+    """best (teach-backs, interviews): the more accurate small.en with a longer vocabulary hint. Otherwise (speaking
+    an answer or a chat message) base.en with a short hint: ~2 s instead of ~6 s for a 12 s recording (measured)."""
     t = time.time()
-    vocab = vocabulary(hint)
-    model = whisper()
+    best = best or verbatim
+    name = MODEL if best else FAST_MODEL
+    vocab = vocabulary(hint, 600 if best else 300)
+    model = whisper(name)
     # verbatim (interview practice): Whisper normally drops "um"/"uh"; a prompt written with fillers keeps them, so the
     # delivery feedback can count them honestly
     prompt = ("Umm, so, uh, I think, like, you know, I'd say, hmm, basically, sort of... " + (vocab or "")) if verbatim \
@@ -78,7 +86,7 @@ def transcribe(path: str, hint: str = "", verbatim: bool = False) -> dict:
     segments, info = model.transcribe(decode(path), language="en", beam_size=5, vad_filter=not verbatim,
                                       initial_prompt=prompt)
     text = " ".join(s.text.strip() for s in segments).strip()
-    return {"text": text, "seconds": round(info.duration, 1), "took": round(time.time() - t, 1), "model": MODEL}
+    return {"text": text, "seconds": round(info.duration, 1), "took": round(time.time() - t, 1), "model": name}
 
 
 if __name__ == "__main__":
@@ -88,5 +96,6 @@ if __name__ == "__main__":
     tr.add_argument("path")
     tr.add_argument("--hint", default="")
     tr.add_argument("--verbatim", action="store_true", help="keep filler words (interview practice)")
+    tr.add_argument("--best", action="store_true", help="the more accurate model (teach-backs, interviews)")
     a = ap.parse_args()
-    print(json.dumps(transcribe(a.path, a.hint, a.verbatim)))
+    print(json.dumps(transcribe(a.path, a.hint, a.verbatim, a.best)))

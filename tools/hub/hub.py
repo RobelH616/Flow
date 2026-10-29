@@ -2668,15 +2668,15 @@ def keep_models_warm():
         time.sleep(60)
 
 
-def transcribe_audio(path: Path, hint: str = "", verbatim: bool = False) -> dict:
+def transcribe_audio(path: Path, hint: str = "", verbatim: bool = False, best: bool = False) -> dict:
     """Speech to text on this PC (tools/voice.py: faster-whisper, local, no Claude usage): through the models service
     when it's running (model already loaded), else by starting voice.py (which loads the model first)."""
     try:
-        return warm_call("/transcribe", {"path": str(path), "hint": hint[:8000], "verbatim": verbatim}, timeout=600)
+        return warm_call("/transcribe", {"path": str(path), "hint": hint[:8000], "verbatim": verbatim, "best": best}, timeout=600)
     except (OSError, ValueError, RuntimeError):
         pass
     r = subprocess.run(["uv", "run", "-q", str(TOOLS / "voice.py"), "transcribe", str(path), "--hint", hint[:8000]]
-                       + (["--verbatim"] if verbatim else []),
+                       + (["--verbatim"] if verbatim else []) + (["--best"] if best else []),
                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900, cwd=VAULT)
     try:
         return json.loads(r.stdout.strip().splitlines()[-1])
@@ -2714,7 +2714,11 @@ def api_voice_transcribe():
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(data)
     try:
-        out = transcribe_audio(p, speech_hint(request.form.get("hint", "")), request.form.get("verbatim") == "1")
+        # The fast model (~2 s) is accurate when the hint names a module or topic (its vocabulary is focused, measured:
+        # "Karnaugh" right with Computer Architecture, wrong with every module's words at once). Recordings that are
+        # kept (teach-backs, interviews) or have no module or topic get the more accurate model (~6 s).
+        hint = request.form.get("hint", "").strip()
+        out = transcribe_audio(p, speech_hint(hint), request.form.get("verbatim") == "1", keep or not hint)
     except (RuntimeError, subprocess.TimeoutExpired) as e:
         p.unlink(missing_ok=True)
         abort(502, f"Couldn't turn the recording into text: {str(e)[-200:]}")

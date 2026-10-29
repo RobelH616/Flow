@@ -173,7 +173,7 @@ def test_voice_transcribe_check_and_teachback(tmp_path, monkeypatch):
     import io
     v = vault(tmp_path, monkeypatch)
     heard = []
-    monkeypatch.setattr(hub, "transcribe_audio", lambda p, hint="", verbatim=False: heard.append((p.exists(), hint)) or {"text": "overflow is when the sign flips", "seconds": 3.0})
+    monkeypatch.setattr(hub, "transcribe_audio", lambda p, hint="", verbatim=False, best=False: heard.append((p.exists(), hint)) or {"text": "overflow is when the sign flips", "seconds": 3.0})
     r = client.post("/api/voice/transcribe", data={"audio": (io.BytesIO(b"fake"), "recording.webm"), "hint": "Overflow"},
                     content_type="multipart/form-data").get_json()
     assert r["text"].startswith("overflow") and r["audio"] == "" and heard == [(True, "Overflow || ")]   # topic, then course vocabulary

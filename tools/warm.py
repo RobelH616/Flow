@@ -8,7 +8,7 @@ of reloading their models every time (the Whisper speech model, the page-embeddi
 A small HTTP service on 127.0.0.1 only (port 8766), started and watched by the Study Hub. Callers fall back to
 running tools/voice.py / tools/embed.py themselves when it isn't running, so nothing depends on it.
 
-    POST /transcribe {"path", "hint", "verbatim"}           -> what tools/voice.py transcribe prints
+    POST /transcribe {"path", "hint", "verbatim", "best"}           -> what tools/voice.py transcribe prints
     POST /search     {"q", "module", "k", "keyword"}         -> what tools/embed.py search prints
     GET  /health
     uv run tools/warm.py
@@ -46,7 +46,7 @@ class Handler(BaseHTTPRequestHandler):
             b = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
             if self.path == "/transcribe":
                 with _speech:
-                    return self._send(200, voice.transcribe(str(b["path"]), str(b.get("hint", "")), bool(b.get("verbatim"))))
+                    return self._send(200, voice.transcribe(str(b["path"]), str(b.get("hint", "")), bool(b.get("verbatim")), bool(b.get("best"))))
             if self.path == "/search":
                 with _search:
                     return self._send(200, embed.rank(str(b["q"]), str(b.get("module", "")), int(b.get("k", 8)), list(b.get("keyword") or [])))
@@ -61,7 +61,7 @@ class Handler(BaseHTTPRequestHandler):
 def warm_up():
     """Load the models now, in the background, so the first real request is quick too."""
     try:
-        embed.model(); embed.reranker(); voice.whisper()
+        embed.model(); embed.reranker(); voice.whisper(voice.FAST_MODEL); voice.whisper(voice.MODEL)
     except Exception as e:  # noqa: BLE001
         print("warm-up:", e, flush=True)
 
