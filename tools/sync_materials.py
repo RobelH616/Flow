@@ -505,5 +505,21 @@ def main():
     say("Sync finished.")
 
 
+def locked_main():
+    """One sync at a time (the schedule, the hub's button and logon can overlap); a lock older than 3 hours is stale."""
+    import os
+    import time
+    lock = VAULT / ".hub" / "sync.lock"
+    try:
+        if lock.exists() and time.time() - lock.stat().st_mtime < 3 * 3600:
+            say(f"Another sync is already running (since {dt.datetime.fromtimestamp(lock.stat().st_mtime):%H:%M}); not starting a second.")
+            return
+        lock.write_text(str(os.getpid()), encoding="utf-8")
+        main()
+    finally:
+        if lock.exists() and lock.read_text(encoding="utf-8").strip() == str(os.getpid()):
+            lock.unlink()
+
+
 if __name__ == "__main__":
-    main()
+    locked_main()

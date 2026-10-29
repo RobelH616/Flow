@@ -487,18 +487,24 @@ async function pageTopics() {
     const module = $("#t-mod").value; store.set("topics-mod", module); store.set("topics-filter", filter); store.set("topics-mode", m);
     $$("[data-f]").forEach((b) => b.classList.toggle("on", b.dataset.f === filter));
     $$("[data-m]").forEach((b) => b.classList.toggle("on", b.dataset.m === m));
-    let cs = CONCEPTS.filter((c) => c.module === module);
-    if (filter === "weak") cs = cs.filter((c) => c.band === "weak" || c.band === "shaky" || c.gaps.length);
-    if (filter === "untested") cs = cs.filter((c) => c.band === "untested");
+    const keep = (c) => filter === "weak" ? (c.band === "weak" || c.band === "shaky" || c.gaps.length) : filter === "untested" ? c.band === "untested" : true;
+    let cs = CONCEPTS.filter((c) => c.module === module && keep(c));
     const body = $("#t-body");
     if (m === "graph") return drawGraph(body, cs);
     const lecs = await api(`/api/lectures?module=${encodeURIComponent(module)}&detail=1`);
     const order = lecs.map((l) => l.name), byName = Object.fromEntries(lecs.map((l) => [l.name, l]));
     const groups = {};
     cs.forEach((c) => (groups[c.lecture || "Other"] ||= []).push(c));
+    // topics a lecture teaches whose note lives in another module (shared, e.g. Truth Tables: Maths A and Comp Arch)
+    const byConcept = Object.fromEntries(CONCEPTS.map((c) => [c.name, c]));
+    lecs.forEach((l) => l.concepts.forEach((n) => { const c = byConcept[n];
+      if (c && c.module !== module && keep(c) && !(groups[l.name] || []).some((x) => x.name === n)) (groups[l.name] ||= []).push(c); }));
     // lectures in the order they were released, including ones whose topics are all filtered out
     if (filter === "all") lecs.forEach((l) => (groups[l.name] ||= []));
     const keys = Object.keys(groups).sort((a, b) => (order.indexOf(a) + 1 || 999) - (order.indexOf(b) + 1 || 999));
+    // within a lecture, topics in the order the lecture teaches them (its "Concepts covered" list), not A-Z
+    const taught = (k, n) => { const i = (byName[k]?.concepts || []).indexOf(n); return i < 0 ? 999 : i; };
+    keys.forEach((k) => groups[k].sort((a, b) => taught(k, a.name) - taught(k, b.name) || a.name.localeCompare(b.name)));
     const head = (k) => {
       const l = byName[k];
       if (!l) return `<h3>${esc(k)}</h3>`;

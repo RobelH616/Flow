@@ -211,6 +211,37 @@ tags: [concept, mastery/untested]
 """, encoding="utf-8")  # AI cards are proposals until approved in the Study Hub (Cards → New cards)
 
 
+def already_written(mdir: Path, scope: str, files: list[str]) -> str:
+    """The lecture note already made from this scope or from one of these files, if any."""
+    names = {x for f in files for x in (Path(f).name, Path(f).stem) if len(x) >= 6 and x not in ("slides", "slides.pdf", "notes.pdf")}
+    for p in (mdir / "Lectures").glob("*.md"):
+        m = re.search(r'^source:\s*"?(.*?)"?\s*$', p.read_text(encoding="utf-8"), re.M)
+        src = m.group(1) if m else ""
+        src = re.sub(r"([\w-]+)_s/_n", r"\1_s \1_n", src)   # Computer Architecture shorthand: lec-11-2_s/_n
+        if src and (src == scope.replace('"', "'") or
+                    any(re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", src) for n in names)):
+            return p.stem
+    return ""
+
+
+def keep_from_old(path: Path, text: str, names: list[str]) -> str:
+    """Rewriting a lecture note (--force): keep its place in the order, Studied tick, earlier topics and own questions."""
+    if not path.exists():
+        return text
+    old = path.read_text(encoding="utf-8")
+    for k in ("week", "term", "order", "released", "studied"):
+        m = re.search(rf"^{k}:.*$", old, re.M)
+        if m:
+            text = text.replace("tags: [lecture]\n", f"tags: [lecture]\n{m.group(0)}\n", 1)
+    prev = re.findall(r"\[\[([^\]|#]+)", (re.search(r"## Concepts covered\n(.*?)(\n## |\Z)", old, re.S) or [None, ""])[1])
+    allc = prev + [n for n in names if n not in prev]
+    text = re.sub(r"(## Concepts covered\n)(?:- .*\n)*", lambda _: "## Concepts covered\n" + "".join(f"- [[{n}]]\n" for n in allc), text, count=1)
+    q = re.search(r"## Questions I still have\n.*\Z", old, re.S)
+    if q:
+        text = re.sub(r"## Questions I still have\n.*\Z", lambda _: q.group(0), text, flags=re.S)
+    return text
+
+
 def main():
     module, lecture, scope = sys.argv[1], sys.argv[2], sys.argv[3]
     files = sys.argv[sys.argv.index("--files") + 1:] if "--files" in sys.argv else []
@@ -218,6 +249,11 @@ def main():
     ov = (mdir / "_Overview.md").read_text(encoding="utf-8")
     nbm = re.search(r"^notebooklm:\s*(\S+)", ov, re.M)
     nb = nbm.group(1) if nbm else None
+    done = already_written(mdir, scope, files)
+    if done and "--force" not in sys.argv:
+        # a second write-up renames the topics, orphaning the first set (and their cards): never redo a lecture by itself
+        print(f"SKIP {module} / {done}: already has notes from these files (--force to rewrite; topics and your fields are kept)")
+        return
     cache = mdir / "Lectures" / ".nlm" / f"{safe_name(lecture)}.md"
     cache.parent.mkdir(parents=True, exist_ok=True)
 
@@ -268,7 +304,8 @@ def main():
     names = made + kept
     kp = "\n".join(f"- {k}" for k in data.get("key_points", []))
     eq = "\n".join(f"{i}. {q}" for i, q in enumerate(data.get("exam_questions", []), 1))
-    (mdir / "Lectures" / f"{safe_name(lecture)}.md").write_text(f"""---
+    lec_path = mdir / "Lectures" / f"{safe_name(lecture)}.md"
+    lec_path.write_text(keep_from_old(lec_path, f"""---
 module: {module}
 title: "{data.get('lecture_title', lecture).replace('"', "'")}"
 source: "{scope.replace('"', "'")}"
@@ -289,7 +326,7 @@ tags: [lecture]
 
 ## Questions I still have
 -
-""", encoding="utf-8")
+""", names), encoding="utf-8")
 
     ovp = mdir / "_Overview.md"
     t = ovp.read_text(encoding="utf-8")
