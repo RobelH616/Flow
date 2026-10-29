@@ -52,7 +52,8 @@ def get(url: str) -> bytes:
 
 def notebook(module: str) -> str:
     ov = (VAULT / "Modules" / module / "_Overview.md").read_text(encoding="utf-8")
-    return re.search(r"^notebooklm:\s*(\S+)", ov, re.M).group(1)
+    m = re.search(r"^notebooklm:[ 	]*(\S+)", ov, re.M)
+    return m.group(1) if m else ""   # units added with new_module.py have no notebook (it's optional)
 
 
 NLM_LIMIT = 100          # NotebookLM's hard cap on sources per notebook
@@ -76,7 +77,7 @@ DUPLICATES = set(json.loads(_dups.read_text(encoding="utf-8"))["duplicates"]) if
 
 
 def nlm_add(module: str, src: str) -> bool:
-    if not NLM_ON:
+    if not NLM_ON or not notebook(module):
         return False
     p = Path(src)
     rel = p.resolve().relative_to(VAULT).as_posix() if p.resolve().is_relative_to(VAULT) else ""
@@ -317,6 +318,79 @@ def sync_uni():
         ctx.close()
 
 
+# ---------------------------------------------------------------- units added with tools/new_module.py (registry)
+def sync_registered(only: str | None = None):
+    """Every unit in tools/config/modules.json: clone its GitHub repo or crawl its site, download new files into
+    Sources/, queue notes for each new lecture PDF, and measure its Style guide once lecture code arrives."""
+    sys.path.insert(0, str(VAULT / "tools"))
+    import modules
+    import new_module
+    reg = modules.load()
+    for name, m in reg.items():
+        if only and name != only:
+            continue
+        src = VAULT / "Modules" / name / "Sources"
+        fresh = not any(src.rglob("*.pdf"))   # first sync of a new unit: notes for everything, not just what's new
+        new: list[Path] = []
+        repo = modules.github_repo(m["site"])
+        if repo:
+            cache = CACHE / m["code"].lower()
+            modules.clone_or_update(repo, cache)
+            for f in cache.rglob("*"):
+                if f.is_file() and ".git" not in f.parts and f.suffix.lower() in modules.FILE_EXT:
+                    dest = src / f.relative_to(cache)
+                    if not dest.exists() or dest.read_bytes() != f.read_bytes():
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        dest.write_bytes(f.read_bytes())
+                        new.append(dest)
+            login = []
+        else:
+            found = modules.crawl(m["site"])
+            for u in found["public"]:
+                dest = src / modules.dest_for(m["site"], u)
+                if dest.exists():
+                    continue
+                try:
+                    data = get(u)
+                except Exception as e:
+                    say(f"  ! {u}: {e}")
+                    continue
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+                new.append(dest)
+            login = [u for u in found["login"] if not (src / modules.dest_for(m["site"], u)).exists()]
+        if login:
+            if not PROFILE.exists():
+                state["notes"].append(f"{name}: some files need a one-time Bristol sign-in: double-click 'Download Uni Files.bat'.")
+            else:
+                from playwright.sync_api import sync_playwright
+                with sync_playwright() as p:
+                    ctx = p.chromium.launch_persistent_context(str(PROFILE), headless=True)
+                    refused = 0
+                    for u in login:
+                        r = ctx.request.get(u, timeout=60000)
+                        if not r.ok or "html" in r.headers.get("content-type", ""):
+                            refused += 1   # not released yet, or the sign-in expired
+                            continue
+                        dest = src / modules.dest_for(m["site"], u)
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        dest.write_bytes(r.body())
+                        new.append(dest)
+                    ctx.close()
+                if refused == len(login):
+                    state["notes"].append(f"{name}: Blackboard/SharePoint refused every file, so the sign-in may have "
+                                          "expired: double-click 'Download Uni Files.bat'.")
+        for dest in new:
+            rel = dest.relative_to(src).as_posix()
+            record(name, rel, nlm_add(name, str(dest)) if dest.suffix == ".pdf" else False)
+            if dest.suffix == ".pdf" and (fresh or not baseline) and "Dyslexic" not in dest.name and                     not re.search(r"solution|answers|_s\.pdf$|_slides", dest.name, re.I):
+                queue_unit(name, f"{dest.stem[:20]} {{auto}}", f"the source named '{dest.name}'", [dest])
+        guide = VAULT / "Modules" / name / "Style guide.md"
+        if any(d.suffix.lower() in modules.CODE_EXT for d in new) and                 (not guide.exists() or "status: pending" in guide.read_text(encoding="utf-8")):
+            if new_module.restyle(name):
+                say(f"  {name}: Style guide measured from the lecture code")
+
+
 # ---------------------------------------------------------------- notes for new material
 def run_pending_units():
     still = []
@@ -380,9 +454,12 @@ def bundle_code():
 
 
 def main():
+    only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else None
     say(f"Sync started {dt.datetime.now():%Y-%m-%d %H:%M}" + (" (first run: recording what's already here)" if baseline else ""))
     retry_failed_uploads()
-    for name, fn in (("Computer Architecture", sync_ca), ("Software Tools", sync_st), ("Blackboard/SharePoint modules", sync_uni)):
+    jobs = [("Computer Architecture", sync_ca), ("Software Tools", sync_st), ("Blackboard/SharePoint modules", sync_uni),
+            ("units added with new_module.py", lambda: sync_registered(only))]
+    for name, fn in jobs[-1:] if only else jobs:   # --only "<unit>": just that registered unit (new_module.py --sync)
         say(f"Checking {name}…")
         try:
             fn()

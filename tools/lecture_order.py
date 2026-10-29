@@ -7,6 +7,7 @@ Where the week comes from, per module (no guessing: if nothing below matches, th
 - Computer Architecture: the week in the source names (lec-05-* → week 5); chapter notes (Ch0) go first.
 - Software Tools: the TB1/TB2 schedule tables in the unit repo README (tools/schedule.py; W06 is week 7, W11+ is TB2).
 - Mathematics A: <NN> is the session (two a week, Mon/Wed, skipping reading week; tools/schedule.py).
+- Units added with tools/new_module.py: their `week_pattern` (tools/config/modules.json) on the name, then the source.
 - Imperative and Functional Programming: the unit's own schedule (uob-coms10016.github.io imperative.js and
   functional.js), matched by the lecture's PDF (COMS10016_NN) or the code files its notes were made from.
 
@@ -23,6 +24,7 @@ from pathlib import Path
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.path.insert(0, str(Path(__file__).parent))
 import schedule as term  # noqa: E402  (term calendar + the Software Tools / Maths A unit schedules)
+import modules  # noqa: E402  (units added with tools/new_module.py)
 VAULT = Path(__file__).resolve().parents[1]
 IFP_SITE = "https://uob-coms10016.github.io/2026/"
 CACHE = VAULT / "tools" / ".cache" / "coms10016"
@@ -141,6 +143,7 @@ def week_ifp(name: str, source: str, rows: list[dict]) -> tuple[int | None, str]
 def main():
     imp = schedule(fetch("imperative.js"))
     fun = schedule(fetch("functional.js"))
+    registered = modules.load(VAULT)
     for ov in sorted(VAULT.glob("Modules/*/_Overview.md")):
         module = ov.parent.name
         notes = sorted((ov.parent / "Lectures").glob("*.md"))
@@ -154,6 +157,9 @@ def main():
                 week, term = week_st(p.stem)
             elif module == "Mathematics A":
                 week, date = week_maths(p.stem)
+            elif module in registered:   # added with new_module.py: its week pattern; TB2 units sort after TB1
+                week = modules.week_of(registered[module], p.stem, src)
+                term = "TB2" if registered[module].get("tb") == 2 else "TB1"
             else:
                 week = week_simple(module, p.stem, src)
             if week is None:

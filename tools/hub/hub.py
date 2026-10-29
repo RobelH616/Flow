@@ -54,6 +54,7 @@ import roadmap  # noqa: E402  (the master's roadmap checklist in Progress/Roadma
 import library  # noqa: E402  (the student's own books in Library/)
 import coding  # noqa: E402  (LeetCode & other practice sites, synced from public profiles)
 import gitpub  # noqa: E402  (projects on GitHub)
+import modules as unit_registry  # noqa: E402  (units added with tools/new_module.py; hub.py has its own modules())
 import problem_lists  # noqa: E402  (every problem on each practice site, grouped)
 import game  # noqa: E402  (XP, levels, streak and the growing world, from real work)
 import practice_log  # noqa: E402  (each practice problem's Obsidian note + the coding profile the coach adapts to)
@@ -209,6 +210,7 @@ def modules() -> list[dict]:
         out.append({"name": d.name, "code": meta.get("code", ""), "notebooklm": meta.get("notebooklm", ""),
                     "language": meta.get("language", "") or "", "exam": meta.get("exam", ""),
                     "deadlines": meta.get("deadlines", []) or [], "assessed": meta.get("assessed", []) or [],
+                    "year": meta.get("year"), "tb": meta.get("tb"), "credits": meta.get("credits"),
                     "overview": rel(ov) if ov.exists() else None})
     return out
 
@@ -1080,6 +1082,10 @@ MODULE_WORDS = {"Mathematics A": ("maths", "math"), "Software Tools": ("software
                 "Imperative and Functional Programming": ("ifp", "imperative", "functional", "haskell")}
 
 
+for _name, _m in unit_registry.load(VAULT).items():   # units added with tools/new_module.py name themselves in chat too
+    MODULE_WORDS.setdefault(_name, tuple(_m.get("aliases") or ()) + (_name.lower(),))
+
+
 def module_of(text: str) -> str:
     t = text.lower()
     return next((m for m, words in MODULE_WORDS.items() if any(re.search(rf"\b{re.escape(w)}\b", t) for w in words)), "")
@@ -1168,6 +1174,7 @@ def api_timetable():
 # which skills a module's lectures build (for the journal and portfolio)
 MODULE_SKILLS = {"Computer Architecture": ("hardware",), "Imperative and Functional Programming": ("c-memory", "functional"),
                  "Mathematics A": ("proof",), "Software Tools": ("shell", "git")}
+MODULE_SKILLS.update({n: tuple(m.get("skills") or ()) for n, m in unit_registry.load(VAULT).items() if n not in MODULE_SKILLS})
 
 
 @app.get("/api/skills")
