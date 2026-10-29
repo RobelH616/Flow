@@ -131,7 +131,10 @@ def queue_unit(module: str, title: str, scope: str, files: list[Path] | None = N
 def sync_ca():
     module = "Computer Architecture"
     src = VAULT / "Modules" / module / "Sources"
-    for page in ("material-TB1", "material-TB2"):
+    sys.path.insert(0, str(VAULT / "tools"))
+    import schedule as term
+    # the TB2 page holds last year's material until this year's is up (schedule.TB2_MATERIAL_FROM)
+    for page in ("material-TB1", "material-TB2") if term.tb2_material_ok() else ("material-TB1",):
         try:
             t = get(f"https://cs-uob.github.io/COMS10015/{page}").decode("utf-8", "replace")
         except Exception as e:
@@ -209,8 +212,13 @@ def sync_st():
         subprocess.run(["git", "-C", str(repo), "fetch", "-q", "--depth", "1", "origin", "HEAD"], check=False)
         subprocess.run(["git", "-C", str(repo), "reset", "-q", "--hard", "FETCH_HEAD"], check=False)
     src = VAULT / "Modules" / module / "Sources"
+    sys.path.insert(0, str(VAULT / "tools"))
+    import schedule as term
+    weeks = term.st_weeks(repo / "README.md")
     for d in sorted(repo.glob("[0-9][0-9]-*/")):
         w = d.name
+        if weeks.get(int(w[:2]), ("",))[0] == "TB2" and not term.tb2_material_ok():
+            continue   # last year's TB2 lectures/labs until this year's are up (schedule.TB2_MATERIAL_FROM)
         new = False
         for p in d.rglob("*.pdf"):
             if "old" in p.parts:

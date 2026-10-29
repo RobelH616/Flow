@@ -24,6 +24,15 @@ VAULT = Path(__file__).resolve().parents[1]
 TERM_START = dt.date(2026, 9, 21)   # Monday of teaching week 1 (TB1 2026/27)
 READING_WEEK = 6
 TB1_WEEKS = 12                      # week 12: Software Tools test; then the December exams
+# Until then the unit sites still carry LAST year's TB2 material (which may differ this year), so the sync skips
+# TB2 material. Not an official date: just a point in the Christmas break by which this year's should be up.
+TB2_MATERIAL_FROM = dt.date(2027, 1, 1)
+
+
+def tb2_material_ok(day: dt.date | None = None) -> bool:
+    return (day or dt.date.today()) >= TB2_MATERIAL_FROM
+
+
 ST_README = VAULT / "tools" / ".cache" / "software-tools" / "README.md"
 
 
