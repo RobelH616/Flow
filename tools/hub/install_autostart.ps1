@@ -17,11 +17,20 @@ function Link($folder, $vbs, $desc) {
 }
 Link ([Environment]::GetFolderPath("Programs")) "open_hub.vbs" "Open the Study Hub"
 Link ([Environment]::GetFolderPath("Desktop")) "open_hub.vbs" "Open the Study Hub"
-# "senku" opens it too: senku.exe (Start menu "Senku", on the PATH, App Paths), built by build_senku.ps1
-& (Join-Path $PSScriptRoot "build_senku.ps1")
-$s = $sh.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Programs")) "Senku.lnk"))
-$s.TargetPath = Join-Path $PSScriptRoot "senku.exe"; $s.WorkingDirectory = $vault; $s.IconLocation = "$icon,0"
-$s.Description = "Open the Study Hub"; $s.Save()
+# its own taskbar identity: the window and these shortcuts share one app ID (hubwin.cs), so it's "Study Hub" on the
+# taskbar with its own icon, not one more Edge window
+& (Join-Path $PSScriptRoot "build_hubwin.ps1")
+foreach ($f in [Environment]::GetFolderPath("Programs"), [Environment]::GetFolderPath("Desktop")) {
+    & (Join-Path $PSScriptRoot "hubwin.exe") shortcut (Join-Path $f "Study Hub.lnk") | Out-Null
+}
+# typing "senku" anywhere opens it (AutoHotkey, if installed: tools/hub/StudyHub.ahk, started at logon)
+$ahk = Join-Path $env:LOCALAPPDATA "Programs\AutoHotkey\v2\AutoHotkey64.exe"
+if (Test-Path $ahk) {
+    $s = $sh.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Startup")) "Study Hub typing shortcut.lnk"))
+    $s.TargetPath = $ahk; $s.Arguments = "`"$(Join-Path $PSScriptRoot 'StudyHub.ahk')`""; $s.WorkingDirectory = $PSScriptRoot
+    $s.Description = "Typing senku opens the Study Hub"; $s.Save()
+    Start-Process $ahk -ArgumentList "`"$(Join-Path $PSScriptRoot 'StudyHub.ahk')`""
+}
 Link ([Environment]::GetFolderPath("Startup")) "keep_hub.vbs" "Keeps the Study Hub (http://localhost:8765) running in the background"
 Start-Process wscript.exe -ArgumentList "`"$(Join-Path $PSScriptRoot 'keep_hub.vbs')`""
 Write-Host "Study Hub is installed: open it from the Start menu or the desktop (right-click it there to pin it to the taskbar)."

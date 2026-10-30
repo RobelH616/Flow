@@ -28,12 +28,15 @@ if (-not (Test-Hub)) {
 $browsers = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
               "$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe")
 $b = $browsers | Where-Object { Test-Path $_ } | Select-Object -First 1
+# its own taskbar button ("Study Hub", the hub's icon, pinnable) instead of being grouped under Edge: hubwin.cs
+function Brand { & (Join-Path $PSScriptRoot "hubwin.exe") window (Join-Path $PSScriptRoot "static\icon.ico") "wscript.exe `"$(Join-Path $PSScriptRoot 'open_hub.vbs')`"" | Out-Null }
 # already open: bring that window to the front instead of opening a second one
 $open = Get-Process msedge, chrome -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq "Study Hub" } | Select-Object -First 1
 if ($open) {
     Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int n); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);'
     [W.U]::ShowWindow($open.MainWindowHandle, 9) | Out-Null   # restore if minimised
     [W.U]::SetForegroundWindow($open.MainWindowHandle) | Out-Null
+    Brand
     exit 0
 }
 # the app window has no tabs or address bar; then full screen (F11 leaves it). A running Edge ignores
@@ -46,6 +49,7 @@ if ($b) {
         $w = Get-Process msedge, chrome -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq "Study Hub" } | Select-Object -First 1
     }
     if ($w) {
+        Brand
         Add-Type -AssemblyName System.Windows.Forms
         Add-Type -Namespace W -Name F -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int n); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h); [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();'
         [W.F]::ShowWindow($w.MainWindowHandle, 3) | Out-Null   # maximise
