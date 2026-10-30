@@ -75,3 +75,19 @@ def test_follow_ups_keep_the_chats_topic(tmp_path, monkeypatch):
     assert started[-1]["extra"]["topic"] == p
     for j in ("t1", "t2"):
         hub.JOBS.pop(j, None)
+
+
+def test_follow_up_finds_topic_from_earlier_message(tmp_path, monkeypatch):
+    setup(tmp_path, monkeypatch)
+    started = []
+    monkeypatch.setattr(hub, "start_job", lambda *a, **k: started.append(k) or "x9")
+    monkeypatch.setattr(hub, "guard", lambda m: None)
+    monkeypatch.setattr(hub.learner_profile, "profile", lambda *a: "")
+    monkeypatch.setattr(hub.vault_index, "context", lambda *a: "")
+    monkeypatch.setattr(hub, "topic_history_for", lambda *a: "")
+    hub.JOBS["old1"] = {"chat_id": "c1", "started": 1.0, "user_message": "Explain Truth Tables step by step", "chat_file": "f"}
+    hub.JOBS["x9"] = {}
+    client.post("/api/chat", json={"message": "explain it more in depth", "chat_id": "c1"})
+    assert started[-1]["extra"]["topic"] == "Modules/Mathematics A/Concepts/Truth Tables.md"
+    for j in ("old1", "x9"):
+        hub.JOBS.pop(j, None)

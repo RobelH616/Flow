@@ -3247,7 +3247,8 @@ def api_chat():
                     extra={"user_message": msg, "note": note, "deep": bool(d.get("deep")), "mode": d.get("mode") or "auto",
                            # the topic it explains: given by the topic page, else kept from earlier in this chat, else named
                            "topic": topic_for(msg, str(d.get("topic") or "")) if d.get("topic") else
-                           next((j["topic"] for j in reversed(prev) if j.get("topic")), "") or topic_for(msg)})
+                           next((j["topic"] for j in reversed(prev) if j.get("topic")), "") or topic_for(msg) or
+                           next((t for j in reversed(prev) if (t := topic_for(j.get("user_message", "")))), "")})
     first = prev[0] if prev else None
     JOBS[jid]["chat_file"] = first["chat_file"] if first else f"{dt.datetime.now():%Y-%m-%d %H%M} {slug(msg, 40)}"
     JOBS[jid]["user_message"] = msg
