@@ -51,6 +51,15 @@ def save(vault: Path, items: list[dict]) -> None:
 def set_position(vault: Path, file: str, page: int, pages: int) -> dict:
     """Where the student stopped reading a book (the hub's reader reopens it there), mirrored into
     Progress/Reading.md so Obsidian and the mentor know what they're reading and how far they've got."""
+    if is_course(file):
+        b = book(vault, file)
+        pos = _course_positions(vault)
+        pos[file] = {"page": max(1, int(page)), "pages": max(1, int(pages)), "read": str(dt.date.today())}
+        _course_pos_file(vault).parent.mkdir(exist_ok=True)
+        _course_pos_file(vault).write_text(json.dumps(pos, indent=1, ensure_ascii=False), encoding="utf-8")
+        b.update(pos[file])
+        b["today"] = log_reading(vault, file, b["page"], b["pages"])
+        return b
     items = load(vault)
     b = next((i for i in items if i["file"] == file), None)
     if b is None:
@@ -124,7 +133,45 @@ FLAG = re.compile(r"^- p\. (\d+) · (.*?)(?: · (.*?))? \((\d{4}-\d\d-\d\d)\)$")
 NOTE = re.compile(r"^- p\. (\d+) · (\d{4}-\d\d-\d\d \d\d:\d\d) · (.*)$")
 
 
+# ---------------------------------------------------------------- lecture files in the same reader
+# A lecturer's PDF (Modules/<Module>/Sources/...) opens in the book reader too: same pages, notes, flags and drawing.
+# Its notes live in Modules/<Module>/Annotations/<file>.md (linked from the lecture's own note), its ink in
+# Modules/<Module>/Annotations/Ink/, and where you stopped in Progress/lecture_files.json.
+def is_course(file: str) -> bool:
+    return file.startswith("Modules/") and "/Sources/" in file and ".." not in file
+
+
+def _course_pos_file(vault: Path) -> Path:
+    return vault / "Progress" / "lecture_files.json"
+
+
+def _course_positions(vault: Path) -> dict:
+    f = _course_pos_file(vault)
+    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+
+
+def _annotations_dir(vault: Path, file: str) -> Path:
+    return vault / "Modules" / file.split("/")[1] / "Annotations"
+
+
+def lectures_using(vault: Path, file: str) -> list[str]:
+    """Lecture notes made from this file (their `source:` names it, incl. Computer Architecture's lec-11-2_s/_n)."""
+    stem, name = Path(file).stem, Path(file).name
+    out = []
+    for n in sorted((vault / "Modules" / file.split("/")[1] / "Lectures").glob("*.md")):
+        m = re.search(r"^source:\s*(.*)$", n.read_text(encoding="utf-8"), re.M)
+        src = re.sub(r"([\w-]+)_s/_n", r"\1_s \1_n", m.group(1)) if m else ""
+        if any(re.search(rf"(?<![\w-]){re.escape(x)}(?![\w-])", src) for x in (name, stem)):
+            out.append(n.stem)
+    return out
+
+
 def book(vault: Path, file: str) -> dict:
+    if is_course(file):
+        if not (vault / file).is_file():
+            raise KeyError(file)
+        return {"file": file, "title": Path(file).stem, "tasks": [], "module": file.split("/")[1], "path": file,
+                "course": True, **_course_positions(vault).get(file, {})}
     b = next((i for i in load(vault) if i["file"] == file), None)
     if b is None:
         raise KeyError(file)
@@ -136,19 +183,35 @@ def note_name(title: str, file: str) -> str:
 
 
 def note_path(vault: Path, file: str) -> Path:
+    if is_course(file):
+        return _annotations_dir(vault, file) / f"{note_name(Path(file).stem, file)}.md"
     return lib(vault) / "Notes" / f"{note_name(book(vault, file)['title'], file)}.md"
 
 
 def ensure_note(vault: Path, file: str) -> Path:
     """The book's own Obsidian note: links to the PDF and the hub's reader, then the sections above."""
     b, n = book(vault, file), note_path(vault, file)
+    if b.get("course") and not n.exists():
+        lecs = lectures_using(vault, file)
+        n.parent.mkdir(parents=True, exist_ok=True)
+        n.write_text(f"---\ntags: [lecture-file, annotations]\nfile: \"{file}\"\nmodule: {b['module']}\n---\n"
+                     f"# {b['title']}\n\nYour notes and drawings on the lecturers' file [[{file}|{Path(file).name}]]"
+                     + (f", from {', '.join(f'[[{l}]]' for l in lecs)}" if lecs else "") + ". Read it in the Study Hub's reader.\n",
+                     encoding="utf-8")
+        for lec in lecs:   # the lecture's own note links to these annotations (at the end, so rewrites keep it)
+            ln = vault / "Modules" / b["module"] / "Lectures" / f"{lec}.md"
+            raw = ln.read_text(encoding="utf-8")
+            link = f"- [[{n.relative_to(vault).with_suffix('').as_posix()}|{b['title']}]]"
+            if link not in raw:
+                raw = raw.rstrip("\n") + ("\n" if "\n## My annotations\n" in raw else "\n\n## My annotations\n") + link + "\n"
+                ln.write_text(raw, encoding="utf-8")
     if not n.exists():
         n.parent.mkdir(parents=True, exist_ok=True)
         n.write_text(f"---\ntags: [book]\nfile: \"{file}\"\ntitle: \"{b['title']}\"\nadded: {b.get('added', dt.date.today())}\n---\n"
                      f"# {b['title']}\n\n[[Library/{file}|Open the PDF in Obsidian]] · read it in the Study Hub (Library → {b['title']})\n",
                      encoding="utf-8")
     raw = n.read_text(encoding="utf-8")
-    for s in SECTIONS:
+    for s in (SECTIONS[1:] if b.get("course") else SECTIONS):   # lecture files: no recommended chapters
         if f"\n## {s}\n" not in raw:
             if s != "Mentor chats" and "\n## Mentor chats\n" in raw:   # chats are appended at the end: stay last
                 raw = raw.replace("\n## Mentor chats\n", f"\n## {s}\n\n## Mentor chats\n", 1)
@@ -224,6 +287,8 @@ def recommend(vault: Path, file: str, chapter: str, title: str, why: str = "", t
 # with x, y as fractions of the page (so ink fits any zoom). Each drawn page is also saved as a picture (the page with
 # the ink on it) in Library/Notes/attachments/ and embedded in the book's note under ## Drawings, so Obsidian shows it.
 def ink_path(vault: Path, file: str) -> Path:
+    if is_course(file):
+        return _annotations_dir(vault, file) / "Ink" / f"{Path(file).name}.json"
     return lib(vault) / "Ink" / f"{file}.json"
 
 

@@ -1509,6 +1509,8 @@ def api_library_note():
     """A book's Obsidian note: recommended chapters (roadmap + mentor), flags, annotations and reading log."""
     try:
         f = request.args["file"]
+        if library.is_course(f):   # a lecture file: its notes, plus the page you stopped on
+            return jsonify({**library.read_note(VAULT, f), "page": library.book(VAULT, f).get("page")})
         return jsonify(library.sync_recommended(VAULT, f) if f.lower().endswith(".pdf") else library.read_note(VAULT, f))
     except KeyError:
         abort(404)
@@ -3237,7 +3239,8 @@ def api_chat():
         note = rel(teachback_note(str(d["note_teachback"])))
     elif d.get("note_interview"):   # an interview answer: kept in Careers/Interview practice/
         note = rel(careers.interview_note(VAULT, str(d["note_interview"])[:200]))
-    elif str(d.get("note") or "").startswith(("Projects/", "Coding/", "Library/Notes/")) and str(d["note"]).endswith(".md"):
+    elif (str(d.get("note") or "").startswith(("Projects/", "Coding/", "Library/Notes/")) or
+          re.fullmatch(r"Modules/[^/]+/Annotations/[^/]+[.]md", str(d.get("note") or ""))) and str(d["note"]).endswith(".md"):
         note = rel(safe_path(str(d["note"])))
     if note and note.startswith("Coding/"):   # a practice problem: the coach starts from its Obsidian note + coding profile
         ws = safe_path(note).parent

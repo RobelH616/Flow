@@ -439,9 +439,15 @@ async function bookCodePane(pane, ctx) {
 }
 
 async function pageRead() {
-  const file = qs().get("file") || "", path = qs().get("path") || (file ? `Library/${file}` : "");
+  // a Library book (file=<name>) or a lecturer's PDF (Modules/<Module>/Sources/…): same reader, notes, flags and drawing
+  const qpath = qs().get("path") || "";
+  const file = qs().get("file") || (/^Modules\/[^/]+\/Sources\/.+\.pdf$/i.test(qpath) ? qpath : "");
+  const course = file.startsWith("Modules/"), module = course ? file.split("/")[1] : "";
+  const path = qpath || (file ? (course ? file : `Library/${file}`) : "");
+  if (course) $$("#tabs a").forEach((x) => x.classList.toggle("active", x.dataset.tab === "topics"));   // a lecture file, not a book
+  const kind = course ? "file" : "book";
   if (!path.toLowerCase().endsWith(".pdf")) { view.innerHTML = '<div class="card empty">Only PDFs open in the reader.</div>'; return; }
-  const lib = file ? await api("/api/library").catch(() => []) : [];
+  const lib = file && !course ? await api("/api/library").catch(() => []) : [];
   const book = lib.find((b) => b.file === file);
   const title = book ? book.title : path.split("/").pop().replace(/\.pdf$/i, "");
   let note = file ? await api(`/api/library/note?file=${encodeURIComponent(file)}`).catch(() => null) : null;
@@ -449,15 +455,15 @@ async function pageRead() {
   const wide = () => store.get("rd-spread", true) && (document.getElementById("rd-stage")?.clientWidth || window.innerWidth) >= 1000;
   const tab = () => store.get("rd-tab", "chapters");
   view.innerHTML = `<div id="rd-wrap" class="rd-wrap ${store.get("rd-side-open", true) ? "side-open" : ""}">
-    <div class="head"><div><div class="eyebrow">${file ? '<a href="#/library">Library</a> · book' : "Reader"}</div><h1>${esc(title)}</h1></div>
+    <div class="head"><div><div class="eyebrow">${course ? `<a href="#/topics?module=${encodeURIComponent(module)}">${esc(module)}</a> · lecture file` : file ? '<a href="#/library">Library</a> · book' : "Reader"}</div><h1>${esc(title)}</h1></div>
       <div class="row">
         ${file ? `<button class="ghost small" id="rd-draw" title="Draw on the page: pen, highlighter, eraser (saved in the book's note)">✏ Draw</button>` : ""}
-        ${file ? `<button class="ghost small" id="rd-code" title="Make a project for code from this page: it goes in a folder (and GitHub repo) for this book">${icon("code", 13)} Code this</button>` : ""}
+        ${file && !course ? `<button class="ghost small" id="rd-code" title="Make a project for code from this page: it goes in a folder (and GitHub repo) for this book">${icon("code", 13)} Code this</button>` : ""}
         <button class="ghost small" id="rd-spread" title="One page or two side by side">${icon("book", 13)} <span></span></button>
         <button class="ghost small" id="rd-side" title="Chapters, notes and the AI">${icon("tutor", 13)} Panel</button>
         <button class="ghost small" id="rd-full" title="Full screen (Esc to leave)">⛶ Full screen</button>
         ${note ? `<a class="btn ghost small" href="#/note?path=${encodeURIComponent(note.note)}" title="This book's Obsidian note">Note</a>` : ""}
-        <a class="btn ghost small" href="${fileUrl(path)}" target="_blank" rel="noopener">PDF ${icon("external", 11)}</a></div></div>
+        <a class="btn ghost small" href="${fileUrl(path)}" target="_blank" rel="noopener" data-raw>PDF ${icon("external", 11)}</a></div></div>
     <div class="rd-layout">
       <div class="rd">
         <div class="rd-tools hidden" id="rd-tools"></div>
@@ -470,7 +476,7 @@ async function pageRead() {
         <p class="small faint rd-hint">← → or swipe to turn pages · click the left or right half of the page · F for full screen · ✏ Draw to write on the page</p>
       </div>
       <aside class="rd-side card">
-        <div class="seg rd-tabs">${[["chapters", "Chapters"], ...(file ? [["notes", "Notes"]] : []), ["ai", "Ask AI"], ...(file ? [["code", "Code"]] : [])].map(([k, n]) =>
+        <div class="seg rd-tabs">${[["chapters", "Chapters"], ...(file ? [["notes", "Notes"]] : []), ["ai", "Ask AI"], ...(file && !course ? [["code", "Code"]] : [])].map(([k, n]) =>
           `<button data-rt="${k}" class="${tab() === k ? "on" : ""}">${n}</button>`).join("")}</div>
         <div id="rd-pane"></div>
       </aside>
@@ -481,7 +487,7 @@ async function pageRead() {
   const total = pdf.numPages, chapters = await pdfChapters(pdf);
   const ink = file ? inkTools(file) : null;
   if (ink) await ink.load();
-  let page = Math.min(total, Math.max(1, +(qs().get("page") || (book && book.page) || 1)));
+  let page = Math.min(total, Math.max(1, +(qs().get("page") || (book && book.page) || (note && note.page) || 1)));
   $("#rd-of").textContent = total; $("#rd-slider").max = total;
   const chapterAt = (p) => chapters.filter((c) => c.depth === 0 && c.page <= p).pop();
   const recFor = (c) => note && note.recommended.find((r) => r.chapter === chapterNo(c.title));
@@ -511,12 +517,12 @@ async function pageRead() {
           : `<p class="small muted">This PDF has no bookmarked chapters.${file ? ` <button class="ghost small" data-flag="${page}" data-ch="page ${page}">⚑ Flag this page</button>` : ""}</p>`}`;
     } else if (tab() === "notes") {
       const here = note.annotations.filter((a) => a.page === page || (wide() && a.page === page + 1));
-      pane.innerHTML = `<div class="small faint" style="margin:4px 0">Notes on page ${page}${wide() && page < total ? "–" + (page + 1) : ""} (saved in this book's Obsidian note)</div>
+      pane.innerHTML = `<div class="small faint" style="margin:4px 0">Notes on page ${page}${wide() && page < total ? "–" + (page + 1) : ""} (saved in this ${kind}'s Obsidian note)</div>
         <textarea id="rd-ann" rows="3" placeholder="Your note on this page: a summary in your words, a question, a link to your course…"></textarea>
         <div class="row" style="margin:6px 0 12px"><button class="primary small" id="rd-ann-save">Save note</button><span class="small faint" id="rd-ann-msg"></span></div>
         ${here.map((a) => `<div class="rd-ann"><div>${esc(a.text)}</div><div class="small faint">${esc(a.at)} <button class="ghost small" data-del="${a.page}|${esc(a.at)}">Delete</button></div></div>`).join("")}
         ${ink && ink.pages().length ? `<div class="small faint" style="margin:14px 0 4px">Pages you've drawn on</div><div class="row small" style="flex-wrap:wrap;gap:6px">${ink.pages().map((k) => `<a class="chip-link" href="javascript:void 0" data-go="${k}">p. ${k}</a>`).join("")}</div>` : ""}
-        <div class="small faint" style="margin:14px 0 4px">All your notes in this book (${note.annotations.length})</div>
+        <div class="small faint" style="margin:14px 0 4px">All your notes in this ${kind} (${note.annotations.length})</div>
         <ul class="rd-recs">${note.annotations.slice().reverse().map((a) => `<li><a href="javascript:void 0" data-go="${a.page}">p. ${a.page}</a><span class="small">${esc(a.text.slice(0, 90))}</span></li>`).join("") || '<li class="small muted">None yet.</li>'}</ul>`;
       $("#rd-ann-save").onclick = async () => {
         const t = $("#rd-ann").value.trim(); if (!t) return;
@@ -530,11 +536,14 @@ async function pageRead() {
       const c = chapterAt(page);
       chatPanel($("#rd-chat"), {
         key: "book:" + (file || path), mode: "teach", note: note ? note.note : "",
-        about: async () => `Reading the book "${title}" (${file ? "Library/" + file : path}), page ${page} of ${total}${c ? `, in "${c.title}"` : ""}. `
-          + `This is the student's own reading (not lecture material: if it touches their course, check the course's version with ask_course.py and say where they differ). `
+        about: async () => (course
+          ? `Reading the lecturers' own file "${title}" (${path}) for ${module}, page ${page} of ${total}. This IS lecture material: `
+            + `explain it in the course's own notation and check any course fact with ask_course.py --module "${module}", citing file and page. `
+          : `Reading the book "${title}" (${file ? "Library/" + file : path}), page ${page} of ${total}${c ? `, in "${c.title}"` : ""}. `
+          + `This is the student's own reading (not lecture material: if it touches their course, check the course's version with ask_course.py and say where they differ). `)
           + `Explain at their level, link their course notes as [[Note]] where relevant, and end with one check question. Text on this page:\n${pageText.slice(0, 5000)}`,
         starters: ["Explain this page simply", "What are the key ideas here?", "Give me a question to check I understood this", "How does this connect to my course?"],
-        empty: "Ask about the page you're on: it sees the page's text. Chats are saved in this book's Obsidian note.",
+        empty: `Ask about the page you're on: it sees the page's text. Chats are saved in this ${kind}'s Obsidian note.`,
       });
     }
   };

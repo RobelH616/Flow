@@ -567,13 +567,29 @@ async function pageTopic() {
       <span class="pill">tested ${c.tested || 0}×</span>${c.last_tested ? `<span class="pill">last ${esc(c.last_tested)}</span>` : ""}</div>
     <div class="row" style="margin-bottom:16px">
       <button class="primary" id="a-tutor">Quiz me in the tutor</button><button id="a-explain">Explain it</button>
-      <button id="a-paper">Make a quick quiz paper</button><button id="a-code">Coding problem</button><button id="a-vid">Find video explainers</button><a class="btn" href="${boardHref(`topic:${n.path}`, n.name)}">${icon("pencil", 14)} Whiteboard</a></div>
+      <button id="a-paper">Make a quick quiz paper</button><button id="a-code">Coding problem</button><button id="a-vid">Find video explainers</button><a class="btn" href="${boardHref(`topic:${n.path}`, n.name)}">${icon("pencil", 14)} Whiteboard</a>
+      <button class="ghost" id="a-side" title="Show or hide the tutor beside this topic">${icon("tutor", 14)} Tutor panel</button></div>
+    <div class="topic-layout ${store.get("topic-side", true) ? "side-on" : ""}" id="topic-layout"><div class="topic-main">
     <div id="topic-job"></div>
     <div class="card flat hidden" id="topic-expl" style="margin-bottom:14px"></div>
     ${c.gaps.length ? `<div class="card flat" style="margin-bottom:14px;border-left:3px solid var(--weak)"><h2>Your mistakes on this</h2><ul class="list">${c.gaps.map((g) => `<li class="small">${esc(g)}</li>`).join("")}</ul></div>` : ""}
     <div class="card flat hidden" id="topic-slides" style="margin-bottom:14px"><h2>Lecture slides</h2><div class="chips"></div></div>
-    <div class="card"><div id="note"></div></div><div id="seq-bottom"></div>`;
+    <div class="card"><div id="note"></div></div></div>
+    <aside class="topic-side card" id="topic-side"><div class="small faint" style="margin-bottom:6px">Tutor · ask follow-ups or answer the check questions here</div><div id="topic-chat"></div></aside></div>
+    <div id="seq-bottom"></div>`;
   view.insertAdjacentHTML("afterbegin", '<div id="seq-top"></div>');
+  // the tutor beside the topic: one remembered thread per topic; explanations it gives are saved to this topic
+  chatPanel($("#topic-chat"), {
+    key: "topic:" + n.path, mode: "auto", module: c.module || "", topic: n.path,
+    about: async () => `The student is on the hub page for the topic "${n.name}" (${n.path}, ${c.module || ""}) and asks from the tutor beside it. `
+      + `Read that concept note first. Answer follow-ups briefly and in the lecture's notation (check course facts with ask_course.py, citing file and page). `
+      + `If they are answering a check or consolidation question (from the note, an explanation or your last message), mark it: what's right, `
+      + `what's missing or wrong, and the full answer; record a mistake and log the result as the Mastery rules say. End with one new check question.`,
+    starters: ["Give me a check question on this", "I don't get this part:", "Explain it with a different example", "Here's my answer to the check question:"],
+    placeholder: "Ask about this topic, or type your answer to a check question…",
+    empty: `Ask anything about ${n.name}, or answer a check question here. Explanations are saved to this topic.`,
+  });
+  $("#a-side").onclick = () => store.set("topic-side", $("#topic-layout").classList.toggle("side-on"));
   // Gaps are shown above; flashcards live on the Flashcards page, not as raw Q::A lines here
   renderMd(n.content.replace(/## Gaps[\s\S]*?(?=\n## )/, "").replace(/\n## Flashcards[\s\S]*$/, ""), $("#note"));
   seqNav(n.path);
@@ -664,6 +680,16 @@ async function pageWorksheet() {
 // ---------------------------------------------------------------- Slides (the lecturers' original files)
 const fileIcon = (n) => icon(/\.(c|hs)$/.test(n) ? "code" : /\.(png|jpg)$/.test(n) ? "image" : "file", 15);
 const fileUrl = (path) => "/file/" + path.split("/").map(encodeURIComponent).join("/");
+// lecture PDFs open in the hub's reader (flip through, notes, drawing, Ask AI), wherever they're linked from: topic pages,
+// Slides, Find, links inside tutor answers. Ctrl/Cmd-click (or a data-raw link) still opens the raw PDF.
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("a[href^='/file/Modules/']");
+  if (!a || a.dataset.raw !== undefined || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
+  const m = a.getAttribute("href").match(/^\/file\/(Modules\/[^#?]+\.pdf)(?:#page=(\d+))?$/i);
+  if (!m) return;
+  e.preventDefault();
+  location.hash = `#/read?path=${encodeURIComponent(decodeURIComponent(m[1]))}${m[2] ? "&page=" + m[2] : ""}`;
+}, true);
 const prettySize = (b) => (b > 1e6 ? (b / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(b / 1e3)) + " KB");
 async function pageSlides() {
   const mod = qs().get("module") || store.get("slides-mod", MODULES[0]?.name || "");
@@ -1783,7 +1809,7 @@ async function chatPanel(el, opts) {
     ta.value = ""; $(".empty", msgs)?.remove();
     const me = addMe(m);
     const about = opts.about ? await opts.about() : "";
-    const r = await api("/api/chat", { message: m, chat_id: chatId, module: opts.module || "", mode: opts.mode || "project", about, note_task: opts.noteTask || "", note: opts.note || "", note_teachback: opts.noteTeachback || "", note_interview: opts.noteInterview || "", deep: deepOn(null, el) });
+    const r = await api("/api/chat", { message: m, chat_id: chatId, module: opts.module || "", mode: opts.mode || "project", about, note_task: opts.noteTask || "", note: opts.note || "", note_teachback: opts.noteTeachback || "", note_interview: opts.noteInterview || "", topic: opts.topic || "", deep: deepOn(null, el) });
     if (!chatId) { chatId = r.chat_id; const t = store.get("threads", {}); t[opts.key] = chatId; store.set("threads", t); }
     const bot = addBot(r.job, () => { me.remove(); bot.remove(); ta.value = m; ta.focus(); toast("Cancelled: edit it and send again"); });
     msgs.scrollTop = msgs.scrollHeight;
@@ -1795,7 +1821,7 @@ async function chatPanel(el, opts) {
   $(".cp-send", el).onclick = () => send();
   ta.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } };
   ta.oninput = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 180) + "px"; };
-  $$("[data-s]", el).forEach((b) => (b.onclick = () => send(b.dataset.s)));
+  $$("[data-s]", el).forEach((b) => (b.onclick = () => b.dataset.s.endsWith(":") ? (ta.value = b.dataset.s + " ", ta.focus()) : send(b.dataset.s)));
   return { send };
 }
 
