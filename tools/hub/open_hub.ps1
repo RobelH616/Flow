@@ -28,5 +28,30 @@ if (-not (Test-Hub)) {
 $browsers = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
               "$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe")
 $b = $browsers | Where-Object { Test-Path $_ } | Select-Object -First 1
-if ($b) { Start-Process $b -ArgumentList "--app=$url", "--window-size=1400,900" }
+# already open: bring that window to the front instead of opening a second one
+$open = Get-Process msedge, chrome -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq "Study Hub" } | Select-Object -First 1
+if ($open) {
+    Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int n); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);'
+    [W.U]::ShowWindow($open.MainWindowHandle, 9) | Out-Null   # restore if minimised
+    [W.U]::SetForegroundWindow($open.MainWindowHandle) | Out-Null
+    exit 0
+}
+# the app window has no tabs or address bar; then full screen (F11 leaves it). A running Edge ignores
+# --start-fullscreen (it reuses the window's last size), so the window is maximised and sent F11 once it appears.
+if ($b) {
+    Start-Process $b -ArgumentList "--app=$url"
+    $w = $null
+    for ($i = 0; $i -lt 40 -and -not $w; $i++) {
+        Start-Sleep -Milliseconds 250
+        $w = Get-Process msedge, chrome -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq "Study Hub" } | Select-Object -First 1
+    }
+    if ($w) {
+        Add-Type -AssemblyName System.Windows.Forms
+        Add-Type -Namespace W -Name F -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int n); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h); [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();'
+        [W.F]::ShowWindow($w.MainWindowHandle, 3) | Out-Null   # maximise
+        [W.F]::SetForegroundWindow($w.MainWindowHandle) | Out-Null
+        Start-Sleep -Milliseconds 300
+        if ([W.F]::GetForegroundWindow() -eq $w.MainWindowHandle) { [System.Windows.Forms.SendKeys]::SendWait("{F11}") }
+    }
+}
 else { Start-Process $url }
