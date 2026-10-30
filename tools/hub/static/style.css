@@ -890,3 +890,6 @@ details.expl { border-top: 1px solid var(--line, #e5e5e5); padding: 10px 0; }
 details.expl > summary { cursor: pointer; list-style: none; }
 details.expl > summary::-webkit-details-marker { display: none; }
 .expl-body { margin-top: 10px; }
+details.expl > summary { position: relative; padding-left: 18px; }
+details.expl > summary::before { content: "›"; position: absolute; left: 2px; top: -1px; font-size: 1.15em; color: var(--muted); transition: transform .15s; }
+details.expl[open] > summary::before { transform: rotate(90deg); }

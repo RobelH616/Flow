@@ -2109,6 +2109,14 @@ def api_overview():
 def api_activity():
     """One-minute heartbeat from an active study page (tools/timelog.py)."""
     timelog.log_activity(VAULT, str(request.get_json().get("page", ""))[:30])
+    try:   # today's study time is one line in today's Obsidian journal note, updated as it grows
+        midnight = dt.datetime.combine(dt.date.today(), dt.time()).timestamp()
+        m = timelog.study_minutes(VAULT, midnight)
+        if m:
+            journal.log(VAULT, "study", f"Studied for {m // 60} h {m % 60:02d} min today" if m >= 60 else f"Studied for {m} min today",
+                        key="study-time")
+    except Exception as e:  # noqa: BLE001  (the record must never break studying)
+        print("journal:", e)
     return jsonify({"ok": True})
 
 
@@ -3000,7 +3008,29 @@ def api_srs_review():
         mistake_log.card_miss(VAULT, card["path"], card["q"], card.get("a", ""))   # misses are mistakes (and Gaps lines)
     if r.get("leech"):
         flagged(card, "leech: forgotten 6+ times, so rewrite or split it, or revisit the source")
+    try:   # today's reviews: one line in today's Obsidian journal note (which topics, how many forgotten)
+        journal_cards_today()
+    except Exception as e:  # noqa: BLE001  (the record must never break reviewing)
+        print("journal:", e)
     return jsonify(r)
+
+
+def journal_cards_today():
+    """Today's flashcard reviews as one line in today's journal note (Progress/flashcards/reviews.jsonl is the data)."""
+    import collections
+    f = VAULT / "Progress" / "flashcards" / "reviews.jsonl"
+    rows = [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()] if f.exists() else []
+    undone = {x.get("review_id") for x in rows if x.get("type") == "undo"}
+    today = dt.date.today()
+    mine = [x for x in rows if x.get("type") == "review" and x.get("review_id") not in undone
+            and dt.datetime.fromisoformat(x["ts"]).astimezone().date() == today]
+    if not mine:
+        return
+    topics = collections.Counter(Path(x.get("after", {}).get("path", "")).stem for x in mine if x.get("after", {}).get("path"))
+    top = ", ".join(f"[[{t}]]" for t, _ in topics.most_common(4))
+    again = sum(1 for x in mine if x.get("grade") == "again")
+    journal.log(VAULT, "cards", f"Reviewed {len(mine)} flashcard{'s' * (len(mine) != 1)} ({again} forgotten)"
+                + (f": {top}" if top else ""), key="cards-reviewed")
 
 
 @app.post("/api/srs/undo")

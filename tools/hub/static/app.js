@@ -591,11 +591,10 @@ async function pageTopic() {
     box.classList.remove("hidden");
     box.innerHTML = `<div class="row" style="justify-content:space-between"><h2 style="margin:0">Your explanations <span class="small faint">${ex.items.length}</span></h2>
         <a class="small" href="#/note?path=${encodeURIComponent(ex.note)}">Open all as a note</a></div>
-      ${ex.items.map((x, i) => `<details class="expl" ${i === 0 && ex.items.length === 1 ? "open" : ""}><summary><b>${esc(x.kind)}</b> <span class="small faint">${esc(x.when)}</span><br><span class="small muted">${esc(x.question.slice(0, 160))}</span></summary><div class="expl-body" data-i="${i}"></div></details>`).join("")}`;
+      ${ex.items.map((x, i) => `<details class="expl"><summary><b>${esc(x.kind)}</b> <span class="small faint">${esc(x.when)}</span><br><span class="small muted">${esc(x.question.slice(0, 160))}</span></summary><div class="expl-body" data-i="${i}"></div></details>`).join("")}`;
     $$("details.expl", box).forEach((d) => d.addEventListener("toggle", () => {
       const b = $(".expl-body", d); if (d.open && !b.dataset.done) { b.dataset.done = 1; renderMd(ex.items[+b.dataset.i].answer, b); }
     }));
-    $$("details.expl[open]", box).forEach((d) => d.dispatchEvent(new Event("toggle")));
   }).catch(() => {});
   const toTutor = (msg, mode, topic = "") => { sessionStorage.setItem("tutor-prefill", msg); sessionStorage.setItem("tutor-module", c.module || ""); if (topic) sessionStorage.setItem("tutor-topic", topic); if (mode) store.set("tutor-mode", mode); store.set("chat-id", null); location.hash = "#/tutor"; };
   $("#a-tutor").onclick = () => toTutor(`Quiz me on ${n.name}, one question at a time, focusing on my past mistakes.`, "exam");
