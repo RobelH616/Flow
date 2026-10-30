@@ -747,6 +747,80 @@ def save_result(job: dict):
     job["saved_to"] = rel(f)
 
 
+# ---------------------------------------------------------------- explanations, saved to their topic
+# Tutor answers that explain a topic are kept in Obsidian per topic (Saved/Explanations/<Topic>.md, linked from the
+# topic's note) and listed on the topic's page, so any explanation can be opened again from that topic.
+EXPLAIN_MODES = {"teach": "Teach me", "deep": "Deep understanding", "worked": "Worked example",
+                 "misconception": "Misconception", "revise": "Revision"}
+EXPLAINY = re.compile(r"\b(explain|teach me|what (is|are|does|do)|how (does|do|is|are)|why|walk me through|"
+                      r"help me understand|don'?t (get|understand)|confused|intuition|example of)\b", re.I)
+EXPLAIN_DIR = "Saved/Explanations"
+
+
+def topic_for(msg: str, given: str = "") -> str:
+    """The topic (concept note path) a tutor message is about: the one it was started from, else the only topic named."""
+    if given:
+        f = safe_path(given)
+        if f.exists() and f.parent.name == "Concepts":
+            return rel(f)
+    names = {c["name"]: c["path"] for c in concepts()}
+    hits = [n for n in names if len(n) >= 4 and re.search(rf"(?<!\w){re.escape(n)}(?!\w)", msg, re.I)]
+    hits = [n for n in hits if not any(n != m and n.lower() in m.lower() for m in hits)]   # "Sets" inside "Sets of Sets"
+    return names[hits[0]] if len(hits) == 1 else ""
+
+
+def explanation_file(topic_path: str) -> Path:
+    return VAULT / EXPLAIN_DIR / f"{Path(topic_path).stem}.md"
+
+
+def save_explanation(job: dict):
+    topic = VAULT / job["topic"]
+    if not topic.exists():
+        return
+    f = explanation_file(job["topic"])
+    f.parent.mkdir(parents=True, exist_ok=True)
+    if not f.exists():
+        module = topic.parent.parent.name
+        f.write_text(f"---\ntags: [saved, explanation]\ntopic: \"[[{topic.stem}]]\"\nmodule: {module}\n---\n"
+                     f"# Explanations: {topic.stem}\n\nEvery explanation of [[{topic.stem}]] from the Study Hub tutor, newest last. "
+                     f"Also listed on the topic's page in the hub.\n", encoding="utf-8")
+    label = EXPLAIN_MODES.get(job.get("mode") or "", "Explanation")
+    quoted = "\n".join("> " + l for l in job["user_message"].strip().splitlines())
+    with f.open("a", encoding="utf-8") as fh:
+        when = dt.datetime.fromtimestamp(job["started"]) if job.get("started") else dt.datetime.now()
+        fh.write(f"\n## {when:%Y-%m-%d %H:%M} · {label}\n> **You asked:**\n{quoted}\n\n"
+                 f"{autolink(job['result'].strip())}\n\n*From the chat [[Chats/{job['chat_file']}|{job['chat_file']}]]*\n")
+    # the topic's own note links to its explanations (once)
+    t = topic.read_text(encoding="utf-8")
+    link = f"[[{EXPLAIN_DIR}/{topic.stem}|My saved explanations]]"
+    if link not in t:
+        block = f"## Explanations\n- {link}\n\n"
+        t = t.replace("## Gaps", block + "## Gaps", 1) if "## Gaps" in t else t.rstrip() + "\n\n" + block
+        topic.write_text(t, encoding="utf-8")
+    job["explanation_saved"] = rel(f)
+
+
+def explanations(topic_path: str) -> list[dict]:
+    f = explanation_file(topic_path)
+    if not f.exists():
+        return []
+    parts = re.split(r"^## (\d{4}-\d\d-\d\d \d\d:\d\d) · (.+)$", f.read_text(encoding="utf-8"), flags=re.M)
+    out = []
+    for when, label, body in zip(parts[1::3], parts[2::3], parts[3::3]):
+        q = re.match(r"\s*> \*\*You asked:\*\*\n((?:> .*\n?)*)", body)
+        question = "\n".join(l[2:] for l in q.group(1).splitlines()) if q else ""
+        answer = body[q.end():] if q else body
+        answer = re.sub(r"\n\*From the chat \[\[.*?\]\]\*\s*$", "", answer.strip())
+        out.append({"when": when, "kind": label.strip(), "question": question.strip(), "answer": answer.strip()})
+    return out[::-1]
+
+
+@app.get("/api/topic/explanations")
+def api_topic_explanations():
+    path = request.args.get("path", "")
+    return jsonify({"items": explanations(path), "note": f"{EXPLAIN_DIR}/{Path(path).stem}.md"})
+
+
 def append_chat_transcript(job: dict):
     """Every tutor turn is written to Chats/ so Claude can recall it later (the vault is the memory).
     Mentor chats about a roadmap task or a project are also kept in that task's note / the project's notes.md."""
@@ -770,6 +844,11 @@ def append_chat_transcript(job: dict):
             with n.open("a", encoding="utf-8") as fh:
                 fh.write(f"{head}\n### {dt.datetime.now():%Y-%m-%d %H:%M}\n**You:** {job['user_message']}\n\n"
                          f"**Mentor:** {autolink(job['result'].strip())}\n")
+    if job.get("topic") and job.get("result") and not job.get("note") and             (job.get("mode") in EXPLAIN_MODES or EXPLAINY.search(job.get("user_message", ""))):
+        try:
+            save_explanation(job)
+        except Exception as e:  # noqa: BLE001  (saving must never break the chat)
+            print("explanation:", e)
     f = VAULT / "Chats" / f"{job['chat_file']}.md"
     f.parent.mkdir(exist_ok=True)
     if not f.exists():
@@ -3135,7 +3214,10 @@ def api_chat():
         prompt = practice_log.context(VAULT, ws) + PRACTICE_COACH.format(dir=rel(ws)) + prompt
     jid = start_job(msg[:60], prompt, kind="chat", context=f"chat:{chat_id}", resume=resume,
                     system="tutor", chat_id=chat_id, on_done="append_chat_transcript",
-                    extra={"user_message": msg, "note": note, "deep": bool(d.get("deep"))})
+                    extra={"user_message": msg, "note": note, "deep": bool(d.get("deep")), "mode": d.get("mode") or "auto",
+                           # the topic it explains: given by the topic page, else kept from earlier in this chat, else named
+                           "topic": topic_for(msg, str(d.get("topic") or "")) if d.get("topic") else
+                           next((j["topic"] for j in reversed(prev) if j.get("topic")), "") or topic_for(msg)})
     first = prev[0] if prev else None
     JOBS[jid]["chat_file"] = first["chat_file"] if first else f"{dt.datetime.now():%Y-%m-%d %H%M} {slug(msg, 40)}"
     JOBS[jid]["user_message"] = msg

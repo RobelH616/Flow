@@ -569,6 +569,7 @@ async function pageTopic() {
       <button class="primary" id="a-tutor">Quiz me in the tutor</button><button id="a-explain">Explain it</button>
       <button id="a-paper">Make a quick quiz paper</button><button id="a-code">Coding problem</button><button id="a-vid">Find video explainers</button><a class="btn" href="${boardHref(`topic:${n.path}`, n.name)}">${icon("pencil", 14)} Whiteboard</a></div>
     <div id="topic-job"></div>
+    <div class="card flat hidden" id="topic-expl" style="margin-bottom:14px"></div>
     ${c.gaps.length ? `<div class="card flat" style="margin-bottom:14px;border-left:3px solid var(--weak)"><h2>Your mistakes on this</h2><ul class="list">${c.gaps.map((g) => `<li class="small">${esc(g)}</li>`).join("")}</ul></div>` : ""}
     <div class="card flat hidden" id="topic-slides" style="margin-bottom:14px"><h2>Lecture slides</h2><div class="chips"></div></div>
     <div class="card"><div id="note"></div></div><div id="seq-bottom"></div>`;
@@ -584,9 +585,21 @@ async function pageTopic() {
   const ctx = `topic:${n.path}`;
   restoreJob(ctx, $("#topic-job"));
   const base = { module: c.module, topic: n.name, context: ctx };
-  const toTutor = (msg, mode) => { sessionStorage.setItem("tutor-prefill", msg); sessionStorage.setItem("tutor-module", c.module || ""); if (mode) store.set("tutor-mode", mode); store.set("chat-id", null); location.hash = "#/tutor"; };
+  // explanations the tutor gave on this topic (saved in Obsidian: Saved/Explanations/<Topic>.md), newest first
+  api(`/api/topic/explanations?path=${encodeURIComponent(n.path)}`).then((ex) => {
+    const box = $("#topic-expl"); if (!box || !ex.items.length) return;
+    box.classList.remove("hidden");
+    box.innerHTML = `<div class="row" style="justify-content:space-between"><h2 style="margin:0">Your explanations <span class="small faint">${ex.items.length}</span></h2>
+        <a class="small" href="#/note?path=${encodeURIComponent(ex.note)}">Open all as a note</a></div>
+      ${ex.items.map((x, i) => `<details class="expl" ${i === 0 && ex.items.length === 1 ? "open" : ""}><summary><b>${esc(x.kind)}</b> <span class="small faint">${esc(x.when)}</span><br><span class="small muted">${esc(x.question.slice(0, 160))}</span></summary><div class="expl-body" data-i="${i}"></div></details>`).join("")}`;
+    $$("details.expl", box).forEach((d) => d.addEventListener("toggle", () => {
+      const b = $(".expl-body", d); if (d.open && !b.dataset.done) { b.dataset.done = 1; renderMd(ex.items[+b.dataset.i].answer, b); }
+    }));
+    $$("details.expl[open]", box).forEach((d) => d.dispatchEvent(new Event("toggle")));
+  }).catch(() => {});
+  const toTutor = (msg, mode, topic = "") => { sessionStorage.setItem("tutor-prefill", msg); sessionStorage.setItem("tutor-module", c.module || ""); if (topic) sessionStorage.setItem("tutor-topic", topic); if (mode) store.set("tutor-mode", mode); store.set("chat-id", null); location.hash = "#/tutor"; };
   $("#a-tutor").onclick = () => toTutor(`Quiz me on ${n.name}, one question at a time, focusing on my past mistakes.`, "exam");
-  $("#a-explain").onclick = () => toTutor(`Explain ${n.name} step by step using my course's notation, then check I understood.`, "teach");
+  $("#a-explain").onclick = () => toTutor(`Explain ${n.name} step by step using my course's notation, then check I understood.`, "teach", n.path);
   $("#a-paper").onclick = () => startAction({ ...base, action: "paper_quick" }, $("#topic-job"));
   $("#a-code").onclick = () => startAction({ ...base, action: "problem" }, $("#topic-job"));
   $("#a-vid").onclick = () => startAction({ ...base, action: "explainers" }, $("#topic-job"));
@@ -1450,6 +1463,8 @@ async function pageTutor() {
   if (qs().get("chat")) store.set("chat-id", chatId);
   const mod = sessionStorage.getItem("tutor-module") ?? store.get("tutor-module", "");
   sessionStorage.removeItem("tutor-module");
+  let topic = sessionStorage.getItem("tutor-topic") || "";   // started from a topic's page: its explanations are saved there
+  sessionStorage.removeItem("tutor-topic");
   const MODES = [["auto", "Any (just ask)"], ["teach", "Teach me"], ["deep", "Deep understanding"], ["socratic", "Socratic (don't tell me)"],
     ["worked", "Worked example"], ["exam", "Exam practice (marked)"], ["code", "Programming help"], ["misconception", "Find my misconception"], ["revise", "Revise my weak spots"], ["project", "Project mentor"], ["teachback", "I'll teach it to you (feedback)"]];
   const mode = store.get("tutor-mode", "auto");
@@ -1477,7 +1492,8 @@ async function pageTutor() {
     const module = $("#t-module").value; store.set("tutor-module", module);
     const me = addMe(m);
     const md = $("#t-mode").value; store.set("tutor-mode", md);
-    const r = await api("/api/chat", { message: m, chat_id: chatId, module, mode: md, deep: deepOn("t-deep") });
+    const r = await api("/api/chat", { message: m, chat_id: chatId, module, mode: md, deep: deepOn("t-deep"), topic });
+    topic = "";   // later messages in this chat keep it on the server
     chatId = r.chat_id; store.set("chat-id", chatId);
     const bot = addBot(r.job, () => { me.remove(); bot.remove(); $("#cmsg").value = m; $("#cmsg").focus(); toast("Cancelled: edit it and send again"); });
     window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });

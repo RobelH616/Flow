@@ -884,3 +884,9 @@ a.ts { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric
 .deep-sw { display: inline-flex; align-items: center; gap: 5px; margin: 0 4px; font-size: .82em; color: var(--muted); white-space: nowrap; cursor: pointer; user-select: none; }
 .deep-sw input { margin: 0; }
 .deep-sw:has(input:checked) { color: var(--ink); font-weight: 500; }
+
+/* saved explanations on a topic page */
+details.expl { border-top: 1px solid var(--line, #e5e5e5); padding: 10px 0; }
+details.expl > summary { cursor: pointer; list-style: none; }
+details.expl > summary::-webkit-details-marker { display: none; }
+.expl-body { margin-top: 10px; }
