@@ -551,6 +551,16 @@ def main():
     STATE_F.write_text(json.dumps(state, indent=1), encoding="utf-8")
     for n in state["notes"]:
         say("NOTE: " + n)
+    # labs released this week: the Study Hub sets them up in Code (one at a time) if it's running
+    try:
+        import urllib.request
+        req = urllib.request.Request("http://127.0.0.1:8765/api/labs/prepare", data=b'{"all": true}',
+                                     headers={"Content-Type": "application/json"})
+        got = json.loads(urllib.request.urlopen(req, timeout=20).read())
+        if got.get("queued"):
+            say(f"Setting up {len(got['queued'])} new lab(s) in the hub's Code section.")
+    except Exception:
+        pass
     say("Sync finished.")
 
 
