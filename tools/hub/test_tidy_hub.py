@@ -87,3 +87,30 @@ def test_software_tools_labs_follow_their_week(tmp_path, monkeypatch):
             f"---\norder: \"{order}\"\n---\n# {name}\n## Concepts covered\n", encoding="utf-8")
     kinds = [(s["kind"], s["name"]) for s in hub.reading_order(m)]
     assert kinds == [("lecture", "W03 Regular Expressions"), ("worksheet", "Lab 3: regex"), ("lecture", "W04 Git Basics")]
+
+
+def test_labs_list_their_code_problem(tmp_path, monkeypatch):
+    client = setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(hub, "LABS_STATE", tmp_path / ".hub" / "labs.json")
+    m = "Software Tools"
+    for d in ("Sources/Labs", "Lectures"):
+        (tmp_path / "Modules" / m / d).mkdir(parents=True)
+    (tmp_path / "Modules" / m / "_Overview.md").write_text("---\nlanguage: bash\n---\n", encoding="utf-8")
+    for n in ("03-regex lab.md", "04-git lab.md"):
+        (tmp_path / "Modules" / m / "Sources" / "Labs" / n).write_text("# lab", encoding="utf-8")
+    for name in ("W03 Regular Expressions", "W04 Git Basics"):
+        (tmp_path / "Modules" / m / "Lectures" / f"{name}.md").write_text(
+            f"---\norder: \"{name[1:3]}\"\n---\n# {name}\n## Concepts covered\n", encoding="utf-8")
+    prob = tmp_path / "Practice" / m / "001-lab-regex"
+    prob.mkdir(parents=True)
+    (prob / "README.md").write_text('---\nkind: lab\nlab: "Modules/Software Tools/Sources/Labs/03-regex lab.md"\nlevel: 3\n---\n# Q1\n',
+                                    encoding="utf-8")
+    labs = {l["name"]: l for l in client.get("/api/labs").get_json()["labs"]}
+    assert labs["Lab 3: regex"]["state"] == "ready" and labs["Lab 3: regex"]["problems"][0]["dir"].endswith("001-lab-regex")
+    assert labs["Lab 4: git"]["state"] == "todo"
+    r = client.post("/api/labs/prepare", json={"all": True}).get_json()
+    assert r["queued"] == ["Modules/Software Tools/Sources/Labs/04-git lab.md"]
+    hub.LAB_QUEUE.clear()
+    hub.lab_done({"lab": "Modules/Software Tools/Sources/Labs/04-git lab.md", "result": "NO-CODE: needs a VM"})
+    labs = {l["name"]: l for l in client.get("/api/labs").get_json()["labs"]}
+    assert labs["Lab 4: git"]["state"] == "paper" and labs["Lab 4: git"]["why"] == "needs a VM"
