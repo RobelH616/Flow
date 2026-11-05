@@ -74,3 +74,16 @@ def test_problem_sheets_follow_their_lecture(tmp_path, monkeypatch):
     kinds = [(s["kind"], s["name"]) for s in seq]
     assert kinds == [("lecture", "L03 Gates"), ("lecture", "L04 Sequential Logic"), ("worksheet", "Lab 4")]
     assert seq[-1]["solutions"].endswith("lab-04_s.pdf")
+
+
+def test_software_tools_labs_follow_their_week(tmp_path, monkeypatch):
+    setup(tmp_path, monkeypatch)
+    m = "Software Tools"
+    (tmp_path / "Modules" / m / "Sources" / "Labs").mkdir(parents=True)
+    (tmp_path / "Modules" / m / "Lectures").mkdir(parents=True)
+    (tmp_path / "Modules" / m / "Sources" / "Labs" / "03-regex lab.md").write_text("# regex lab", encoding="utf-8")
+    for name, order in (("W03 Regular Expressions", "03"), ("W04 Git Basics", "04")):
+        (tmp_path / "Modules" / m / "Lectures" / f"{name}.md").write_text(
+            f"---\norder: \"{order}\"\n---\n# {name}\n## Concepts covered\n", encoding="utf-8")
+    kinds = [(s["kind"], s["name"]) for s in hub.reading_order(m)]
+    assert kinds == [("lecture", "W03 Regular Expressions"), ("worksheet", "Lab 3: regex"), ("lecture", "W04 Git Basics")]
