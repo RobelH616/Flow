@@ -126,7 +126,7 @@ def assign(module: str, lectures: list[dict], vault: Path | None = None) -> dict
     if not files or not lectures:
         return {}
     site = VAULT / "tools" / ".cache" / "coms10016"
-    key = json.dumps(["v2", [x.stat().st_mtime for x in sorted(site.glob("*.js"))] if site.exists() else [], module, [(rel(f), f.stat().st_mtime) for f in files], [l["name"] for l in lectures],
+    key = json.dumps(["v3", [x.stat().st_mtime for x in sorted(site.glob("*.js"))] if site.exists() else [], module, [(rel(f), f.stat().st_mtime) for f in files], [l["name"] for l in lectures],
                       OVERRIDES.stat().st_mtime if OVERRIDES.exists() else 0,
                       DB.stat().st_mtime if DB.exists() else 0])
     cache = {}
@@ -182,16 +182,16 @@ def assign(module: str, lectures: list[dict], vault: Path | None = None) -> dict
                     where, how = names[i], "matched by content"
         if not where:
             continue
-        num = re.search(r"\d+", stem)
+        num = re.search(r"Task(\d+)", stem) or re.search(r"\d+", stem)
         lab = stem.lower().startswith("lab") or stem.endswith(" lab") or "_Task" in stem
-        label = ("Lab " if lab else "Problem sheet ") + (str(int(num.group())) if num else stem)
+        label = ("Lab " if lab else "Problem sheet ") + (str(int(num.group(num.lastindex or 0))) if num else stem)
         if stem.endswith(" lab"):
             label = f"Lab {int(stem[:2])}: " + stem[3:-4].replace("-", " ")
         if not num:   # misc-revision_q -> "Revision sheet"
             words_ = [w for w in re.split(r"[-_ ]+", re.sub(r"_q$|_questions$|-question$", "", stem)) if w.lower() not in ("misc",)]
             label = " ".join(words_).capitalize() + " sheet"
         if "bonus" in stem.lower():
-            label = "Bonus sheet " + (str(int(num.group())) if num else "")
+            label = "Bonus sheet " + (str(int(num.group(num.lastindex or 0))) if num else "")
         out.setdefault(where, []).append({"name": label.strip(), "file": stem, "path": path, "kind": "worksheet",
                                           "lecture": where, "solutions": solution_for(f), "placed": how})
     cache[module] = {"key": key, "map": out}

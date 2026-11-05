@@ -2712,7 +2712,7 @@ def problems() -> list[dict]:
         edited = bool(sol) and start is not None and not same(sol.read_text(encoding="utf-8", errors="replace"), start)
         out.append({"name": d.name, "dir": rel(d), "abs": str(d), "module": d.parent.name, "readme": rel(r),
                     "runs": runs, "solo_done": (runs > 0 and edited) or start is None or post.get("status") == "solved",
-                    "kind": post.get("kind", ""),
+                    "kind": post.get("kind", ""), "lab": post.get("lab", ""), "lab_name": post.get("lab_name", ""),
                     "solution": rel(sol) if sol else None, "level": post.get("level"),
                     "language": post.get("language", ""), "status": post.get("status", "open"),
                     "attempts": post.get("attempts", 0), "concepts": links_in(post.get("concepts")),
@@ -3513,6 +3513,118 @@ def api_sync():
 
     threading.Thread(target=go, daemon=True).start()
     return jsonify({"job": jid})
+
+
+# ---------------------------------------------------------------- labs, doable in the Code section
+# Each lab / problem sheet with programming in it becomes one Practice problem (code-problem skill, lab mode):
+# the sheet's own questions, a starter, tests. Made one at a time from a queue, so the usage limit isn't hit at once.
+LABS_STATE = STATE / "labs.json"
+LAB_QUEUE: list[str] = []
+LAB_LOCK = threading.Lock()
+LAB_WORKER = {"on": False}
+
+
+def labs_state() -> dict:
+    try:
+        return json.loads(LABS_STATE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def set_lab_state(path: str, **v):
+    d = labs_state()
+    d[path] = {**d.get(path, {}), **v, "at": f"{dt.datetime.now():%Y-%m-%d %H:%M}"}
+    STATE.mkdir(exist_ok=True)
+    LABS_STATE.write_text(json.dumps(d, indent=1), encoding="utf-8")
+
+
+def all_labs() -> list[dict]:
+    """Every released lab and problem sheet, in the order they're done, with whether it can be done in Code yet."""
+    st, probs = labs_state(), problems()
+    running = {j.get("lab") for j in JOBS.values() if j.get("kind") == "lab" and j["status"] == "running"}
+    langs = {m["name"]: (m.get("language") or "") for m in modules()}
+    out = []
+    for m in sorted(x for x in langs if langs[x].strip()):   # maths worksheets stay pen-and-paper on their own page
+        for s in reading_order(m):
+            if s["kind"] != "worksheet":
+                continue
+            mine = [{"dir": x["dir"], "name": x["name"], "status": x["status"]} for x in probs if x.get("lab") == s["path"]]
+            state = ("ready" if mine else "running" if s["path"] in running else "queued" if s["path"] in LAB_QUEUE
+                     else "paper" if not langs[m].strip() else st.get(s["path"], {}).get("state", "todo"))
+            out.append({"module": m, "name": s["name"], "path": s["path"], "lecture": s.get("lecture", ""),
+                        "solutions": s.get("solutions"), "problems": mine, "state": state,
+                        "why": "maths: on paper" if not langs[m].strip() else st.get(s["path"], {}).get("why", "")})
+    return out
+
+
+def lab_sheet_text(path: str) -> str:
+    f = safe_path(path)
+    if f.suffix == ".md":
+        return f.read_text(encoding="utf-8", errors="replace")[:30000]
+    return problem_sheets.sheet_text(path) or ""
+
+
+def start_lab_job(lab: dict) -> str | None:
+    hit = guard(f"{lab['name']} {lab_sheet_text(lab['path'])[:20000]}", [lab["path"]])
+    if hit:
+        set_lab_state(lab["path"], state="assessed", why=f"assessed coursework ({hit['name']})")
+        return None
+    sol = f" Its official solutions are in '{lab['solutions']}': use them only to check your tests." if lab.get("solutions") else ""
+    prompt = (f"Use the code-problem skill in LAB MODE: make the lab sheet '{lab['path']}' ({lab['name']}, done after the "
+              f"lecture '{lab['lecture']}', module {lab['module']}) doable in the Code section.{sol}")
+    return start_job(f"Lab for Code: {lab['name']} · {lab['module']}", vault_context_for({"path": lab["path"]}, "problem", lab["name"], lab["module"]) + prompt,
+                     kind="lab", context="labs", on_done="lab_done", extra={"lab": lab["path"]})
+
+
+def lab_done(job: dict):
+    if any(x.get("lab") == job["lab"] for x in problems()):
+        set_lab_state(job["lab"], state="ready")
+    elif "NO-CODE" in job.get("result", ""):
+        why = job["result"].split("NO-CODE", 1)[1].lstrip(": ").splitlines()[0][:160]
+        set_lab_state(job["lab"], state="assessed" if why.lower().startswith("assessed") else "paper", why=why)
+
+
+def lab_worker():
+    while True:
+        with LAB_LOCK:
+            path = LAB_QUEUE[0] if LAB_QUEUE else None
+            if not path:
+                LAB_WORKER["on"] = False
+                return
+        lab = next((x for x in all_labs() if x["path"] == path), None)
+        jid = start_lab_job(lab) if lab and lab["state"] in ("queued", "todo") else None
+        while jid and JOBS[jid]["status"] == "running":
+            time.sleep(4)
+        with LAB_LOCK:
+            if path in LAB_QUEUE:
+                LAB_QUEUE.remove(path)
+            if jid and JOBS[jid]["status"] == "error" and re.search(r"limit|usage", JOBS[jid].get("result", ""), re.I):
+                LAB_QUEUE.clear()   # the usage limit: stop here; the rest can be set up later
+
+
+@app.get("/api/labs")
+def api_labs():
+    return jsonify({"labs": all_labs(), "queue": list(LAB_QUEUE)})
+
+
+@app.post("/api/labs/prepare")
+def api_labs_prepare():
+    """Queue labs to be made doable in Code: `paths`, or every one not done yet (`all`)."""
+    d = request.get_json() or {}
+    labs = all_labs()
+    want = [x["path"] for x in labs if x["state"] == "todo" and (d.get("all") or x["path"] in (d.get("paths") or []))]
+    if d.get("retry"):   # a lab marked pen-and-paper by mistake
+        want += [p for p in d.get("paths") or [] if any(x["path"] == p and x["state"] == "paper" for x in labs)]
+    with LAB_LOCK:
+        for p in want:
+            if p not in LAB_QUEUE:
+                LAB_QUEUE.append(p)
+        start = not LAB_WORKER["on"] and LAB_QUEUE and not os.environ.get("PYTEST_CURRENT_TEST")
+        if start:
+            LAB_WORKER["on"] = True
+    if start:
+        threading.Thread(target=lab_worker, daemon=True).start()
+    return jsonify({"queued": want, "queue": list(LAB_QUEUE)})
 
 
 MATERIAL_SOURCES = {

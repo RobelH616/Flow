@@ -31,5 +31,18 @@ description: Set a programming problem with a starter file and automated tests, 
 - Python uses pytest. C uses a small `tests.c` with assert-style checks plus a one-line build command in the README. Haskell uses `main` with checks. Java uses a plain `main` test runner (no frameworks unless the course uses them).
 - Verify before handing over: write a reference solution in a temporary file in the scratchpad (not the vault), run every test against it, then delete it. All tests must pass with the reference and fail with the starter.
 
+## Lab mode ("make the lab '<path>' doable")
+Turn ONE of the lecturers' own lab / exercise sheets into a problem the student does in the hub's Code section. The sheet is the spec: keep its questions, numbering, wording and order; don't invent new exercises or drop any programming ones.
+- Read the whole sheet first (open the file itself: PDFs with the Read tool; Software Tools labs are Markdown). If the job prompt names a solutions file, use it ONLY to check your tests (run them against the official answers); never copy solution code or answers into anything the student sees.
+- **No programming in it** (pen-and-paper maths, truth tables, VM/account setup, reading only): create nothing and reply with exactly one line starting `NO-CODE:` and why (e.g. `NO-CODE: truth tables and Boolean algebra on paper`). The hub then sends the student to the sheet's own page.
+- **Otherwise** create ONE folder `Practice/<Module>/<NNN>-lab-<slug>/` (NNN = next free number) for the whole sheet:
+  - `README.md` frontmatter: `kind: lab`, `lab: "<sheet path exactly as given>"`, `lab_name: "<e.g. Lab 3: regex / Problem sheet 4 / Lab 2>"`, `concepts`, `level: 3`, `language`, `status: open`, `attempts: 0`, `tags: [problem, lab]`, `test_cmd`. Body: a line naming the sheet (link it as `/file/<path>`), then each programming question as `## Q<n>` with the sheet's text (shortened only where it's prose about lab rooms), its examples, and for non-code parts of a mixed sheet one line saying "on paper: see the sheet". Hints per question in collapsed `> [!hint]-` callouts.
+  - Starter: one file in the course language holding every question's signature/stub in sheet order, each under a `-- Q1.1` / `/* Q2 */` / `# Q3` comment with the question's one-line task; bodies are placeholders that compile (`undefined`, `return 0;`, `echo TODO`). Save the identical `.starter.<ext>` copy. Haskell sheets that say `import Prelude hiding (...)` keep that import.
+  - Public tests: the sheet's own examples for every question (each test named after its question, e.g. `q1_1_isJust`) so the student sees which question passes; hidden tests in `.tests/` for edge cases. Optional ⋆⋆⋆/bonus questions get tests too but are marked optional in the README.
+  - Shell/regex/git labs: `solution.sh` with one function or numbered section per exercise (or `solution.txt` with one regex per line), tested by pytest running Git Bash/WSL on fixture files in a temp dir; git exercises run in a throwaway repo the test creates.
+  - Verify: tests pass against a reference (the official solutions where they exist, else your own in the scratchpad, deleted after) and fail against the starter.
+- Labs that are assessed coursework are refused by the hub before this runs; if the sheet itself says it is assessed/submitted for marks, stop and reply `NO-CODE: assessed`.
+- Reply in two lines: the folder, and "N questions, run the tests from the Code section".
+
 ## Tell the student
 Give the folder, a one-line description of the task, the level, and how to run the public tests (e.g. `uvx pytest test_public.py`). Tell them to say "check my code" when ready.

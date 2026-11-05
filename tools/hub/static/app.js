@@ -470,6 +470,32 @@ async function pageHome() {
   if ($("#b-inbox")) $("#b-inbox").onclick = () => startAction({ action: "inbox", context: "home" }, $("#home-job"), { compact: true, dismiss: true, onDone: () => setTimeout(route, 1500) });
   setupDrop($("#drop"));
 }
+// Labs in the Code section: every released lab / problem sheet, made into a problem with a starter and tests
+const LAB_STATE = { ready: ["strong", "ready"], running: ["shaky", "setting up…"], queued: ["untested", "queued"], todo: ["untested", "not set up"],
+  paper: ["untested", "on paper"], assessed: ["weak", "assessed: not here"] };
+async function drawLabs(el, again) {
+  const r = await api("/api/labs").catch(() => null);
+  if (!r || !el.isConnected) return;
+  const todo = r.labs.filter((l) => l.state === "todo"), busy = r.labs.some((l) => l.state === "running" || l.state === "queued");
+  const mods = [...new Set(r.labs.map((l) => l.module))];
+  const row = (l) => { const [cls, txt] = LAB_STATE[l.state] || ["untested", l.state];
+    const act = l.state === "ready" ? l.problems.map((p) => `<a class="btn small ${p.status === "solved" ? "ghost" : "primary"}" href="#/problem?dir=${encodeURIComponent(p.dir)}">${icon("code", 12)} ${p.status === "solved" ? "Done: open" : "Do it"}</a>`).join("")
+      : l.state === "todo" ? `<button class="small" data-lab-make="${esc(l.path)}">Set up</button>`
+      : l.state === "paper" && !/maths/.test(l.why) ? `<button class="ghost small" data-lab-retry="${esc(l.path)}" title="It does have code in it">It has code</button>` : "";
+    return `<li><div style="min-width:0"><a href="#/worksheet?path=${encodeURIComponent(l.path)}"><b>${esc(l.name)}</b></a>
+      <div class="small faint">after ${esc(l.lecture)}${l.why ? " · " + esc(l.why) : ""}</div></div>
+      <div class="row"><span class="tag ${cls}">${txt}</span>${act}</div></li>`; };
+  el.innerHTML = `<div class="card"><div class="head"><div><h2 style="margin:0">Labs and problem sheets</h2>
+      <div class="small faint">The lecturers' own sheets, made doable here: every programming question with a starter file and tests you run in the sandbox. Only released weeks; new labs appear as their week arrives.</div></div>
+      ${todo.length ? `<button class="primary" id="lab-all">Set up all ${todo.length}</button>` : ""}</div>
+      ${busy ? `<p class="small muted" style="margin:6px 0 0"><span class="spinner"></span> Setting them up one at a time (a few minutes each). You can leave this page.</p>` : ""}</div>
+    ${mods.map((m) => `<div class="card"><h2>${esc(m)}</h2><ul class="list trk">${r.labs.filter((l) => l.module === m).map(row).join("")}</ul></div>`).join("")}`;
+  const go = async (body) => { await api("/api/labs/prepare", body); drawLabs(el, true); };
+  if ($("#lab-all")) $("#lab-all").onclick = () => go({ all: true });
+  $$("[data-lab-make]", el).forEach((b) => (b.onclick = () => go({ paths: [b.dataset.labMake] })));
+  $$("[data-lab-retry]", el).forEach((b) => (b.onclick = () => go({ paths: [b.dataset.labRetry], retry: true })));
+  if (busy) setTimeout(() => { if (el.isConnected) drawLabs(el, true); }, 8000);
+}
 // Course material: when each unit site was last checked, what came in or changed, what's waiting for its week
 async function drawMaterial(el) {
   const s = await api("/api/material-status").catch(() => null);
@@ -750,9 +776,15 @@ async function pageWorksheet() {
   const w = s.item || { name: path.split("/").pop(), path };
   view.innerHTML = `<div id="seq-top"></div><div class="head"><h1>${esc(w.name)}</h1><div class="row">
       <a class="btn ghost" id="ws-open" href="${fileUrl(path)}" target="_blank" rel="noopener">${icon("external", 14)} Open PDF</a>
-      ${w.solutions ? `<button id="ws-sol">Show solutions</button>` : ""}</div></div>
+      <span id="ws-code"></span>${w.solutions ? `<button id="ws-sol">Show solutions</button>` : ""}</div></div>
     <p class="small muted" style="margin-top:-8px">Do the questions on paper or the <a href="${boardHref(`worksheet:${path}`, w.name)}">whiteboard</a> before looking at the solutions: retrieving it yourself is what makes it stick. Stuck? Ask the Tutor for one hint at a time.</p>
     ${/\.md$/i.test(path) ? `<div class="card ws-md" id="ws-md"></div>` : `<iframe class="ws-frame" id="ws-frame" src="${fileUrl(path)}" title="${esc(w.name)}"></iframe>`}<div id="seq-bottom"></div>`;
+  api("/api/labs").then((r) => { const l = r.labs.find((x) => x.path === path), el = $("#ws-code"); if (!l || !el) return;
+    el.innerHTML = l.state === "ready" ? l.problems.map((p) => `<a class="btn primary" href="#/problem?dir=${encodeURIComponent(p.dir)}">${icon("code", 14)} Do it in Code</a>`).join("")
+      : l.state === "todo" ? `<button class="primary" id="ws-make">${icon("code", 14)} Make it doable in Code</button>`
+      : l.state === "running" || l.state === "queued" ? `<a class="btn ghost" href="#/code?tab=labs">Setting up in Code…</a>` : "";
+    if ($("#ws-make")) $("#ws-make").onclick = async () => { await api("/api/labs/prepare", { paths: [path] }); toast("Setting it up: it'll be under Code → Labs in a few minutes"); el.innerHTML = `<a class="btn ghost" href="#/code?tab=labs">Setting up in Code…</a>`; };
+  }).catch(() => {});
   if (/\.md$/i.test(path)) {   // Software Tools labs are written in Markdown: show them as a page, not raw text
     $("#ws-open").innerHTML = `${icon("external", 14)} Open file`;
     fetch(fileUrl(path)).then((r) => r.text()).then((t) => renderMd(t, $("#ws-md"))).catch(() => { $("#ws-md").textContent = "Couldn't open this lab."; });
@@ -1314,8 +1346,9 @@ async function pageCode() {
       : !x.problem_url && Object.keys(done).length ? `<div class="card"><h2>Done</h2><ul class="list small">${Object.entries(done).map(([k, v]) => `<li><span>${esc(v.title || k)}</span><span class="faint">${agoText(v.at)}</span></li>`).join("")}</ul></div>` : ""}`; };
   const navItem = (k, n, count, ok) => `<button class="${k === cur ? "on" : ""}${ok ? "" : " off"}" data-tab-cp="${k}">${esc(n)}${count ? `<span>${count}</span>` : ""}</button>`;
   const body = {
+    labs: () => `<div id="labs-body"><div class="card"><span class="spinner"></span> Loading the labs…</div></div>`,
     algo: () => "",   // filled by algoPanel (static/algo.js)
-    course: () => { const mine = ps.filter((p) => lang === "all" || (p.language || "").toLowerCase().startsWith(lang));
+    course: () => { const mine = ps.filter((p) => !p.lab && (lang === "all" || (p.language || "").toLowerCase().startsWith(lang)));
       return `<div class="cols"><div class="card"><h2>Your course problems</h2><ul class="list">${mine.map((p) => `
         <li><div><a href="#/problem?dir=${encodeURIComponent(p.dir)}">${esc(p.name)}</a><div class="small faint">${esc(p.module)} · ${esc(p.language)} · level ${esc(p.level)}</div></div>
         <span class="tag ${p.status === "solved" ? "strong" : "untested"}">${esc(p.status)}</span></li>`).join("") || `<li class="empty">No ${lang === "all" ? "" : esc(LANG_NAME[lang]) + " "}problems yet. Set one →</li>`}</ul></div>
@@ -1365,13 +1398,14 @@ async function pageCode() {
     <div class="code-bar"><span class="small faint">Language</span><div class="seg" aria-label="Language">${LANGS.map(([k, n]) => `<button class="${k === lang ? "on" : ""}" data-lang="${k}">${n}</button>`).join("")}</div></div>
     <div class="code-layout">
       <nav class="code-nav" aria-label="Practice sources">
-        ${[["course", "Course problems", ps.length], ["algo", "Algorithms", ""], ["leetcode", "LeetCode", siteCount("leetcode")]].map(([k, n, x]) => navItem(k, n, x, true)).join("")}
+        ${[["course", "Course problems", ps.filter((p) => !p.lab).length], ["labs", "Labs", ps.filter((p) => p.lab).length || ""], ["algo", "Algorithms", ""], ["leetcode", "LeetCode", siteCount("leetcode")]].map(([k, n, x]) => navItem(k, n, x, true)).join("")}
         ${GROUPS.map(([g, ids]) => `<div class="code-nav-h">${g}</div>` + ids.filter((id) => SITE_BY[id]).map((id) => navItem(id, SITE_BY[id].name, siteCount(id), fits(SITE_BY[id].langs))).join("")).join("")}
         <div class="code-nav-h">You</div>${navItem("folders", "My folders", folders.length, true)}${navItem("tracker", "Tracker", c.tracker.length, true)}${navItem("github", "GitHub", "", true)}
       </nav>
       <div id="cp-body">${body[cur] ? body[cur]() : SITE_BY[cur] ? sitePage(SITE_BY[cur]) : body.course()}</div></div></div>`;
   const root = $("#cp-root");
-  if (cur === "algo") algoPanel($("#cp-body"));   // static/algo.js: trace + complexity questions
+  if (cur === "algo") algoPanel($("#cp-body"));
+  if (cur === "labs") drawLabs($("#labs-body"));   // static/algo.js: trace + complexity questions
   $$("[data-tab-cp]").forEach((b) => (b.onclick = () => { store.set("code-tab", b.dataset.tabCp); location.hash = `#/code?tab=${b.dataset.tabCp}`; }));
   $$("[data-lang]").forEach((b) => (b.onclick = () => { store.set("code-lang", b.dataset.lang); route(); }));
   $("#cp-save").onclick = async () => {
