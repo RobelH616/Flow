@@ -430,31 +430,28 @@ async function pageHome() {
   const o = await api("/api/overview");
   MODULES = o.modules; VAULT_ABS = o.vault_path || VAULT_ABS;
   const today = new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
-  const fresh = o.material.slice(0, 4);
+  document.body.classList.add("home-page");
+  window.addEventListener("hashchange", function off() { document.body.classList.remove("home-page"); window.removeEventListener("hashchange", off); });
   view.innerHTML = `
   <div class="head page-head"><div><div class="eyebrow">${esc(today)}</div><h1>Today</h1></div>
     <a class="btn primary" href="#/session">${icon("play", 13)} Start session</a></div>
   <div id="home-job"></div>
-  ${o.sync_notes.length ? `<div class="notice">${o.sync_notes.map((n) => `<div class="row">${icon("alert", 15)} <span>${esc(n)}</span></div>`).join("")}</div>` : ""}
+  ${o.sync_notes.length ? `<div class="notice">${o.sync_notes.map((n) => `<div class="row">${icon("alert", 15)} <span>${esc(n.replace(/,? ?(so )?double-click 'Download Uni Files\.bat'[^.]*\.?/i, "."))}</span>${/sign-in|sign in/i.test(n) && ON_PC ? `<button class="small" data-signin>Sign in again</button>` : ""}</div>`).join("")}</div>` : ""}
   <div id="home-world"></div>
-  <div class="cols">
-    <div class="stack">
+  <div class="home-grid">
       <div class="card" id="plan"><h2>Today's plan</h2><div class="small faint">Working out what to do…</div></div>
-      <div class="card" id="mocks"><h2>Mock exam</h2><div class="small faint">Checking…</div></div>
-    </div>
-    <div class="stack">
       <div class="card" id="upto"><h2>Lectures</h2><div class="small faint">Checking the schedule…</div></div>
-      <div class="card" id="reading"><h2>Reading and your record</h2><div class="small faint">Loading…</div></div>
       <div class="card"><h2>Coming up</h2>${o.deadlines.map((d) => readinessRow(d)).join("") || '<div class="empty">None recorded.</div>'}
         ${o.deadlines.some((d) => d.module === "Mathematics A") ? `<a class="small" href="#/notes-sheet">Maths A notes sheet ${icon("arrow", 11)}</a>` : ""}</div>
+      <div class="card" id="mocks"><h2>Mock exam</h2><div class="small faint">Checking…</div></div>
       ${o.papers.length || o.problems.length ? `<div class="card"><h2>Open work</h2><ul class="list">
         ${o.papers.map((p) => `<li><a href="#/paper?path=${encodeURIComponent(p.path)}">${icon("papers", 15)} ${esc(p.name)}</a><span class="small faint">${esc(p.module)}</span></li>`).join("")}
         ${o.problems.map((p) => `<li><a href="#/problem?dir=${encodeURIComponent(p.dir)}">${icon("code", 15)} ${esc(p.name)}</a><span class="small faint">L${esc(p.level)}</span></li>`).join("")}</ul></div>` : ""}
-      <div class="card"><div class="head"><h2>New material</h2><button class="ghost small" id="b-sync" title="Check the unit sites for new slides">${icon("refresh", 13)} Check</button></div>
-        ${fresh.length ? `<ul class="list small">${fresh.map((a) => `<li><span>${esc(a.file.split("/").pop())}</span><span class="faint">${esc(a.module.split(" ")[0])} · ${esc(a.date.slice(5, 10))}</span></li>`).join("")}</ul>` : '<p class="small faint" style="margin:0">Nothing new.</p>'}
+      <div class="card" id="reading"><h2>Reading and your record</h2><div class="small faint">Loading…</div></div>
+      <div class="card" id="material"><div class="head"><h2>Course material</h2><button class="ghost small" id="b-sync" title="Check every unit site now for new or changed slides, labs and sheets">${icon("refresh", 13)} Check now</button></div>
+        <div id="mat-body"><div class="small faint">Checking…</div></div>
         <div class="drop small" id="drop" style="margin-top:10px">Drop slides or photos of answers here</div>
         ${o.inbox.length ? `<button id="b-inbox" style="margin-top:8px">Process ${o.inbox.length} new file${o.inbox.length === 1 ? "" : "s"}</button>` : ""}</div>
-    </div>
   </div>`;
   restoreJob("home", $("#home-job"), { compact: true, dismiss: true, maxAge: 600 });   // Home: only a recent one, and closable
   loadGame().then((g) => { if (g && $("#home-world")) $("#home-world").innerHTML = homeWorld(g); });
@@ -462,6 +459,9 @@ async function pageHome() {
   drawPlan();
   drawUpTo($("#upto"));
   drawReading($("#reading"));
+  drawMaterial($("#mat-body"));
+  $$("[data-signin]").forEach((b) => (b.onclick = signIn));
+  masonry($(".home-grid"));
   $("#b-sync").onclick = async () => {
     const r = await api("/api/sync", {});
     if (r.running) return toast("Already checking…");
@@ -469,6 +469,67 @@ async function pageHome() {
   };
   if ($("#b-inbox")) $("#b-inbox").onclick = () => startAction({ action: "inbox", context: "home" }, $("#home-job"), { compact: true, dismiss: true, onDone: () => setTimeout(route, 1500) });
   setupDrop($("#drop"));
+}
+// Course material: when each unit site was last checked, what came in or changed, what's waiting for its week
+async function drawMaterial(el) {
+  const s = await api("/api/material-status").catch(() => null);
+  if (!s || !el.isConnected) return;
+  const ago = (t) => { if (!t) return "never"; const m = Math.round((Date.now() - new Date(t.replace(" ", "T"))) / 60000);
+    return m < 2 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
+  const day = new Date(s.next_release + "T00:00").toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+  const badge = (m) => m.status === "ok" ? `<span class="mat-ok">${icon("check", 12)} up to date</span>`
+    : m.status === "signin" ? `<span class="mat-bad">sign-in needed</span>` : m.status === "error" ? `<span class="mat-bad">couldn't check</span>` : `<span class="faint">not checked yet</span>`;
+  el.innerHTML = `<p class="small muted" style="margin:0 0 8px">Checked ${esc(ago(s.last_run))}${s.running ? " (checking now…)" : ""} · straight from each unit's site, every ${esc(s.every)}. Changed slides are re-downloaded.
+      Weeks up to <b>${s.week}</b> are in; week ${s.week + 1} arrives ${esc(day)}.</p>
+    ${s.modules.map((m) => `<details class="mat-mod"><summary><span class="mat-name">${esc(m.module)}</span>${badge(m)}</summary>
+      <div class="small">
+        ${m.problem ? `<p class="mat-bad" style="margin:4px 0">${esc(m.problem.replace(/^[^:]+: /, "").replace(/,? ?(so )?double-click 'Download Uni Files\.bat'[^.]*\.?/i, "."))}</p>${m.status === "signin" && s.can_sign_in && ON_PC ? `<button class="small" data-signin>Sign in again</button>` : ""}` : ""}
+        <div class="faint">From: ${m.url ? `<a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.source)}</a>` : esc(m.source)} · newest lecture: ${esc(m.newest || "none")}</div>
+        ${m.held ? `<div class="faint">${m.held} file${m.held === 1 ? "" : "s"} from later weeks waiting${m.held_next.length ? ` (next: ${m.held_next.map(esc).join(", ")})` : ""}</div>` : ""}
+        ${m.recent.length ? `<ul class="list small" style="margin-top:6px">${m.recent.map((a) => `<li><span>${esc(a.file)}${a.updated ? "" : ' <span class="tag">new</span>'}</span><span class="faint">${esc(a.date.slice(5, 10))}</span></li>`).join("")}</ul>` : ""}
+      </div></details>`).join("")}`;
+  $$("[data-signin]", el).forEach((b) => (b.onclick = signIn));
+}
+async function signIn() {
+  const r = await api("/api/sign-in", {}).catch((e) => ({ error: String(e) }));
+  toast(r.error || "A browser window is opening on this PC: sign in to Bristol there. It downloads the files, then re-checks every module.");
+}
+// Home cards packed into columns, each card going to the shortest column (in priority order), re-packed as cards load
+function masonry(grid) {
+  if (!grid) return;
+  const cards = [...grid.children].filter((c) => c.classList.contains("card"));
+  let last = "", timer;
+  const pack = () => {
+    if (!grid.isConnected) return ro.disconnect();
+    const w = grid.clientWidth, n = w >= 1150 ? 3 : w >= 700 ? 2 : 1;
+    grid.classList.add("measuring");   // natural heights, not the stretched last card of each column
+    const hs = cards.map((c) => c.offsetHeight || 200);
+    grid.classList.remove("measuring");
+    // try every way of sharing the cards between the columns (7 cards: at most 3^7) and keep the most even one;
+    // ties go to the arrangement that keeps the important cards (plan, lectures) nearest the top-left
+    let where = [], best = Infinity;
+    const gap = 24, total = n ** cards.length;
+    for (let code = 0; code < total; code++) {
+      const h = new Array(n).fill(0), w = [];
+      let x = code, pos = 0;
+      for (let k = 0; k < cards.length; k++) { const i = x % n; x = Math.floor(x / n); w.push(i); h[i] += hs[k] + (h[i] ? gap : 0); pos += i * (cards.length - k); }
+      if (w[0] !== 0 || (h.some((v) => !v) && cards.length >= n)) continue;   // today's plan always top-left
+      const cost = Math.max(...h) - Math.min(...h) + pos * 0.5;
+      if (cost < best) { best = cost; where = w; }
+    }
+    if (where.join() + "|" + n === last) return;   // same arrangement: leave it alone (no jumping about)
+    last = where.join() + "|" + n;
+    const colsEl = Array.from({ length: n }, () => Object.assign(document.createElement("div"), { className: "hg-col" }));
+    cards.forEach((c, k) => colsEl[where[k]].appendChild(c));
+    grid.replaceChildren(...colsEl); grid.style.setProperty("--hg-cols", n);
+  };
+  // re-pack while the cards fill in (first few seconds) and when the window changes width, not when you open something
+  const t0 = Date.now(); let width = grid.clientWidth;
+  const ro = new ResizeObserver(() => {
+    if (Date.now() - t0 > 5000 && grid.clientWidth === width) return;
+    width = grid.clientWidth; clearTimeout(timer); timer = setTimeout(pack, 120);
+  });
+  pack(); cards.forEach((c) => ro.observe(c)); ro.observe(grid);
 }
 function setupDrop(el) {
   const send = async (files) => { const fd = new FormData(); [...files].forEach((f) => fd.append("files", f));
@@ -691,7 +752,11 @@ async function pageWorksheet() {
       <a class="btn ghost" id="ws-open" href="${fileUrl(path)}" target="_blank" rel="noopener">${icon("external", 14)} Open PDF</a>
       ${w.solutions ? `<button id="ws-sol">Show solutions</button>` : ""}</div></div>
     <p class="small muted" style="margin-top:-8px">Do the questions on paper or the <a href="${boardHref(`worksheet:${path}`, w.name)}">whiteboard</a> before looking at the solutions: retrieving it yourself is what makes it stick. Stuck? Ask the Tutor for one hint at a time.</p>
-    <iframe class="ws-frame" id="ws-frame" src="${fileUrl(path)}" title="${esc(w.name)}"></iframe><div id="seq-bottom"></div>`;
+    ${/\.md$/i.test(path) ? `<div class="card ws-md" id="ws-md"></div>` : `<iframe class="ws-frame" id="ws-frame" src="${fileUrl(path)}" title="${esc(w.name)}"></iframe>`}<div id="seq-bottom"></div>`;
+  if (/\.md$/i.test(path)) {   // Software Tools labs are written in Markdown: show them as a page, not raw text
+    $("#ws-open").innerHTML = `${icon("external", 14)} Open file`;
+    fetch(fileUrl(path)).then((r) => r.text()).then((t) => renderMd(t, $("#ws-md"))).catch(() => { $("#ws-md").textContent = "Couldn't open this lab."; });
+  }
   if (w.solutions) {
     let showing = false;
     $("#ws-sol").onclick = () => {

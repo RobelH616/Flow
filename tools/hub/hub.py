@@ -3515,6 +3515,63 @@ def api_sync():
     return jsonify({"job": jid})
 
 
+MATERIAL_SOURCES = {
+    "Computer Architecture": ("Unit site", "https://cs-uob.github.io/COMS10015/"),
+    "Software Tools": ("Unit repo on GitHub", "https://github.com/cs-uob/software-tools"),
+    "Imperative and Functional Programming": ("Unit site + Blackboard", "https://uob-coms10016.github.io/2026/"),
+    "Mathematics A": ("Unit site + SharePoint", "https://cs-uob.github.io/COMS10014/materials.html"),
+}
+
+
+@app.get("/api/material-status")
+def api_material_status():
+    """Is each module's material current? When the sync last checked the unit sites, what came in or changed, what's
+    held back until its week, and whether a Bristol sign-in is needed."""
+    sync = {}
+    try:
+        sync = json.loads((STATE / "sync.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    notes, last = sync.get("notes", []), sync.get("last_run")
+    added = sync.get("added", [])
+    held_root = STATE / "held-until-released" / "Modules"
+    reached = schedule.released_week()
+    nxt = schedule.week_start(reached + 1) - schedule.RELEASE_LEAD
+    mods = []
+    for m in sorted(p.parent.name for p in (VAULT / "Modules").glob("*/_Overview.md")):
+        mine = [n for n in notes if n.startswith(m) or (m.split()[0] in n and "sign-in" in n)]
+        signin = any("sign-in" in n or "sign in" in n for n in mine)
+        lecs = lectures(m)
+        held = [f for f in (held_root / m).rglob("*") if f.is_file()] if (held_root / m).exists() else []
+        held_lecs = sorted(f.stem for f in held if f.parent.name == "Lectures" and f.suffix == ".md")
+        recent = [a for a in added if a.get("module") == m][-6:][::-1]
+        label, url = MATERIAL_SOURCES.get(m, ("Unit site", ""))
+        mods.append({
+            "module": m, "source": label, "url": url,
+            "status": "signin" if signin else ("error" if mine else ("ok" if last else "unknown")),
+            "problem": mine[0] if mine else "",
+            "newest": lecs[-1]["name"] if lecs else "", "lectures": len(lecs),
+            "held": len(held), "held_next": held_lecs[:3],
+            "recent": [{"file": a["file"].split("/")[-1].replace(" (updated)", ""), "date": a.get("date", "")[:16],
+                        "updated": "(updated)" in a["file"]} for a in recent],
+        })
+    running = any(j["kind"] == "sync" and j["status"] == "running" for j in JOBS.values())
+    return jsonify({"last_run": last, "running": running, "week": reached, "next_release": nxt.isoformat(),
+                    "every": "2 hours", "modules": mods, "notes": [n for n in notes if not any(n.startswith(x["module"]) for x in mods)],
+                    "can_sign_in": sys.platform == "win32"})
+
+
+@app.post("/api/sign-in")
+def api_sign_in():
+    """Open the Bristol sign-in window (tools/fetch_uni.py) on this PC, then re-check every module once it's done."""
+    if sys.platform != "win32":
+        return jsonify({"error": "Sign in from the PC the hub runs on."}), 400
+    cmd = r"uv run tools\fetch_uni.py && uv run tools\sync_materials.py"
+    subprocess.Popen(["cmd", "/c", f"title Bristol sign-in & {cmd} & echo. & echo All done, you can close this window. & pause"],
+                     cwd=VAULT, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+    return jsonify({"ok": True})
+
+
 # ---------------------------------------------------------------- your own notes → a separate "My notes" notebook
 MY_NOTES = STATE / "my_notes.json"   # {module: {"notebook": id, "sources": {note path: source id}}}
 

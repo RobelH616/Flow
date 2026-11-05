@@ -67,8 +67,15 @@ def schedule(js: str) -> list[dict]:
         d = re.search(r"(\d\d)/(\d\d)/(\d\d)", cells[1])
         rows.append({"week": wk, "date": f"20{d.group(3)}-{d.group(2)}-{d.group(1)}" if d else "",
                      "title": re.sub(r"<[^>]+>|&amp;", " ", cells[2]).strip(),
-                     "files": [u.rsplit("/", 1)[-1] for u in cells if u.startswith(("http", "./"))]})
+                     "files": [u.rsplit("/", 1)[-1] for u in cells if u.startswith(("http", "./"))],
+                     "urls": [u for u in cells if u.startswith("http")]})
     return rows
+
+
+def site_current_week(js: str) -> int | None:
+    """The lecturer's `currentWeek` on the COMS10016 unit site: content is released up to this week."""
+    m = re.search(r"currentWeek\s*=\s*(\d+)", js or "")
+    return int(m.group(1)) if m else None
 
 
 def frontmatter(text: str) -> tuple[str, str]:

@@ -504,7 +504,7 @@ a.ts { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric
   :root:not([data-theme="light"]) .world .w-twinkle { fill: var(--ink); }
 }
 .home-world { display: grid; grid-template-columns: 1fr auto; gap: var(--s4); align-items: end; padding: 0; overflow: hidden; margin-bottom: var(--s4); }
-.home-world .hw-art { height: 180px; grid-column: 1 / -1; }
+.home-world .hw-art { width: 100%; aspect-ratio: 5 / 1; min-height: 150px; max-height: 300px; grid-column: 1 / -1; }
 .home-world .hw-meta { padding: 0 var(--s4) var(--s4); display: flex; gap: var(--s5); align-items: center; flex-wrap: wrap; grid-column: 1 / -1; }
 .hw-lv { font-weight: 600; font-size: 1.05em; }
 .hw-bar { flex: 1; min-width: 160px; }
@@ -923,3 +923,19 @@ details.expl.is-hidden { opacity: .55; }
 .cp-earlier > summary { cursor: pointer; font-size: .85em; color: var(--muted); padding: 4px 0; }
 .cp-earlier details.cp-old { border-top: 1px solid var(--line); padding: 6px 0; }
 .cp-earlier details.cp-old > summary { cursor: pointer; font-size: .88em; }
+/* Home: cards flow into balanced columns (no tall column next to an empty one); 3 columns on wide windows */
+body.home-page main { max-width: calc(var(--side) + 1500px); }
+.home-grid { display: grid; grid-template-columns: repeat(var(--hg-cols, 2), minmax(0, 1fr)); gap: var(--s5); align-items: stretch; }
+.home-grid .hg-col { display: flex; flex-direction: column; gap: var(--s5); min-width: 0; }
+.home-grid .hg-col > .card { margin: 0; }
+.home-grid .hg-col > .card:last-child { flex: 1; }
+.home-grid.measuring .hg-col > .card:last-child { flex: none; }   /* columns end level: no ragged gap at the bottom */
+.mat-mod { border-top: 1px solid var(--line); padding: 8px 0; }
+.mat-mod summary { display: flex; justify-content: space-between; gap: 8px; cursor: pointer; list-style: none; }
+.mat-mod summary::-webkit-details-marker { display: none; }
+.mat-name { font-weight: 500; }
+.mat-ok { color: var(--strong); font-size: .85em; display: inline-flex; gap: 4px; align-items: center; white-space: nowrap; }
+.mat-bad { color: var(--weak); font-size: .85em; }
+
+.ws-md{max-width:900px;overflow-x:auto}
+.ws-md pre{overflow-x:auto}

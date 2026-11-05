@@ -26,7 +26,7 @@ OVERRIDES = VAULT / "tools" / "config" / "problem_sheets.json"
 CACHE = VAULT / ".hub" / "problem_sheets.json"
 
 # question sheets, and how to find their solutions (same folder)
-QUESTION = re.compile(r"^(lab-\d+_q|sheet[\w-]*?|worksheet[\w-]*|exercises?[\w-]*|problems?[\w-]*|tutorial[\w-]*|.+_questions|.+-question|.+_q)$", re.I)
+QUESTION = re.compile(r"^(lab-\d+_q|COMS10016_Task\d+|\d\d-[\w-]+ lab|sheet[\w-]*?|worksheet[\w-]*|exercises?[\w-]*|problems?[\w-]*|tutorial[\w-]*|.+_questions|.+-question|.+_q)$", re.I)
 SKIP = re.compile(r"dyslexic|cheat ?sheet|coursework|encrypt", re.I)
 STOP = set("""a an and are as at be but by can do does for from has have how if in into is it its of on or that the
 their then there these this to was we what when where which while will with you your our use using used write show
@@ -49,7 +49,9 @@ def sheets(module: str) -> list[Path]:
     if not src.exists():
         return []
     out = []
-    for f in sorted(src.rglob("*.pdf")):
+    for f in sorted(src.rglob("*")):
+        if f.suffix.lower() not in (".pdf", ".md") or (f.suffix.lower() == ".md" and not f.stem.endswith(" lab")):
+            continue
         if ".bundles" in f.parts or SKIP.search(f.as_posix()) or not QUESTION.match(f.stem):
             continue
         if re.match(r"^w\d\d-", f.stem):   # Maths A worksheets: matched by lecture code in hub.worksheets_for
@@ -84,6 +86,31 @@ def lecture_text(lec: dict) -> tuple[str, str]:
     return raw, about
 
 
+SITE = {"Imperative": ("imperative.js", "C"), "Functional": ("functional.js", "F")}
+
+
+def site_week(f: Path) -> tuple[int, str] | None:
+    """(teaching week, lecture prefix) the COMS10016 unit site lists this sheet in (its cached copy of the site)."""
+    strand = next((k for k in SITE if k in f.parts), None)
+    if not strand:
+        return None
+    js_name, prefix = SITE[strand]
+    cache = VAULT / "tools" / ".cache" / "coms10016" / js_name
+    try:
+        sys.path.insert(0, str(VAULT / "tools"))
+        import lecture_order
+        rows = lecture_order.schedule(cache.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    weeks = [r["week"] for r in rows if f.name in r["files"]]
+    return (min(weeks), prefix) if weeks else None
+
+
+def note_week(raw: str) -> int | None:
+    m = re.search(r"^week:\s*(\d+)", raw.split("\n---", 1)[0], re.M)
+    return int(m.group(1)) if m else None
+
+
 def use_vault(vault: Path):
     """Point at another vault (the hub's tests use a temporary one)."""
     global VAULT, DB, OVERRIDES, CACHE
@@ -98,7 +125,8 @@ def assign(module: str, lectures: list[dict], vault: Path | None = None) -> dict
     files = sheets(module)
     if not files or not lectures:
         return {}
-    key = json.dumps([module, [(rel(f), f.stat().st_mtime) for f in files], [l["name"] for l in lectures],
+    site = VAULT / "tools" / ".cache" / "coms10016"
+    key = json.dumps(["v2", [x.stat().st_mtime for x in sorted(site.glob("*.js"))] if site.exists() else [], module, [(rel(f), f.stat().st_mtime) for f in files], [l["name"] for l in lectures],
                       OVERRIDES.stat().st_mtime if OVERRIDES.exists() else 0,
                       DB.stat().st_mtime if DB.exists() else 0])
     cache = {}
@@ -124,6 +152,17 @@ def assign(module: str, lectures: list[dict], vault: Path | None = None) -> dict
         where, how = None, ""
         if over.get(stem) in names:
             where, how = over[stem], "set by hand"
+        if not where and stem.endswith(" lab"):   # Software Tools "03-regex lab" goes with "W03 ..."
+            hits = [n for n in names if n.startswith("W" + stem[:2])]
+            if hits:
+                where, how = hits[-1], "same week as the lecture"
+        if not where:   # the unit site lists it in a week: after the last lecture of that strand up to then
+            sw_ = site_week(f)
+            if sw_:
+                hits = [i for i, (raw, _) in enumerate(texts)
+                        if names[i].startswith(sw_[1]) and (note_week(raw) or 99) <= sw_[0]]
+                if hits:
+                    where, how = names[hits[-1]], f"week {sw_[0]} on the unit site"
         if not where:   # a lecture note names it: the last one in reading order
             base = re.sub(r"_q$|_questions$|-question$", "", stem)
             hits = [i for i, (raw, _) in enumerate(texts)
@@ -144,7 +183,10 @@ def assign(module: str, lectures: list[dict], vault: Path | None = None) -> dict
         if not where:
             continue
         num = re.search(r"\d+", stem)
-        label = ("Lab " if stem.lower().startswith("lab") else "Problem sheet ") + (str(int(num.group())) if num else stem)
+        lab = stem.lower().startswith("lab") or stem.endswith(" lab") or "_Task" in stem
+        label = ("Lab " if lab else "Problem sheet ") + (str(int(num.group())) if num else stem)
+        if stem.endswith(" lab"):
+            label = f"Lab {int(stem[:2])}: " + stem[3:-4].replace("-", " ")
         if not num:   # misc-revision_q -> "Revision sheet"
             words_ = [w for w in re.split(r"[-_ ]+", re.sub(r"_q$|_questions$|-question$", "", stem)) if w.lower() not in ("misc",)]
             label = " ".join(words_).capitalize() + " sheet"

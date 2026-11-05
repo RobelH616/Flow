@@ -45,6 +45,20 @@ def week_start(week: int) -> dt.date:
     return TERM_START + dt.timedelta(weeks=week - 1)
 
 
+RELEASE_LEAD = dt.timedelta(days=2)   # a week's material comes in on the Saturday before, to prepare over the weekend
+
+
+def released_week(day: dt.date | None = None) -> int:
+    """The latest teaching week whose material is in (this week, or next week from its Saturday)."""
+    return teaching_week((day or dt.date.today()) + RELEASE_LEAD)
+
+
+def week_reached(week: int | None, day: dt.date | None = None) -> bool:
+    """Has teaching week `week` been reached? Material from later weeks is held back (the unit sites publish the whole
+    term in advance). Unknown week = reached, so nothing is hidden by mistake."""
+    return week is None or week <= released_week(day)
+
+
 # the day a module's lectures are given, where the unit says (for lectures with no date of their own):
 # Software Tools repo README (TB1): "All lectures are delivered on Tuesdays at 11:00"
 LECTURE_WEEKDAY = {"Software Tools": 1}

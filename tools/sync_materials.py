@@ -33,6 +33,10 @@ CACHE = VAULT / "tools" / ".cache"
 PROFILE = Path.home() / ".uni-browser-profile"
 LOG_MD = VAULT / "Progress" / "Material log.md"
 
+sys.path.insert(0, str(VAULT / "tools"))
+import release  # noqa: E402  (only material from teaching weeks we've reached; later weeks are held back)
+
+RULES = release.Rules(VAULT)
 state = json.loads(STATE_F.read_text(encoding="utf-8")) if STATE_F.exists() else {}
 state.setdefault("added", [])
 state.setdefault("pending_units", [])
@@ -42,6 +46,17 @@ baseline = "baseline_done" not in state
 
 def say(msg):
     print(msg, flush=True)
+
+
+def changed_online(url: str, have: Path) -> bool:
+    """Does the site's copy differ in size from ours? (HEAD only, so checking every file each run stays cheap.)"""
+    try:
+        req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "Mozilla/5.0 (study-hub)"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            n = r.headers.get("Content-Length")
+        return bool(n) and int(n) != have.stat().st_size
+    except Exception:
+        return False
 
 
 def get(url: str) -> bytes:
@@ -148,7 +163,13 @@ def sync_ca():
             if sub == "Coursework":
                 name = f"{u.split('/cw/')[1].split('/')[0]}-{name}"
             dest = src / sub / name
-            if dest.exists() or any(p.name == name for p in src.rglob("*.pdf")):
+            if RULES.file_future(module, name):
+                continue   # a week we haven't reached: comes in by itself when it does (tools/release.py)
+            have = dest if dest.exists() else next((p for p in src.rglob("*.pdf") if p.name == name and ".bundles" not in p.parts), None)
+            if have:
+                if changed_online(u, have):   # the lecturer re-uploaded it: keep ours current (notes are kept)
+                    have.write_bytes(get(u))
+                    record(module, f"{have.parent.name}/{name} (updated)", False)
                 continue
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(get(u))
@@ -219,6 +240,8 @@ def sync_st():
         w = d.name
         if weeks.get(int(w[:2]), ("",))[0] == "TB2" and not term.tb2_material_ok():
             continue   # last year's TB2 lectures/labs until this year's are up (schedule.TB2_MATERIAL_FROM)
+        if RULES.file_future(module, w + " "):
+            continue   # a week we haven't reached yet (tools/release.py)
         new = False
         for p in d.rglob("*.pdf"):
             if "old" in p.parts:
@@ -283,6 +306,16 @@ def refresh_uni_urls() -> dict:
     return urls
 
 
+def module_changed(ctx, url: str, have: Path) -> bool:
+    """Blackboard/SharePoint copy differs in size from ours (HEAD with the saved sign-in)."""
+    try:
+        r = ctx.request.fetch(url, method="HEAD", timeout=20000)
+        n = r.headers.get("content-length")
+        return r.ok and "html" not in r.headers.get("content-type", "") and bool(n) and int(n) != have.stat().st_size
+    except Exception:
+        return False
+
+
 def sync_uni():
     urls = refresh_uni_urls()
     if not PROFILE.exists():
@@ -300,7 +333,14 @@ def sync_uni():
             for u in lst:
                 name = unquote(u.rsplit("/", 1)[-1])
                 dest = src / subfolder(module, u) / name
+                if RULES.file_future(module, name):
+                    continue   # the unit site hasn't released that week yet (tools/release.py)
                 if dest.exists():
+                    if dest.suffix == ".pdf" and module_changed(ctx, u, dest):
+                        r = ctx.request.get(u, timeout=60000)
+                        if r.ok and "html" not in r.headers.get("content-type", ""):
+                            dest.write_bytes(r.body())
+                            record(module, f"{subfolder(module, u)}/{name} (updated)", False)
                     continue
                 r = ctx.request.get(u, timeout=60000)
                 if not r.ok or "html" in r.headers.get("content-type", ""):
@@ -465,6 +505,12 @@ def main():
     only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else None
     say(f"Sync started {dt.datetime.now():%Y-%m-%d %H:%M}" + (" (first run: recording what's already here)" if baseline else ""))
     retry_failed_uploads()
+    moved = release.apply(VAULT, RULES)   # a week that's just arrived: its held notes and files come back first
+    if moved["released"]:
+        say(f"  This week's material is in: {len(moved['released'])} held file(s)/note(s) back")
+        for r in moved["released"]:
+            if "/Lectures/" in r and r.endswith(".md"):
+                record(r.split("/")[1], "Released: " + Path(r).stem, False)
     jobs = [("Computer Architecture", sync_ca), ("Software Tools", sync_st), ("Blackboard/SharePoint modules", sync_uni),
             ("units added with new_module.py", lambda: sync_registered(only))]
     for name, fn in jobs[-1:] if only else jobs:   # --only "<unit>": just that registered unit (new_module.py --sync)
@@ -475,6 +521,9 @@ def main():
             state["notes"].append(f"{name}: sync error: {e}")
             say(f"  ! {e}")
     bundle_code()
+    later = release.apply(VAULT, RULES)["held"]   # anything from a later week (e.g. a note written early) waits for it
+    if later:
+        say(f"  Held until their week: {len(later)}")
     say("Updating the local page index…")
     sys.path.insert(0, str(VAULT / "tools"))
     import course_index
