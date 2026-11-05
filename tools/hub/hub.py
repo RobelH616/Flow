@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import datetime as dt
 import json
 import os
@@ -28,7 +29,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import frontmatter
 from flask import Flask, abort, jsonify, request, send_from_directory
@@ -58,6 +59,7 @@ import algo_practice  # noqa: E402  (trace and complexity questions marked by ru
 import modules as unit_registry  # noqa: E402  (units added with tools/new_module.py; hub.py has its own modules())
 import problem_lists  # noqa: E402  (every problem on each practice site, grouped)
 import game  # noqa: E402  (XP, levels, streak and the growing world, from real work)
+import problem_sheets  # noqa: E402  (labs and problem sheets, each placed after the lecture it practises)
 import practice_log  # noqa: E402  (each practice problem's Obsidian note + the coding profile the coach adapts to)
 import schedule  # noqa: E402  (teaching weeks and where each module is up to)
 import journal  # noqa: E402  (a record of everything the student does, in Obsidian, and the portfolio)
@@ -238,7 +240,12 @@ def worksheets_for(module: str, lecture_name: str) -> list[dict]:
     (+ `_solutions.pdf`). Mathematics A publishes one per lecture; other modules have none in this form."""
     code = lecture_name.split(" ", 1)[0]
     if not re.match(r"\d\d-", code):
-        return []
+        # other modules' labs / problem sheets, each placed after the lecture it practises (tools/problem_sheets.py)
+        try:
+            return problem_sheets.assign(module, lectures(module), vault=VAULT).get(lecture_name, [])
+        except Exception as e:  # noqa: BLE001  (a bad sheet must never break the reading order)
+            print("problem sheets:", e)
+            return []
     files = sorted((VAULT / "Modules" / module / "Sources").rglob(f"w{glob_escape(code)}_*.pdf"))
     qs = [f for f in files if "solution" not in f.stem.lower()]
     sol = next((rel(f) for f in files if "solution" in f.stem.lower()), None)
@@ -575,7 +582,7 @@ def handle_event(job: dict, ev: dict):
             elif text.startswith("UNVERIFIED"):
                 job["checks"].append({"ok": False})
     elif t == "result":
-        job["result"] = ev.get("result", "") or job["stream"]
+        job["result"] = fix_file_links(ev.get("result", "") or job["stream"])
         job["session_id"] = ev.get("session_id", job.get("session_id"))
         job["ended_ok"] = not ev.get("is_error")
         if ev.get("is_error"):
@@ -603,6 +610,11 @@ def finish(job: dict):
             save_result(job)
         except Exception as e:
             job["log"].append(f"(couldn't save the result to Obsidian: {e})")
+    if job.get("kind") == "inbox" and job["status"] == "done":
+        try:
+            file_away_inbox(job)
+        except Exception as e:  # noqa: BLE001
+            job["log"].append(f"(couldn't file away the inbox: {e})")
     if job.get("on_done") and job["status"] == "done":
         try:
             globals()[job["on_done"]](job)
@@ -811,14 +823,45 @@ def explanations(topic_path: str) -> list[dict]:
         question = "\n".join(l[2:] for l in q.group(1).splitlines()) if q else ""
         answer = body[q.end():] if q else body
         answer = re.sub(r"\n\*From the chat \[\[.*?\]\]\*\s*$", "", answer.strip())
-        out.append({"when": when, "kind": label.strip(), "question": question.strip(), "answer": answer.strip()})
+        out.append({"when": when, "kind": label.strip(), "question": question.strip(), "answer": answer.strip(),
+                    "id": hashlib.sha1(f"{when}|{label.strip()}|{question.strip()}".encode()).hexdigest()[:12]})
     return out[::-1]
+
+
+HIDDEN_EXPL = STATE / "hidden-explanations.json"   # hidden on the hub only: the Obsidian note keeps every one
+
+
+def hidden_explanations() -> dict:
+    try:
+        return json.loads(HIDDEN_EXPL.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 @app.get("/api/topic/explanations")
 def api_topic_explanations():
     path = request.args.get("path", "")
-    return jsonify({"items": explanations(path), "note": f"{EXPLAIN_DIR}/{Path(path).stem}.md"})
+    hidden = set(hidden_explanations().get(Path(path).stem, []))
+    items = [{**x, "hidden": x["id"] in hidden} for x in explanations(path)]
+    return jsonify({"items": items, "note": f"{EXPLAIN_DIR}/{Path(path).stem}.md"})
+
+
+@app.post("/api/topic/explanations/hide")
+def api_topic_explanations_hide():
+    """Hide (or show again) one saved explanation on the topic's page. Nothing is removed from Obsidian."""
+    d = request.get_json()
+    stem, eid = Path(str(d.get("path", ""))).stem, str(d.get("id", ""))
+    h = hidden_explanations()
+    ids = set(h.get(stem, []))
+    if d.get("all"):
+        ids = {x["id"] for x in explanations(str(d["path"]))} if d.get("hidden", True) else set()
+    elif d.get("hidden", True):
+        ids.add(eid)
+    else:
+        ids.discard(eid)
+    h[stem] = sorted(ids)
+    HIDDEN_EXPL.write_text(json.dumps(h, indent=1), encoding="utf-8")
+    return jsonify({"hidden": h[stem]})
 
 
 def append_chat_transcript(job: dict):
@@ -899,10 +942,71 @@ def static_files(name):
     return send_from_directory(STATIC, name)
 
 
+INBOX = VAULT / "00 Inbox"
+
+
+def inbox_files() -> list[str]:
+    """Files waiting in the inbox: only what hasn't been processed yet (processed ones move to 00 Inbox/.processed/)."""
+    return sorted(x.name for x in INBOX.iterdir() if not x.name.startswith(".") and x.is_file()) if INBOX.exists() else []
+
+
+def file_away_inbox(job: dict):
+    """After 'Process inbox', move the files that run was given out of the inbox (kept in .processed/<date>/, hidden in
+    Obsidian), so the next upload counts only itself instead of piling on top of the old ones."""
+    dest = INBOX / ".processed" / dt.date.today().isoformat()
+    for name in job.get("inbox_files") or []:
+        f = INBOX / name
+        if f.is_file():
+            dest.mkdir(parents=True, exist_ok=True)
+            target = dest / name
+            if target.exists():
+                target = dest / f"{f.stem} {uuid.uuid4().hex[:4]}{f.suffix}"
+            f.replace(target)
+
+
+def find_source(relpath: str) -> str | None:
+    """The real path of a lecture file a link points at. Answers sometimes cite a file in the wrong folder
+    (Sources/COMS10016_01.pdf for Sources/Imperative/COMS10016_01.pdf): find it by name in that module's Sources."""
+    relpath = unquote(relpath).split("#")[0]
+    p = (VAULT / relpath)
+    if p.is_file():
+        return rel(p)
+    parts = Path(relpath).parts
+    if len(parts) < 3 or parts[0] != "Modules":
+        return None
+    roots = [VAULT / "Modules" / parts[1] / "Sources"] + [m / "Sources" for m in (VAULT / "Modules").iterdir() if m.name != parts[1]]
+    for root in roots:   # its own module first, then any module (a file cited under the wrong one)
+        hits = [h for h in root.rglob(Path(relpath).name) if h.is_file() and ".bundles" not in h.parts] if root.exists() else []
+        if hits:
+            return rel(sorted(hits, key=lambda h: len(h.parts))[0])
+    return None
+
+
+FILE_LINK = re.compile(r"/file/(Modules/[^)\s\"'#>]+)")
+
+
+def fix_file_links(text: str) -> str:
+    """Point every /file/Modules/... link in an answer at the file that really exists (before it's saved)."""
+    def sub(m):
+        real = find_source(m.group(1))
+        return "/file/" + quote(real, safe="/") if real and real != unquote(m.group(1)) else m.group(0)
+    return FILE_LINK.sub(sub, text or "")
+
+
+@app.get("/api/resolve-file")
+def api_resolve_file():
+    return jsonify({"path": find_source(request.args.get("path", ""))})
+
+
 @app.get("/file/<path:relpath>")
 def raw_file(relpath):
     """Serve original course files (slides, PDFs, labs) so they open in the browser."""
     p = safe_path(relpath)
+    if not p.is_file():
+        real = find_source(relpath)
+        if real:
+            from flask import redirect
+            return redirect("/file/" + quote(real, safe="/") + (("?" + request.query_string.decode()) if request.query_string else ""))
     if not p.is_file() or not ({"Sources", "working"} & set(p.parts) or rel(p).startswith("Library/")):
         abort(404)
     return send_from_directory(p.parent, p.name)
@@ -1149,10 +1253,11 @@ def lecture_files(module: str, lec: dict) -> list[dict]:
             if f.name not in seen:
                 seen.add(f.name)
                 out.append({"name": f.name, "path": rel(f), "kind": file_kind(f)})
-    for w in worksheets_for(module, lec["name"]):   # Maths A: the lecture's worksheet (+ solutions)
-        out.append({"name": Path(w["path"]).name, "path": w["path"], "kind": "worksheet"})
-        if w.get("solutions"):
-            out.append({"name": Path(w["solutions"]).name, "path": w["solutions"], "kind": "solutions"})
+    for w in worksheets_for(module, lec["name"]):   # the lecture's worksheet / lab / problem sheet (+ solutions)
+        for path, kind in ((w["path"], "worksheet"), (w.get("solutions"), "solutions")):
+            if path and Path(path).name not in seen:
+                seen.add(Path(path).name)
+                out.append({"name": Path(path).name, "path": path, "kind": kind})
     order = ["slides", "notes", "chapter", "worksheet", "lab", "solutions", "code", "file"]
     return sorted(out, key=lambda x: (order.index(x["kind"]), x["name"]))
 
@@ -2101,7 +2206,7 @@ def api_overview():
         "modules": mods, "deadlines": deadlines, "focus": focus, "vault_path": VAULT.as_posix(),
         "papers": [p for p in papers() if p["status"] != "marked"][:5],
         "problems": [p for p in problems() if p["status"] != "solved"][:5],
-        "inbox": sorted(x.name for x in (VAULT / "00 Inbox").iterdir() if not x.name.startswith(".")),
+        "inbox": inbox_files(),
         "material": material_feed(), "last_sync": sync.get("last_run"), "sync_notes": sync.get("notes", []),
         "today": str(dt.date.today()), "time": timelog.week(VAULT),
     })
@@ -2196,8 +2301,8 @@ def api_find():
 @app.get("/api/lectures")
 def api_lectures():
     module = request.args["module"]
-    if request.args.get("detail"):
-        return jsonify(lectures(module))
+    if request.args.get("detail"):   # with each lecture's problem sheets / labs, done after its topics
+        return jsonify([{**l, "sheets": worksheets_for(module, l["name"])} for l in lectures(module)])
     return jsonify([l["name"] for l in lectures(module)])
 
 
@@ -3152,7 +3257,10 @@ def api_action():
                          "based on the student's current solution file. Only update `attempts`; change nothing else. "
                          "Your reply is shown to the student as the hint: write only the hint itself, with no notes about "
                          "files you updated, attempt counts, or what you didn't do."),
-        "inbox": ("Process inbox", "Use the study-lecture skill to process everything in '00 Inbox/'."),
+        "inbox": ("Process inbox", "Use the study-lecture skill to process ONLY these new files in '00 Inbox/': "
+                  + ", ".join(f"'{n}'" for n in inbox_files()) + ". Leave anything else alone (the hub files these away "
+                  "into '00 Inbox/.processed/' afterwards, so don't delete them). Photos of handwritten answers: mark them "
+                  "(Mastery rules) and save the feedback; slides: notes as the skill says."),
         "explainers": ("Find explainers", f"Use the topic-explainers skill for '{topic}' ({module_or_all(m)})."),
         "weekly": ("Weekly review", "Run the weekly-review skill."),
         "notes_sheet": ("Notes sheet advice", "The Maths A exam allows ONE double-sided A4 sheet of notes, which the student writes "
@@ -3172,7 +3280,8 @@ def api_action():
     if m:
         title += f" · {m}"
     return jsonify({"job": start_job(title, vault_context_for(d, a, topic, m) + prompt + extra, kind=a,
-                                     context=d.get("context", ""))})
+                                     context=d.get("context", ""),
+                                     extra={"inbox_files": inbox_files()} if a == "inbox" else None)})
 
 
 def topic_history_for(text: str, module: str = "") -> str:
@@ -3460,7 +3569,7 @@ def api_upload():
         if name:
             f.save(inbox / name)
             saved.append(name)
-    return jsonify({"saved": saved})
+    return jsonify({"saved": saved, "waiting": len(inbox_files())})
 
 
 # The tests import this module: they must never pick up (and finish writing) the student's real running jobs

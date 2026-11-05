@@ -1,0 +1,4 @@
+{
+ "_about": "Problem sheets placed by hand, when the automatic match (tools/problem_sheets.py) is wrong: {module: {sheet file stem: lecture name}}",
+ "Imperative and Functional Programming": {"sheetBonus1": "F09 Structural Induction"}
+}

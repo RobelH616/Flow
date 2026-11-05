@@ -191,7 +191,7 @@ function addUndo(el, j) {
   };
 }
 // Render a live job card into `el`. Resolves when the job finishes.
-function jobCard(el, id, { onDone, compact, onCancel } = {}) {
+function jobCard(el, id, { onDone, compact, onCancel, dismiss } = {}) {
   const token = alive;
   running.add(id); updateBadge();
   el.innerHTML = `<div class="job"><div class="title"><span class="spinner"></span><span class="t">Working…</span><button class="ghost small job-stop" title="Stop this (e.g. a message sent by mistake)">Cancel</button></div>
@@ -214,6 +214,10 @@ function jobCard(el, id, { onDone, compact, onCancel } = {}) {
       }
       running.delete(id); updateBadge(); loadUsage();
       $(".job-stop", el)?.remove();
+      if (dismiss) {   // a summary that shouldn't hang around (Home): × closes it for good
+        $(".title", el).insertAdjacentHTML("beforeend", `<button class="ghost small job-x" title="Close this summary" aria-label="Close">${icon("x", 14)}</button>`);
+        $(".job-x", el).onclick = () => { const d = store.get("dismissed-jobs", []); store.set("dismissed-jobs", [...d.slice(-50), id]); el.innerHTML = ""; };
+      }
       if (j.status === "cancelled") { $(".spinner", el).outerHTML = `<span class="faint">${icon("x", 14)}</span>`; $(".steps", el).remove(); $(".result", el).textContent = "Cancelled."; return resolve(j); }
       if (j.status === "done") $(".steps", el).remove();  // the step trail is only progress; once done, show just the answer
       $(".spinner", el).outerHTML = j.status === "done" ? `<span class="ok">${icon("check")}</span>` : `<span class="bad">${icon("alert")}</span>`;
@@ -223,7 +227,10 @@ function jobCard(el, id, { onDone, compact, onCancel } = {}) {
         setTimeout(() => { const b = $(".retry", el); if (b) b.onclick = async () => { const r = await api(`/api/job/${id}/retry`, {}); jobCard(el, r.job, { onDone, compact }); }; });
       }
       if (j.result) {
-        renderMd(j.result, $(".result", el));
+        if (dismiss && j.status === "done") {   // Home: a one-line "done" with the summary folded away
+          $(".result", el).innerHTML = `<details class="job-sum"><summary class="small muted">Show what it did</summary><div></div></details>`;
+          renderMd(j.result, $(".job-sum div", el));
+        } else renderMd(j.result, $(".result", el));
         $(".result", el).insertAdjacentHTML("afterbegin", checkBadge(j));
         $(".links", el).insertAdjacentHTML("afterbegin", changedLinks(j.changed) + (j.saved_to
           ? `<a class="btn ghost" href="${hubLink(j.saved_to)}" title="${esc(j.saved_to)}">${icon("check", 14)} Saved in Obsidian</a>`
@@ -270,10 +277,11 @@ async function startAction(payload, el, opts) {
   return jobCard(el, job, opts);
 }
 // Re-attach the most recent job for this page (so results don't vanish when you navigate away and back).
-async function restoreJob(context, el, opts) {
+async function restoreJob(context, el, opts = {}) {
   const js = await api(`/api/jobs?context=${encodeURIComponent(context)}`);
   const j = js[0];
-  if (j && (j.status === "running" || Date.now() / 1000 - (j.finished || 0) < 86400)) jobCard(el, j.id, opts);
+  if (!j || store.get("dismissed-jobs", []).includes(j.id)) return;
+  if (j.status === "running" || Date.now() / 1000 - (j.finished || 0) < (opts.maxAge || 86400)) jobCard(el, j.id, opts);
 }
 
 // ---------------------------------------------------------------- shared UI
@@ -445,10 +453,10 @@ async function pageHome() {
       <div class="card"><div class="head"><h2>New material</h2><button class="ghost small" id="b-sync" title="Check the unit sites for new slides">${icon("refresh", 13)} Check</button></div>
         ${fresh.length ? `<ul class="list small">${fresh.map((a) => `<li><span>${esc(a.file.split("/").pop())}</span><span class="faint">${esc(a.module.split(" ")[0])} · ${esc(a.date.slice(5, 10))}</span></li>`).join("")}</ul>` : '<p class="small faint" style="margin:0">Nothing new.</p>'}
         <div class="drop small" id="drop" style="margin-top:10px">Drop slides or photos of answers here</div>
-        ${o.inbox.length ? `<button id="b-inbox" style="margin-top:8px">Process ${o.inbox.length} file(s)</button>` : ""}</div>
+        ${o.inbox.length ? `<button id="b-inbox" style="margin-top:8px">Process ${o.inbox.length} new file${o.inbox.length === 1 ? "" : "s"}</button>` : ""}</div>
     </div>
   </div>`;
-  restoreJob("home", $("#home-job"));
+  restoreJob("home", $("#home-job"), { compact: true, dismiss: true, maxAge: 600 });   // Home: only a recent one, and closable
   loadGame().then((g) => { if (g && $("#home-world")) $("#home-world").innerHTML = homeWorld(g); });
   drawMocks();
   drawPlan();
@@ -457,14 +465,14 @@ async function pageHome() {
   $("#b-sync").onclick = async () => {
     const r = await api("/api/sync", {});
     if (r.running) return toast("Already checking…");
-    jobCard($("#home-job"), r.job, { compact: true, onDone: () => setTimeout(route, 800) });
+    jobCard($("#home-job"), r.job, { compact: true, dismiss: true, onDone: () => setTimeout(route, 800) });
   };
-  if ($("#b-inbox")) $("#b-inbox").onclick = () => startAction({ action: "inbox", context: "home" }, $("#home-job"));
+  if ($("#b-inbox")) $("#b-inbox").onclick = () => startAction({ action: "inbox", context: "home" }, $("#home-job"), { compact: true, dismiss: true, onDone: () => setTimeout(route, 1500) });
   setupDrop($("#drop"));
 }
 function setupDrop(el) {
   const send = async (files) => { const fd = new FormData(); [...files].forEach((f) => fd.append("files", f));
-    const r = await api("/api/upload", fd); toast(`Added ${r.saved.length} file(s) to the inbox`); route(); };
+    const r = await api("/api/upload", fd); toast(`Added ${r.saved.length} file${r.saved.length === 1 ? "" : "s"}: ${r.waiting} waiting to be processed`); route(); };
   el.ondragover = (e) => { e.preventDefault(); el.classList.add("over"); };
   el.ondragleave = () => el.classList.remove("over");
   el.ondrop = (e) => { e.preventDefault(); el.classList.remove("over"); send(e.dataTransfer.files); };
@@ -512,7 +520,7 @@ async function pageTopics() {
       return `<h3><a href="#/note?path=${encodeURIComponent(l.path)}">${esc(k)}</a>${when ? ` <span class="small faint">${esc(when)}</span>` : ""}</h3>`;
     };
     body.innerHTML = (lecs.length ? `<div class="row" style="margin-bottom:12px"><a class="btn" href="#/note?path=${encodeURIComponent(lecs[0].path)}">${icon("play", 14)} Read the module in order, from ${esc(lecs[0].name)}</a></div>` : "")
-      + (keys.map((k) => `<div class="lecture-group">${head(k)}<div class="chips">${groups[k].map(chip).join("") || '<span class="small faint">No topic notes yet</span>'}</div></div>`).join("")
+      + (keys.map((k) => `<div class="lecture-group">${head(k)}<div class="chips">${groups[k].map(chip).join("") || '<span class="small faint">No topic notes yet</span>'}${sheetChips(byName[k])}</div></div>`).join("")
       || '<div class="card empty">No topics match.</div>');
   };
   $("#t-mod").onchange = draw;
@@ -558,6 +566,8 @@ function drawGraph(body, cs) {
   net.on("click", (e) => { const c = cs.find((x) => x.name === e.nodes[0]); if (c) location.hash = `#/topic?path=${encodeURIComponent(c.path)}`; });
 }
 
+// a lecture's problem sheets / labs, after its topics (they practise them), opening on the worksheet page
+const sheetChips = (l) => (l?.sheets || []).map((w) => `<a class="chip sheet" href="#/worksheet?path=${encodeURIComponent(w.path)}" title="Do this after the topics before it${w.solutions ? " (solutions held back until you've tried it)" : ""}">${icon("papers", 13)} ${esc(w.name)}</a>`).join("");
 async function pageTopic() {
   const n = await api(`/api/note?path=${encodeURIComponent(qs().get("path"))}`);
   const c = CONCEPTS.find((x) => x.path === n.path) || { gaps: [] };
@@ -580,7 +590,7 @@ async function pageTopic() {
   view.insertAdjacentHTML("afterbegin", '<div id="seq-top"></div>');
   // the tutor beside the topic: one remembered thread per topic; explanations it gives are saved to this topic
   chatPanel($("#topic-chat"), {
-    key: "topic:" + n.path, mode: "auto", module: c.module || "", topic: n.path,
+    key: "topic:" + n.path, mode: "auto", module: c.module || "", topic: n.path, fold: true,
     about: async () => `The student is on the hub page for the topic "${n.name}" (${n.path}, ${c.module || ""}) and asks from the tutor beside it. `
       + `Read that concept note first. Answer follow-ups briefly and in the lecture's notation (check course facts with ask_course.py, citing file and page). `
       + `If they are answering a check or consolidation question (from the note, an explanation or your last message), mark it: what's right, `
@@ -588,10 +598,11 @@ async function pageTopic() {
     starters: ["Give me a check question on this", "I don't get this part:", "Explain it with a different example", "Here's my answer to the check question:"],
     placeholder: "Ask about this topic, or type your answer to a check question…",
     empty: `Ask anything about ${n.name}, or answer a check question here. Explanations are saved to this topic.`,
+    onReply: () => loadExpl(),
   });
   $("#a-side").onclick = () => store.set("topic-side", $("#topic-layout").classList.toggle("side-on"));
   // Gaps are shown above; flashcards live on the Flashcards page, not as raw Q::A lines here
-  renderMd(n.content.replace(/## Gaps[\s\S]*?(?=\n## )/, "").replace(/\n## Flashcards[\s\S]*$/, ""), $("#note"));
+  renderMd(n.content.replace(/## Gaps[\s\S]*?(?=\n## )/, "").replace(/## Explanations\n[\s\S]*?(?=\n## |$)/, "").replace(/\n## Flashcards[\s\S]*$/, ""), $("#note"));
   seqNav(n.path);
   if (c.lecture) api(`/api/sources?module=${encodeURIComponent(c.module)}&lecture=${encodeURIComponent(c.lecture)}`).then((fs) => {
     if (!fs.length) return;
@@ -601,17 +612,34 @@ async function pageTopic() {
   const ctx = `topic:${n.path}`;
   restoreJob(ctx, $("#topic-job"));
   const base = { module: c.module, topic: n.name, context: ctx };
-  // explanations the tutor gave on this topic (saved in Obsidian: Saved/Explanations/<Topic>.md), newest first
-  api(`/api/topic/explanations?path=${encodeURIComponent(n.path)}`).then((ex) => {
-    const box = $("#topic-expl"); if (!box || !ex.items.length) return;
+  // explanations and follow-ups the tutor gave on this topic (all kept in Obsidian: Saved/Explanations/<Topic>.md).
+  // Folded away by default so the page stays clean; any one can be hidden here (the Obsidian note keeps it).
+  const drawExpl = (ex) => {
+    const box = $("#topic-expl"); if (!box) return;
+    const shown = ex.items.filter((x) => !x.hidden), hid = ex.items.length - shown.length;
+    if (!ex.items.length) return box.classList.add("hidden");
     box.classList.remove("hidden");
-    box.innerHTML = `<div class="row" style="justify-content:space-between"><h2 style="margin:0">Your explanations <span class="small faint">${ex.items.length}</span></h2>
-        <a class="small" href="#/note?path=${encodeURIComponent(ex.note)}">Open all as a note</a></div>
-      ${ex.items.map((x, i) => `<details class="expl"><summary><b>${esc(x.kind)}</b> <span class="small faint">${esc(x.when)}</span><br><span class="small muted">${esc(x.question.slice(0, 160))}</span></summary><div class="expl-body" data-i="${i}"></div></details>`).join("")}`;
+    const showHidden = box.dataset.showHidden === "1", open = box.dataset.open === "1";
+    const list = showHidden ? ex.items : shown;
+    box.innerHTML = `<details class="expl-all" ${open ? "open" : ""}><summary><b>Your explanations &amp; follow-ups</b> <span class="small faint">${shown.length}${hid ? ` · ${hid} hidden` : ""}</span></summary>
+      <div class="row small" style="justify-content:space-between;margin:8px 0">
+        <span class="faint">Every one stays in Obsidian; hiding only tidies this page.</span>
+        <span class="row">${hid ? `<button class="ghost small" id="ex-showhid">${showHidden ? "Leave hidden ones out" : `Show ${hid} hidden`}</button>` : ""}${shown.length > 1 ? `<button class="ghost small" id="ex-hideall">Hide all</button>` : ""}<a href="#/note?path=${encodeURIComponent(ex.note)}">Open the note</a></span></div>
+      ${list.map((x) => `<details class="expl ${x.hidden ? "is-hidden" : ""}" data-id="${esc(x.id)}"><summary><span class="expl-q">${esc((x.question || x.kind).slice(0, 160))}</span>
+          <span class="small faint"> ${esc(x.kind)} · ${esc(x.when)}</span>
+          <button class="ghost small expl-hide" data-id="${esc(x.id)}" data-h="${x.hidden ? 0 : 1}" title="${x.hidden ? "Show it on this page again" : "Hide from this page (stays in Obsidian)"}">${x.hidden ? "Show" : "Hide"}</button></summary><div class="expl-body"></div></details>`).join("")
+        || '<div class="small faint">All hidden.</div>'}</details>`;
+    $("details.expl-all", box).addEventListener("toggle", (e) => { box.dataset.open = e.target.open ? "1" : "0"; });
     $$("details.expl", box).forEach((d) => d.addEventListener("toggle", () => {
-      const b = $(".expl-body", d); if (d.open && !b.dataset.done) { b.dataset.done = 1; renderMd(ex.items[+b.dataset.i].answer, b); }
+      const b = $(".expl-body", d); if (d.open && !b.dataset.done) { b.dataset.done = 1; renderMd(ex.items.find((x) => x.id === d.dataset.id).answer, b); }
     }));
-  }).catch(() => {});
+    const hide = async (body) => { await api("/api/topic/explanations/hide", { path: n.path, ...body }); loadExpl(); };
+    $$(".expl-hide", box).forEach((b) => (b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); hide({ id: b.dataset.id, hidden: b.dataset.h === "1" }); }));
+    if ($("#ex-hideall", box)) $("#ex-hideall", box).onclick = () => hide({ all: true, hidden: true });
+    if ($("#ex-showhid", box)) $("#ex-showhid", box).onclick = () => { box.dataset.showHidden = showHidden ? "0" : "1"; drawExpl(ex); };
+  };
+  const loadExpl = () => api(`/api/topic/explanations?path=${encodeURIComponent(n.path)}`).then(drawExpl).catch(() => {});
+  loadExpl();
   const toTutor = (msg, mode, topic = "") => { sessionStorage.setItem("tutor-prefill", msg); sessionStorage.setItem("tutor-module", c.module || ""); if (topic) sessionStorage.setItem("tutor-topic", topic); if (mode) store.set("tutor-mode", mode); store.set("chat-id", null); location.hash = "#/tutor"; };
   $("#a-tutor").onclick = () => toTutor(`Quiz me on ${n.name}, one question at a time, focusing on my past mistakes.`, "exam");
   $("#a-explain").onclick = () => toTutor(`Explain ${n.name} step by step using my course's notation, then check I understood.`, "teach", n.path);
@@ -642,7 +670,7 @@ async function seqNav(path) {
   $("#seq-top").innerHTML = `<div class="seqbar small"><a href="#/topics?module=${encodeURIComponent(s.module)}">${esc(s.module)}</a>
     <span class="faint">· Lecture ${s.lecture_no} of ${s.lecture_total}${when ? " · " + esc(when) : ""}${s.item.kind !== "lecture" ? ` · ${s.item.kind} for ` + esc(s.lecture.name) : ""}</span>
     <span class="seqbar-btns">${s.item.kind === "lecture" ? studiedToggle(s.lecture) : ""}${s.prev ? `<a class="btn ghost" href="${seqHref(s.prev)}" title="Previous (←)">←</a>` : ""}${s.next ? `<a class="btn ghost" href="${seqHref(s.next)}" title="Next (→)">→</a>` : ""}</span></div>
-    ${ws.map((w) => `<a class="ws-callout" href="${seqHref(w)}">${icon("papers", 16)}<span><b>${esc(w.name)}</b><span class="small muted"> · the lecturers' worksheet for this lecture: do it once you've read the topics</span></span><span class="ws-go">Open →</span></a>`).join("")}`;
+    ${ws.map((w) => `<a class="ws-callout" href="${seqHref(w)}">${icon("papers", 16)}<span><b>${esc(w.name)}</b><span class="small muted"> · the lecturers' problem sheet for this lecture: do it once you've read the topics</span></span><span class="ws-go">Open →</span></a>`).join("")}`;
   if (s.item.kind === "lecture") wireStudied(s.lecture);
   $("#seq-bottom").innerHTML = `<div class="seqnav">${btn(s.prev, "prev")}${btn(s.next, "next")}</div>
     ${s.next_lecture && s.next && s.next.kind !== "lecture" ? `<div class="small faint" style="text-align:right;margin-top:6px">or skip to the next lecture: <a href="${seqHref(s.next_lecture)}">${esc(s.next_lecture.name)}</a></div>` : ""}`;
@@ -1508,7 +1536,21 @@ async function pageTutor() {
   };
   if (chatId) {
     const js = (await api(`/api/jobs?context=${encodeURIComponent("chat:" + chatId)}`)).reverse().filter((j) => j.status !== "cancelled");
-    js.forEach((j) => { addMe(j.user_message || j.title); addBot(j.id); });
+    // fold: earlier questions go in a collapsed list (open one to see its answer); only the latest stays open
+    const old = opts.fold ? js.slice(0, -1) : [];
+    if (old.length) {
+      const box = document.createElement("details"); box.className = "cp-earlier";
+      box.innerHTML = `<summary>Earlier questions (${old.length})</summary>` + old.map((j) => `<details class="cp-old" data-id="${esc(j.id)}"><summary>${esc((j.user_message || j.title).slice(0, 140))}</summary><div class="msg bot"></div></details>`).join("");
+      msgs.appendChild(box);
+      $$("details.cp-old", box).forEach((d) => d.addEventListener("toggle", () => { const b = $(".msg", d); if (d.open && !b.dataset.done) { b.dataset.done = 1; jobCard(b, d.dataset.id); } }));
+    }
+    js.slice(old.length).forEach((j) => { addMe(j.user_message || j.title); addBot(j.id); });
+  }
+  if (opts.fold) {   // start a fresh thread here; the old one stays in Obsidian (Chats/ and the topic's explanations)
+    const nb = document.createElement("button"); nb.className = "ghost small cp-new"; nb.textContent = "Fresh start";
+    nb.title = "Start a new thread here (the old one is kept in Obsidian)";
+    nb.onclick = () => { const t = store.get("threads", {}); delete t[opts.key]; store.set("threads", t); chatPanel(el, opts); };
+    $(".cp-starters", el).appendChild(nb);
   }
   if (!chat.children.length) chat.innerHTML = '<div class="empty" id="hello">Try: “Explain two\'s complement overflow with an example”, or “Quiz me on what I got wrong this week”.</div>';
   const send = async () => {

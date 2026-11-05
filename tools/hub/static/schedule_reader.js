@@ -440,7 +440,13 @@ async function bookCodePane(pane, ctx) {
 
 async function pageRead() {
   // a Library book (file=<name>) or a lecturer's PDF (Modules/<Module>/Sources/…): same reader, notes, flags and drawing
-  const qpath = qs().get("path") || "";
+  let qpath = qs().get("path") || "";
+  // a link that cites a lecture file in the wrong folder: open the file that really exists (same page)
+  if (/^Modules\//.test(qpath)) {
+    const r = await api(`/api/resolve-file?path=${encodeURIComponent(qpath)}`).catch(() => ({}));
+    if (!r.path) { view.innerHTML = `<div class="card empty">Couldn't find <b>${esc(qpath.split("/").pop())}</b> in the lecture files. It may have been renamed; try Find (Ctrl+K).</div>`; return; }
+    if (r.path !== qpath) { const q = qs(); q.set("path", r.path); history.replaceState(null, "", "#/read?" + q.toString()); qpath = r.path; }
+  }
   const file = qs().get("file") || (/^Modules\/[^/]+\/Sources\/.+\.pdf$/i.test(qpath) ? qpath : "");
   const course = file.startsWith("Modules/"), module = course ? file.split("/")[1] : "";
   const path = qpath || (file ? (course ? file : `Library/${file}`) : "");

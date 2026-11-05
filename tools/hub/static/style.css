@@ -905,3 +905,21 @@ details.expl[open] > summary::before { transform: rotate(90deg); }
   .topic-layout.side-on { display: block; }
   .topic-layout.side-on .topic-side { position: static; max-height: none; margin-top: 14px; }
 }
+/* problem sheets / labs after a lecture's topics */
+.chip.sheet { border-style: dashed; color: var(--muted); }
+.chip.sheet::before { display: none; }
+.job .title .job-x { margin-left: auto; padding: 2px 8px; color: var(--muted); }
+.job .title .job-x:hover { color: var(--text); }
+.job-sum > summary { cursor: pointer; margin-top: 4px; }
+/* topic page: explanations & follow-ups, folded */
+details.expl-all > summary { cursor: pointer; }
+details.expl > summary { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+details.expl .expl-q { flex: 1 1 60%; }
+details.expl .expl-hide { margin-left: auto; padding: 1px 8px; font-size: .78em; opacity: .55; }
+details.expl:hover .expl-hide { opacity: 1; }
+details.expl.is-hidden { opacity: .55; }
+/* tutor panel: earlier questions folded */
+.cp-earlier { margin-bottom: 8px; }
+.cp-earlier > summary { cursor: pointer; font-size: .85em; color: var(--muted); padding: 4px 0; }
+.cp-earlier details.cp-old { border-top: 1px solid var(--line); padding: 6px 0; }
+.cp-earlier details.cp-old > summary { cursor: pointer; font-size: .88em; }
