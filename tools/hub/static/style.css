@@ -62,7 +62,7 @@ hr { border: none; border-top: 1px solid var(--line); margin: var(--s4) 0; }
 .nav a:hover { color: var(--ink); background: var(--hover); text-decoration: none; }
 .nav a.active { color: var(--ink); background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); }
 .nav-foot { margin-top: auto; padding-top: var(--s3); border-top: 1px solid var(--line); }
-main { margin-left: var(--side); padding: var(--s6) var(--s7) 120px; max-width: calc(var(--side) + 1100px); outline: none; }
+main { margin-left: var(--side); padding: var(--s5) var(--s5) 120px; max-width: none; outline: none; }
 
 /* ---------------------------------------------------------------- layout */
 .head { display: flex; justify-content: space-between; align-items: flex-end; gap: var(--s3); flex-wrap: wrap; margin-bottom: var(--s5); }
@@ -189,7 +189,7 @@ label { font-size: .8em; font-weight: 500; color: var(--muted); display: block; 
 .msg.bot { align-self: stretch; max-width: 100%; }
 .msg.bot .job { border: none; padding: 0; background: transparent; }
 .composer { position: sticky; bottom: var(--s4); display: flex; gap: var(--s2); align-items: flex-end; background: var(--panel); border: 1px solid var(--line);
-  border-radius: var(--r-lg); padding: var(--s2); box-shadow: 0 6px 24px rgba(0,0,0,.06); margin-top: var(--s5); max-width: 760px; }
+  border-radius: var(--r-lg); padding: var(--s2); box-shadow: 0 6px 24px rgba(0,0,0,.06); margin-top: var(--s5); max-width: none; }
 .composer textarea { border: none; min-height: 44px; max-height: 200px; background: transparent; box-shadow: none; }
 
 /* ---------------------------------------------------------------- code */
@@ -640,7 +640,7 @@ a.ts { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric
 .rmp-chip.now { background: var(--ink); color: var(--panel); font-weight: 600; }
 .rmp-prog { display: inline-flex; gap: 8px; align-items: center; margin-left: auto; }
 .rmp-prog .pb-bar { width: 90px; }
-.rmp-focus { margin: 8px 0 0; color: var(--ink-2); max-width: 720px; }
+.rmp-focus { margin: 8px 0 0; color: var(--ink-2); }
 .rmp-card[open] > summary { margin-bottom: var(--s3); }
 .rmp-budget { display: block; background: var(--sunk); border-radius: var(--r-sm); padding: 7px 10px; color: var(--muted); margin-bottom: var(--s2); }
 .rmp-tasks { list-style: none; margin: 0; padding: 0; }
@@ -815,7 +815,7 @@ a.ts { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric
 .iv-set label { display: grid; gap: 3px; margin: 0; }
 .iv-qs { max-height: 420px; overflow: auto; }
 .iv-stage { text-align: center; }
-.iv-q { font-size: 1.35em; max-width: 760px; margin: 6px auto 16px; line-height: 1.35; }
+.iv-q { font-size: 1.35em; max-width: 1200px; margin: 6px auto 16px; line-height: 1.35; }
 .iv-live { display: flex; gap: 22px; justify-content: center; align-items: center; flex-wrap: wrap; }
 .iv-cam { width: 320px; max-width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: var(--r-lg); background: var(--sunk); transform: scaleX(-1); }
 .iv-clock { min-width: 260px; }
@@ -897,7 +897,7 @@ details.expl[open] > summary::before { transform: rotate(90deg); }
 /* topic page: the tutor docked beside the topic (Tutor panel button hides it) */
 .topic-layout { display: block; }
 .topic-layout .topic-side { display: none; }
-.topic-layout.side-on { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 400px); gap: 18px; align-items: start; }
+.topic-layout.side-on { display: grid; grid-template-columns: minmax(0, 1fr) minmax(460px, 45%); gap: var(--s5); align-items: start; }
 .topic-layout.side-on .topic-side { display: block; position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; scrollbar-width: none; }
 .topic-layout.side-on .topic-side::-webkit-scrollbar { display: none; }
 .topic-side .cp-comp { position: sticky; bottom: 0; background: var(--panel, #fff); padding-top: 6px; }
@@ -924,7 +924,7 @@ details.expl.is-hidden { opacity: .55; }
 .cp-earlier details.cp-old { border-top: 1px solid var(--line); padding: 6px 0; }
 .cp-earlier details.cp-old > summary { cursor: pointer; font-size: .88em; }
 /* Home: cards flow into balanced columns (no tall column next to an empty one); 3 columns on wide windows */
-body.home-page main { max-width: calc(var(--side) + 1500px); }
+body.home-page main { max-width: none; }
 .home-grid { display: grid; grid-template-columns: repeat(var(--hg-cols, 2), minmax(0, 1fr)); gap: var(--s5); align-items: stretch; }
 .home-grid .hg-col { display: flex; flex-direction: column; gap: var(--s5); min-width: 0; }
 .home-grid .hg-col > .card { margin: 0; }
@@ -937,5 +937,11 @@ body.home-page main { max-width: calc(var(--side) + 1500px); }
 .mat-ok { color: var(--strong); font-size: .85em; display: inline-flex; gap: 4px; align-items: center; white-space: nowrap; }
 .mat-bad { color: var(--weak); font-size: .85em; }
 
-.ws-md{max-width:900px;overflow-x:auto}
+.ws-md{max-width:none;overflow-x:auto}
 .ws-md pre{overflow-x:auto}
+
+/* use the whole screen: bigger text on big windows, roomier tutor panel */
+@media (min-width: 1500px) { html, body { font-size: 15.5px; } }
+@media (min-width: 1900px) { html, body { font-size: 16.5px; } }
+.topic-side { font-size: 1.04em; }
+.topic-side .small { font-size: .9em; }

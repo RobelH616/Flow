@@ -360,7 +360,7 @@ async function pageNotesSheet() {
   const sheetLink = s.sheet.exists ? `<a class="btn" href="#/note?path=${encodeURIComponent(s.sheet.path)}">Open my sheet (${s.sheet.words} words)</a>` : "";
   view.innerHTML = `<div class="head"><div><div class="eyebrow">Mathematics A exam</div><h1>Notes sheet</h1></div><div class="row">${sheetLink}
       ${ON_PC ? `<a class="btn ghost" href="${obsidianLink(s.sheet.path)}">${s.sheet.exists ? "Edit" : "Start it"} in Obsidian</a>` : ""}</div></div>
-    <p class="small muted" style="margin-top:-12px;max-width:760px">The exam allows one double-sided A4 sheet. <b>You write it</b>: deciding what goes on it is revision in itself. This page shows what your own results say deserves the space. Write it in Obsidian at <code>${esc(s.sheet.path)}</code> (then copy it by hand or print it); every saved version is kept.</p>
+    <p class="small muted" style="margin-top:-12px">The exam allows one double-sided A4 sheet. <b>You write it</b>: deciding what goes on it is revision in itself. This page shows what your own results say deserves the space. Write it in Obsidian at <code>${esc(s.sheet.path)}</code> (then copy it by hand or print it); every saved version is kept.</p>
     <div class="cols"><div class="stack">
       <div class="card"><h2>Mistakes you're still making</h2>${s.mistakes.length ? `<ul class="list small">${s.mistakes.map((m) => `<li><div><b>${esc(m.concept)}</b>${m.repeats ? ` <span class="tag weak">repeated</span>` : ""}<div class="faint">${esc(m.question)}: you put ${esc(m.mine)}, answer ${esc(m.expected)}${m.why ? ` · ${esc(m.why)}` : ""}</div></div></li>`).join("")}</ul>` : '<p class="small muted">None recorded yet. Do Maths A mocks and worksheets: the mistakes they reveal are the best candidates for the sheet.</p>'}</div>
       <div class="card"><h2>Flashcards you keep missing</h2>${s.misses.length ? `<ul class="list small">${s.misses.map(([q, n]) => `<li><span>${esc(q)}</span><b>${n}×</b></li>`).join("")}</ul>` : '<p class="small muted">None yet.</p>'}</div>
@@ -1360,7 +1360,7 @@ async function pageCode() {
     const langs = (x.langs || []).length >= 5 ? "any language" : (x.langs || []).map((l) => LANG_NAME[l]).join(" / ");
     return `<div class="card"><div class="head"><div><div class="eyebrow">${esc(x.for || "")}${x.for ? " · " : ""}${esc(langs)}</div><h2 style="margin:2px 0 0">${esc(x.name)}</h2></div>
         <a class="btn" href="${x.url}" target="_blank" rel="noopener">Open ${esc(x.name)} ${icon("external", 12)}</a></div>
-      <p class="muted" style="max-width:720px">${esc(x.why)}</p>
+      <p class="muted">${esc(x.why)}</p>
       ${x.links ? `<div class="row small" style="flex-wrap:wrap;margin-bottom:10px">${x.links.map(([n, u]) => `<a class="btn ghost small" href="${u}" target="_blank" rel="noopener">${esc(n)} ${icon("external", 11)}</a>`).join("")}</div>` : ""}
       ${!fits(x.langs) ? `<p class="small" style="color:var(--weak)">${esc(x.name)} doesn't take ${esc(LANG_NAME[lang])}.</p>` : ""}
       ${x.id === "codeforces" ? (st.codeforces ? `<p>Rating <b>${st.codeforces.rating ?? "unrated"}</b> (best ${st.codeforces.max_rating ?? "–"}${st.codeforces.rank ? ", " + esc(st.codeforces.rank) : ""}) · <b>${st.codeforces.solved}</b> solved, synced from your profile</p>` : '<p class="small faint">Add your Codeforces handle under Linked accounts and your solved problems sync by themselves.</p>') : ""}
@@ -1911,7 +1911,7 @@ async function pageSkills() {
   const areas = [...new Set(skills.map((s) => s.area))];
   const codeMods = MODULES.filter((m) => m.language).map((m) => m.name);
   view.innerHTML = `<div class="head"><h1>Skills</h1></div>
-    <p class="small muted" style="margin-top:-12px;max-width:760px">Marks show what you can do in an exam; these show what you can do as an engineer. Each level needs evidence of something you did yourself: Claude records it when it reviews your work. Levels: ${levels.slice(1).map((l, i) => `<b>${i + 1} ${esc(l)}</b> (${esc(level_help[i + 1])})`).join(", ")}.</p>
+    <p class="small muted" style="margin-top:-12px">Marks show what you can do in an exam; these show what you can do as an engineer. Each level needs evidence of something you did yourself: Claude records it when it reviews your work. Levels: ${levels.slice(1).map((l, i) => `<b>${i + 1} ${esc(l)}</b> (${esc(level_help[i + 1])})`).join(", ")}.</p>
     ${areas.map((a) => `<h2 class="sk-area">${esc(a)}</h2><div class="grid">${skills.filter((s) => s.area === a).map((s) => `
       <div class="card sk">
         <div class="sk-top"><b>${esc(s.name)}</b><span class="small faint">${s.level ? `level ${s.level}` : ""}</span></div>
@@ -2298,7 +2298,7 @@ async function pageLibrary() {
   const [lib, rm] = await Promise.all([api("/api/library"), api("/api/roadmap").catch(() => ({ tasks: [] }))]);
   const taskLink = (txt) => { const t = (rm.tasks || []).find((x) => x.text === txt); return t ? `<a href="#/rmtask?i=${t.i}">${esc(rmPlain(txt).slice(0, 60))}</a>` : esc(rmPlain(txt).slice(0, 60)); };
   view.innerHTML = `<div class="head page-head"><div><div class="eyebrow">Your books and reading</div><h1>Library</h1></div></div>
-    <p class="small muted" style="margin-top:-12px;max-width:760px">PDFs and saved pages of the books you're reading for the roadmap. When you add one, Claude reads its contents, puts it on your roadmap in a sensible place (after what it builds on, in the right term), attaches it to the tasks it serves and flags the chapters worth reading. Every page is indexed for search and the mentor. Books live in your vault (<code>Library/</code>, so Obsidian opens them too), and each has its own Obsidian note with your notes, flagged chapters, reading log and AI chats.</p>
+    <p class="small muted" style="margin-top:-12px">PDFs and saved pages of the books you're reading for the roadmap. When you add one, Claude reads its contents, puts it on your roadmap in a sensible place (after what it builds on, in the right term), attaches it to the tasks it serves and flags the chapters worth reading. Every page is indexed for search and the mentor. Books live in your vault (<code>Library/</code>, so Obsidian opens them too), and each has its own Obsidian note with your notes, flagged chapters, reading log and AI chats.</p>
     <div id="lib-job"></div>
     <label class="dropzone card" id="lib-drop">${icon("book", 22)}<div><b>Drop a PDF here</b> or click to choose<div class="small faint">.pdf, .txt, .md, .html, .epub · up to 200 MB</div></div><input type="file" id="lib-up" accept=".pdf,.txt,.md,.html,.htm,.epub" multiple hidden></label>
     <div class="composer" style="margin:14px 0"><input id="lib-q" placeholder="Search inside your books, e.g. chain rule backpropagation" style="flex:1"><button id="lib-go">Search</button></div>
