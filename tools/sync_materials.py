@@ -581,7 +581,7 @@ def windows_notify(title: str, body: str, url: str = "http://127.0.0.1:8765/#/ho
           f"<visual><binding template=\"ToastGeneric\"><text>{esc(title)}</text><text>{esc(body)}</text></binding></visual></toast>');"
           "$t = New-Object Windows.UI.Notifications.ToastNotification $x;"
           "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("
-          r"'{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell1.0\powershell.exe').Show($t)")
+          r"'{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe').Show($t)")
     try:
         subprocess.run(["powershell", "-NoProfile", "-Command", ps], timeout=30, capture_output=True)
     except Exception:
