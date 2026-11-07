@@ -3656,7 +3656,9 @@ def api_material_status():
         lecs = lectures(m)
         held = [f for f in (held_root / m).rglob("*") if f.is_file()] if (held_root / m).exists() else []
         held_lecs = sorted(f.stem for f in held if f.parent.name == "Lectures" and f.suffix == ".md")
-        recent = [a for a in added if a.get("module") == m][-6:][::-1]
+        src = VAULT / "Modules" / m / "Sources"
+        recent = [a for a in added if a.get("module") == m
+                  and (src / a["file"].replace(" (updated)", "")).exists()][-6:][::-1]   # not ones held for a later week
         label, url = MATERIAL_SOURCES.get(m, ("Unit site", ""))
         mods.append({
             "module": m, "source": label, "url": url,

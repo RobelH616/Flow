@@ -436,7 +436,7 @@ async function pageHome() {
   <div class="head page-head"><div><div class="eyebrow">${esc(today)}</div><h1>Today</h1></div>
     <a class="btn primary" href="#/session">${icon("play", 13)} Start session</a></div>
   <div id="home-job"></div>
-  ${o.sync_notes.length ? `<div class="notice">${o.sync_notes.map((n) => `<div class="row">${icon("alert", 15)} <span>${esc(n.replace(/,? ?(so )?double-click 'Download Uni Files\.bat'[^.]*\.?/i, "."))}</span>${/sign-in|sign in/i.test(n) && ON_PC ? `<button class="small" data-signin>Sign in again</button>` : ""}</div>`).join("")}</div>` : ""}
+  ${o.sync_notes.length ? `<div class="notice">${o.sync_notes.map((n) => `<div class="row">${icon("alert", 15)} <span>${esc(n.replace(/,? ?(so )?double-click 'Download Uni Files\.bat'[^.]*\.?/i, "."))}</span>${/sign-in|sign in/i.test(n) && ON_PC ? `<button class="small" data-signin>Sign in again</button>` : ""}${/sign-in|sign in/i.test(n) && "Notification" in window && Notification.permission === "default" ? `<button class="ghost small" data-notify>Notify me when it expires</button>` : ""}</div>`).join("")}</div>` : ""}
   <div id="home-world"></div>
   <div class="home-grid">
       <div class="card" id="plan"><h2>Today's plan</h2><div class="small faint">Working out what to do…</div></div>
@@ -461,6 +461,7 @@ async function pageHome() {
   drawReading($("#reading"));
   drawMaterial($("#mat-body"));
   $$("[data-signin]").forEach((b) => (b.onclick = signIn));
+  $$("[data-notify]").forEach((b) => (b.onclick = async () => { await Notification.requestPermission(); b.remove(); toast(Notification.permission === "granted" ? "You'll get a notification when the sign-in needs renewing" : "Notifications are blocked in this browser: the banner will still show"); }));
   masonry($(".home-grid"));
   $("#b-sync").onclick = async () => {
     const r = await api("/api/sync", {});
@@ -516,9 +517,38 @@ async function drawMaterial(el) {
       </div></details>`).join("")}`;
   $$("[data-signin]", el).forEach((b) => (b.onclick = signIn));
 }
+// Bristol sign-in expired: a banner on every page (Home has its own notice) and a desktop notification once a day,
+// so material keeps coming in. Checked at most every 5 minutes.
+let SIGNIN = { at: 0, mods: [] };
+async function signinBanner(name) {
+  if (Date.now() - SIGNIN.at > 300000) {
+    const s = await api("/api/material-status").catch(() => null);
+    if (s) SIGNIN = { at: Date.now(), mods: s.modules.filter((m) => m.status === "signin").map((m) => m.module) };
+  }
+  $("#signin-bar")?.remove();
+  if (!SIGNIN.mods.length) return;
+  const what = `Your Bristol sign-in has expired, so ${SIGNIN.mods.join(" and ")} can't get new lectures.`;
+  try {
+    const day = new Date().toISOString().slice(0, 10);
+    if ("Notification" in window && Notification.permission === "granted" && store.get("signin-notified") !== day) {
+      store.set("signin-notified", day);
+      const n = new Notification("Study Hub: sign in to Bristol", { body: what + " Click to sign in again." });
+      n.onclick = () => { window.focus(); signIn(); n.close(); };
+    }
+  } catch { /* notifications blocked: the banner still shows */ }
+  if (name === "home") return;
+  const bar = document.createElement("div");
+  bar.id = "signin-bar"; bar.className = "notice";
+  bar.innerHTML = `<div class="row">${icon("alert", 15)} <span>${esc(what)}</span>${ON_PC ? `<button class="small" data-signin>Sign in again</button>` : '<span class="small faint">Sign in from your PC.</span>'}
+    ${"Notification" in window && Notification.permission === "default" ? `<button class="ghost small" id="signin-notify">Notify me</button>` : ""}</div>`;
+  view.prepend(bar);
+  $("[data-signin]", bar)?.addEventListener("click", signIn);
+  $("#signin-notify", bar)?.addEventListener("click", async () => { await Notification.requestPermission(); SIGNIN.at = 0; signinBanner(name); });
+}
 async function signIn() {
   const r = await api("/api/sign-in", {}).catch((e) => ({ error: String(e) }));
-  toast(r.error || "A browser window is opening on this PC: sign in to Bristol there. It downloads the files, then re-checks every module.");
+  toast(r.error || "A browser window is opening on this PC: sign in to Bristol there. It downloads the files, then re-checks every module.", 8000);
+  SIGNIN.at = 0;
 }
 // Home cards packed into columns, each card going to the shortest column (in priority order), re-packed as cards load
 function masonry(grid) {
@@ -2507,7 +2537,9 @@ async function route() {
     if (me !== alive) return;   // the user has already moved on: don't draw this page over the next one
     await (routes[name] || pageHome)();
     sessionBar();
-  } catch (e) { view.innerHTML = `<div class="card"><b>Something went wrong.</b><pre>${esc(e.message)}</pre></div>`; }
+    signinBanner(name);
+  } catch (e) { if (me !== alive) return;   // a page you already left failed while loading: don't cover the new one
+    view.innerHTML = `<div class="card"><b>Something went wrong.</b><pre>${esc(e.message)}</pre></div>`; }
   window.scrollTo(0, 0);
 }
 document.addEventListener("click", async (e) => {

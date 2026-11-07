@@ -551,6 +551,12 @@ def main():
     STATE_F.write_text(json.dumps(state, indent=1), encoding="utf-8")
     for n in state["notes"]:
         say("NOTE: " + n)
+    signin = [n.split(":")[0] for n in state["notes"] if "sign-in" in n]
+    if signin and state.get("signin_notified") != f"{dt.date.today()}":
+        state["signin_notified"] = f"{dt.date.today()}"   # once a day, so it isn't every 2 hours
+        STATE_F.write_text(json.dumps(state, indent=1), encoding="utf-8")
+        windows_notify("Sign in to Bristol", f"Your sign-in expired, so {' and '.join(signin)} can't get new lectures. "
+                       "Click to open the Study Hub, then press Sign in again.")
     # labs released this week: the Study Hub sets them up in Code (one at a time) if it's running
     try:
         import urllib.request
@@ -562,6 +568,24 @@ def main():
     except Exception:
         pass
     say("Sync finished.")
+
+
+def windows_notify(title: str, body: str, url: str = "http://127.0.0.1:8765/#/home"):
+    """A Windows notification (works even when the hub isn't open); clicking it opens the hub."""
+    if sys.platform != "win32":
+        return
+    esc = lambda x: x.replace("&", "&amp;").replace("<", "&lt;").replace('"', "&quot;").replace("'", "''")  # noqa: E731
+    ps = ("[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null;"
+          "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null;"
+          f"$x = New-Object Windows.Data.Xml.Dom.XmlDocument; $x.LoadXml('<toast activationType=\"protocol\" launch=\"{esc(url)}\">"
+          f"<visual><binding template=\"ToastGeneric\"><text>{esc(title)}</text><text>{esc(body)}</text></binding></visual></toast>');"
+          "$t = New-Object Windows.UI.Notifications.ToastNotification $x;"
+          "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("
+          r"'{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell1.0\powershell.exe').Show($t)")
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps], timeout=30, capture_output=True)
+    except Exception:
+        pass
 
 
 def locked_main():
