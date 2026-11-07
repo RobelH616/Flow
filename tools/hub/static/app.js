@@ -1635,21 +1635,7 @@ async function pageTutor() {
   };
   if (chatId) {
     const js = (await api(`/api/jobs?context=${encodeURIComponent("chat:" + chatId)}`)).reverse().filter((j) => j.status !== "cancelled");
-    // fold: earlier questions go in a collapsed list (open one to see its answer); only the latest stays open
-    const old = opts.fold ? js.slice(0, -1) : [];
-    if (old.length) {
-      const box = document.createElement("details"); box.className = "cp-earlier";
-      box.innerHTML = `<summary>Earlier questions (${old.length})</summary>` + old.map((j) => `<details class="cp-old" data-id="${esc(j.id)}"><summary>${esc((j.user_message || j.title).slice(0, 140))}</summary><div class="msg bot"></div></details>`).join("");
-      msgs.appendChild(box);
-      $$("details.cp-old", box).forEach((d) => d.addEventListener("toggle", () => { const b = $(".msg", d); if (d.open && !b.dataset.done) { b.dataset.done = 1; jobCard(b, d.dataset.id); } }));
-    }
-    js.slice(old.length).forEach((j) => { addMe(j.user_message || j.title); addBot(j.id); });
-  }
-  if (opts.fold) {   // start a fresh thread here; the old one stays in Obsidian (Chats/ and the topic's explanations)
-    const nb = document.createElement("button"); nb.className = "ghost small cp-new"; nb.textContent = "Fresh start";
-    nb.title = "Start a new thread here (the old one is kept in Obsidian)";
-    nb.onclick = () => { const t = store.get("threads", {}); delete t[opts.key]; store.set("threads", t); chatPanel(el, opts); };
-    $(".cp-starters", el).appendChild(nb);
+    js.forEach((j) => { addMe(j.user_message || j.title); addBot(j.id); });
   }
   if (!chat.children.length) chat.innerHTML = '<div class="empty" id="hello">Try: “Explain two\'s complement overflow with an example”, or “Quiz me on what I got wrong this week”.</div>';
   const send = async () => {
@@ -1942,7 +1928,21 @@ async function chatPanel(el, opts) {
   const addBot = (id, onCancel) => { const d = document.createElement("div"); d.className = "msg bot"; msgs.appendChild(d); jobCard(d, id, { onCancel }).then(() => (msgs.scrollTop = msgs.scrollHeight)); return d; };
   if (chatId) {
     const js = (await api(`/api/jobs?context=${encodeURIComponent("chat:" + chatId)}`)).reverse().filter((j) => j.status !== "cancelled");
-    js.forEach((j) => { addMe(j.user_message || j.title); addBot(j.id); });
+    // fold: earlier questions go in a collapsed list (open one to see its answer); only the latest stays open
+    const old = opts.fold ? js.slice(0, -1) : [];
+    if (old.length) {
+      const box = document.createElement("details"); box.className = "cp-earlier";
+      box.innerHTML = `<summary>Earlier questions (${old.length})</summary>` + old.map((j) => `<details class="cp-old" data-id="${esc(j.id)}"><summary>${esc((j.user_message || j.title).slice(0, 140))}</summary><div class="msg bot"></div></details>`).join("");
+      msgs.appendChild(box);
+      $$("details.cp-old", box).forEach((d) => d.addEventListener("toggle", () => { const b = $(".msg", d); if (d.open && !b.dataset.done) { b.dataset.done = 1; jobCard(b, d.dataset.id); } }));
+    }
+    js.slice(old.length).forEach((j) => { addMe(j.user_message || j.title); addBot(j.id); });
+  }
+  if (opts.fold) {   // start a fresh thread here; the old one stays in Obsidian (Chats/ and the topic's explanations)
+    const nb = document.createElement("button"); nb.className = "ghost small cp-new"; nb.textContent = "Fresh start";
+    nb.title = "Start a new thread here (the old one is kept in Obsidian)";
+    nb.onclick = () => { const t = store.get("threads", {}); delete t[opts.key]; store.set("threads", t); chatPanel(el, opts); };
+    $(".cp-starters", el).appendChild(nb);
   }
   if (!msgs.children.length) msgs.innerHTML = `<div class="empty small">${esc(opts.empty || "Ask a question to start.")}</div>`;
   const send = async (m) => {

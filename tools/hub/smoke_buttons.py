@@ -66,6 +66,9 @@ with sync_playwright() as p:
         pg.goto(f"{B}/#/{path}")
         pg.wait_for_timeout(2500)
         known = set(pg.evaluate("() => Object.keys(routes)"))
+        crash = pg.evaluate("() => { const b = document.querySelector('#view b'); return b && b.textContent === 'Something went wrong.' ? (document.querySelector('#view pre') || {}).textContent || '?' : '' }")
+        if crash:   # the page's own error card (route() catches the exception, so it never reaches pageerror)
+            dead.append((path, "", f"page crashed: {crash[:160]}"))
         for el in pg.evaluate(JS):
             if el["disabled"]:
                 continue
