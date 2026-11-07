@@ -57,7 +57,10 @@ def main():
         sp = ctx.new_page()
         sp.goto(CHECKS["SharePoint"])
         print("👉 Sign in to Bristol in BOTH tabs of the window that just opened (Blackboard and SharePoint).")
-        deadline = time.time() + 900
+        print("   When Microsoft asks 'Stay signed in?', tick 'Don't show this again' and press YES:")
+        print("   that keeps the sign-in working for longer, so the hub can keep downloading new lectures.")
+        print("   This window waits up to 30 minutes.")
+        deadline = time.time() + 1800
         ok = {}
         while time.time() < deadline:
             ok = {k: reachable(ctx, u) for k, u in CHECKS.items()}
