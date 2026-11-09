@@ -994,7 +994,7 @@ async function pageMistakes() {
   let show = store.get("mistakes-show", "open");
   view.innerHTML = `<div class="head"><h1>Mistakes</h1><div class="row"><select id="m-mod">${moduleOptions(mod)}</select>
     <div class="seg"><button data-s="open">Still to fix</button><button data-s="repeat">Repeated</button><button data-s="all">All</button></div></div></div>
-    <p class="muted small">Every mistake from marked papers, code reviews, the tutor and missed flashcards. Each one is retested with a fresh question; two correct retests in a row mark it fixed. They're also in each topic's <em>Gaps</em> in Obsidian, so papers and the tutor target them.</p>
+    <p class="muted small">Every mistake from marked papers, code reviews, the tutor and missed flashcards. Each one is retested with a fresh question; it counts as fixed once you get it right on two separate days (twice in one sitting doesn't count). They're also in each topic's <em>Gaps</em> in Obsidian, so papers and the tutor target them.</p>
     <div id="m-pattern"></div><div class="stack" id="m-list"></div><div id="m-legacy"></div>`;
   const draw = () => {
     const m = $("#m-mod").value; store.set("mistakes-mod", m); store.set("mistakes-show", show);

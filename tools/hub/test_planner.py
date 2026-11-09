@@ -90,3 +90,19 @@ def test_heavier_assessment_pulls_harder():
     small, _ = planner.urgency("A", [{"module": "A", "name": "Assignment", "days": 10, "weight": "10%"}])
     practice, _ = planner.urgency("A", [{"module": "A", "name": "Formative", "days": 10, "weight": "0% (practice)"}])
     assert big > small > 1 and small >= practice > 1
+
+
+def test_learner_model_estimate_and_fading_drive_the_plan():
+    known = concept("Known", mastery=95, band="strong") | {"est": 55, "est_low": 40, "est_high": 70, "known": 85,
+                                                           "fading": True, "evidence_days": 3}
+    fresh = concept("Fresh", mastery=60, band="shaky") | {"est": 60, "est_low": 45, "est_high": 75, "known": 60,
+                                                          "fading": False, "evidence_days": 3}
+    s = plan([fresh, known], minutes=15)["sessions"]
+    assert s[0]["concept"] == "Known" and "fading" in s[0]["why"] and "about 55% today" in s[0]["why"]
+
+
+def test_improving_mistakes_wait_two_days_before_the_next_retest():
+    m = {"status": "improving", "retests": [{"date": str(TODAY - dt.timedelta(days=1)), "correct": True}], "repeats": 0}
+    assert not any(s["kind"] == "mistakes" for s in plan([], mistakes=[m])["sessions"])
+    m["retests"][0]["date"] = str(TODAY - dt.timedelta(days=2))
+    assert any(s["kind"] == "mistakes" for s in plan([], mistakes=[m])["sessions"])

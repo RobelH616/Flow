@@ -52,6 +52,12 @@ def profile(vault: Path = VAULT, module: str = "", deadlines: list[str] = ()) ->
     else:
         lines.append(f"Mastery: none of the {len(cs)} topics tested yet. Find their level with quick questions first.")
 
+    try:   # the learner model: today's estimates with ranges, what's fading, prerequisites to fix first, patterns
+        from learner import cli as learner_cli
+        lines += learner_cli.text(learner_cli.current(vault), module).splitlines()[1:]
+    except Exception as e:   # the profile must never fail a tutor message
+        lines.append(f"(learner model unavailable: {e})")
+
     log = vault / "Progress" / "flashcards" / "reviews.jsonl"
     if log.exists():
         # flashcard recall per topic: the share of reviews that weren't "again"

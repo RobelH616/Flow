@@ -64,6 +64,7 @@ import practice_log  # noqa: E402  (each practice problem's Obsidian note + the 
 import schedule  # noqa: E402  (teaching weeks and where each module is up to)
 import journal  # noqa: E402  (a record of everything the student does, in Obsidian, and the portfolio)
 import timetable  # noqa: E402  (the student's week, in Progress/Timetable.md)
+from learner import cli as learner_cli  # noqa: E402  (the learner model: mastery with uncertainty and forgetting)
 import careers  # noqa: E402  (interview practice and online tests for spring weeks / internships)
 
 for _s in (sys.stdout, sys.stderr):
@@ -316,7 +317,39 @@ def concepts() -> list[dict]:
         since = days_since(d["last_tested"] or None)   # depends on today, so never cached
         d |= {"days_since": since, "due": since is not None and since > (14 if d["band"] == "strong" else 5)}
         out.append(d)
+    topics = learner_model()["topics"]
+    today = dt.date.today().isoformat()
+    for d in out:
+        t = topics.get(d["name"])
+        if t and t["now"] is not None:   # where there is marked evidence, the model's estimate decides what's due
+            d |= {"est": round(100 * t["now"]), "est_low": round(100 * t["low"]), "est_high": round(100 * t["high"]),
+                  "known": round(100 * t["known"]), "retention": round(100 * t["retention"]), "fading": t["fading"],
+                  "evidence_days": t["days"], "due_on": t["due"], "due": t["due"] <= today, "fix_first": t["fix_first"]}
     return out
+
+
+_model_cache: dict = {}
+
+
+def learner_model() -> dict:
+    """The learner model, rebuilt only when a record it reads (or the day) has changed."""
+    files = [VAULT / "Progress" / "results.jsonl", VAULT / "Progress" / "mistakes.json",
+             VAULT / "Progress" / "flashcards" / "reviews.jsonl"]
+    key = (dt.date.today(), tuple(f.stat().st_mtime if f.exists() else 0 for f in files),
+           max((p.stat().st_mtime for p in VAULT.glob("Modules/*/Concepts/*.md")), default=0))
+    if _model_cache.get("key") != key:
+        _model_cache.update(key=key, model=learner_cli.current(VAULT))
+    return _model_cache["model"]
+
+
+@app.get("/api/learner")
+def api_learner():
+    """The whole model, or with ?topic=<name> the evidence trail behind one topic's number."""
+    topic = request.args.get("topic", "")
+    if topic:
+        return jsonify({"topic": topic, "explain": learner_cli.model.explain(topic, learner_cli.events.load(VAULT)),
+                        "estimate": learner_model()["topics"].get(topic)})
+    return jsonify(learner_model())
 
 
 def priority(c: dict) -> float:

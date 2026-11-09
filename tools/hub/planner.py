@@ -33,6 +33,17 @@ def save_state(vault: Path, s: dict):
     f.write_text(json.dumps(s, indent=1), encoding="utf-8")
 
 
+def retest_due(m: dict, today: dt.date) -> bool:
+    """Open mistakes come back daily; ones answered correctly wait two days, so the next retest tests memory
+    (the same rule as tools/mistakes.py, kept here so the planner has no imports of its own)."""
+    if m["status"] == "fixed":
+        return False
+    last = max((r["date"] for r in m.get("retests", [])), default="")
+    if m["status"] != "improving" or not last:
+        return last != str(today)
+    return (today - dt.date.fromisoformat(last)).days >= 2
+
+
 def weight_of(d: dict) -> float:
     """The assessment's share of the unit as a fraction ('50%' → 0.5); practice (0%) still counts a little."""
     m = re.match(r"\s*(\d+(?:\.\d+)?)\s*%", str(d.get("weight", "")))
@@ -56,16 +67,25 @@ def score(c: dict, deadlines: list[dict], blocks: dict[str, int], recent: set[st
           overconfident: set[str] = frozenset()) -> tuple[float, list[str]]:
     why = []
     vals = [v for v in (c["mastery"], c["code"]) if v is not None]
-    if not vals:
+    if c.get("est") is not None:      # the learner model's estimate for today (forgetting included)
+        s = (100 - c["est"]) / 100
+        why.append(f"about {c['est']}% today (likely {c['est_low']}-{c['est_high']}%)")
+    elif not vals:
         s = 0.6
         why.append("not tested yet")
     else:
         low = min(vals)
         s = (100 - low) / 100
         why.append(f"{c['band']} ({low}%)")
-    if c["due"]:
+    if c.get("fading"):
+        s += 0.3
+        why.append(f"fading: {c['known']}% when last tested, not seen for {c['days_since']} days")
+    elif c["due"]:
         s += 0.3
         why.append(f"due for a retest (last tested {c['days_since']} days ago)")
+    if c.get("est") is not None and c.get("evidence_days", 2) < 2 and c["est"] >= 60:
+        s += 0.15
+        why.append("only tested on one day so far: a retest on a different day shows whether it stuck")
     if c["gaps"]:
         s += min(0.45, 0.15 * len(c["gaps"]))
         why.append(f"{len(c['gaps'])} open mistake{'s' if len(c['gaps']) > 1 else ''}")
@@ -103,11 +123,11 @@ def build(concepts: list[dict], deadlines: list[dict], due_cards: int, open_mist
         sessions.append({"id": f"{today}-cards", "kind": "cards", "title": f"Review {due_cards} flashcards", "minutes": m,
                          "why": "due today on your spaced-repetition schedule; short daily reviews keep what you've learned",
                          "href": "#/cards"})
-    retest = [x for x in open_mistakes if x["status"] != "fixed" and not any(r["date"] == str(today) for r in x.get("retests", []))]
+    retest = [x for x in open_mistakes if retest_due(x, today)]
     if retest:
         k = min(3, len(retest))
         sessions.append({"id": f"{today}-mistakes", "kind": "mistakes", "title": f"Retest {k} mistake{'s' if k > 1 else ''}",
-                         "minutes": 5 * k, "why": "each mistake needs two correct retests on fresh questions before it counts as fixed"
+                         "minutes": 5 * k, "why": "a mistake counts as fixed after correct retests on two separate days, on fresh questions"
                          + (f"; {sum(1 for x in retest if x.get('repeats'))} of yours are repeats" if any(x.get("repeats") for x in retest) else ""),
                          "href": "#/mistakes"})
     for d in deadlines:   # an assessment within a week: practise under exam conditions
