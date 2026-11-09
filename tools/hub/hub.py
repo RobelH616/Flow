@@ -65,6 +65,7 @@ import schedule  # noqa: E402  (teaching weeks and where each module is up to)
 import journal  # noqa: E402  (a record of everything the student does, in Obsidian, and the portfolio)
 import timetable  # noqa: E402  (the student's week, in Progress/Timetable.md)
 from learner import cli as learner_cli  # noqa: E402  (the learner model: mastery with uncertainty and forgetting)
+from learner import bank as question_bank  # noqa: E402  (verified questions, picked for the student, marked instantly)
 import careers  # noqa: E402  (interview practice and online tests for spring weeks / internships)
 
 for _s in (sys.stdout, sys.stderr):
@@ -2968,6 +2969,52 @@ def api_voice_transcribe():
 
 
 # ---------------------------------------------------------------- algorithms: trace and complexity questions
+@app.get("/api/drill/status")
+def api_drill_status():
+    """Per module: verified questions, topics they cover, and covered topics the student hasn't been tested on."""
+    topics = learner_model()["topics"]
+    out = []
+    for m in sorted({t["module"] for t in topics.values()}):
+        items = question_bank.load(VAULT, m)
+        covered = {c for i in items for c in i["concepts"] if c in topics}
+        out.append({"module": m, "questions": len(items), "covered": len(covered),
+                    "topics": sum(1 for t in topics.values() if t["module"] == m),
+                    "untested": sum(1 for c in covered if topics[c]["now"] is None)})
+    return jsonify({"modules": out})
+
+
+@app.post("/api/drill/start")
+def api_drill_start():
+    """Questions for this student now (answers stay on the server). mode: drill | diagnostic."""
+    b = request.get_json(force=True) or {}
+    module = str(b.get("module", ""))
+    items = question_bank.load(VAULT, module)
+    if not items:
+        abort(404, "No verified questions for that module yet.")
+    hist = question_bank.history(results.load(VAULT), module)
+    n = max(1, min(40, int(b.get("n") or 10)))
+    if b.get("mode") == "diagnostic":
+        chosen = question_bank.diagnostic(items, learner_model(), hist, n)
+    else:
+        chosen = question_bank.pick(items, learner_model(), question_bank.alive_labels(VAULT), hist, n)
+    return jsonify({"questions": [question_bank.public(i) for i in chosen]})
+
+
+@app.post("/api/drill/answer")
+def api_drill_answer():
+    b = request.get_json(force=True) or {}
+    try:
+        r = question_bank.mark(VAULT, str(b["module"]), str(b["id"]), str(b.get("choice", "")), str(b.get("confidence", "")),
+                               float(b["seconds"]) if b.get("seconds") else None,
+                               "diagnostic" if b.get("mode") == "diagnostic" else "drill")
+    except (KeyError, StopIteration):
+        abort(404, "That question isn't in the bank.")
+    t = learner_model()["topics"].get(r["concepts"][0], {})
+    if t.get("now") is not None:
+        r |= {"estimate": round(100 * t["now"]), "low": round(100 * t["low"]), "high": round(100 * t["high"])}
+    return jsonify(r)
+
+
 @app.post("/api/algo/new")
 def api_algo_new():
     """A trace or complexity question with its answer computed from the lecture code (kept here, not sent)."""

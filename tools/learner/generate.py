@@ -58,7 +58,7 @@ You are given lecture excerpts (numbered), the topics to cover, the unit's exam 
 
 Each question:
 - Is answerable from the excerpts alone, in the lecturers' notation and terminology. Do not use outside conventions or facts the excerpts don't support.
-- Has four options A-D and exactly one defensible answer. A careful marker must not be able to argue for a second option. No "all of the above" or "none of the above".
+- Has four options A-D and exactly one defensible answer. Spread the correct answers evenly across A, B, C and D over the set (decide the position before writing the options), and in `explain` refer to options by their letter. A careful marker must not be able to argue for a second option. No "all of the above" or "none of the above".
 - Tests understanding or application, not recall of a sentence. Vary the form: evaluate, apply a definition to a fresh example, spot the error, choose the valid step.
 - Has distractors that each come from a specific mistake a student really makes. For each such wrong option add a trap: `misconception` is a short kebab-case name for the wrong idea (reuse one from the list provided when it is the same idea), `why` is one sentence saying what the student who picks it is thinking, `pattern` is one of the pattern ids provided when one fits, and `root_concept` names a prerequisite topic only when that is the real cause.
 - Carries `source`: the number of the excerpt it rests on and a quote of 8-25 consecutive words copied exactly from that excerpt.
