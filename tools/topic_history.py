@@ -79,10 +79,13 @@ def history(names: list[str], vault: Path = VAULT) -> str:
                          + (f", said '{r['confidence']}'" if r.get("confidence") else "")
                          + (" ← confident but wrong" if r.get("confidence") == "sure" and r["of"] and r["marks"] / r["of"] < .5 else ""))
         for m in [m for m in ms if m["concept"] == name][-5:]:
-            res = " ".join("✓" if x.get("result") == "correct" else "✗" for x in m.get("retests", []))
+            res = " ".join("✓" if x.get("correct") else "✗" for x in m.get("retests", []))
             lines.append(f"- mistake [{m['id']}] {m['status']}{' REPEATED' if m.get('repeats') else ''}: Q \"{m['question'][:120]}\" | "
                          f"they said \"{m['mine'][:100]}\" | correct \"{m['expected'][:120]}\""
                          + (f" | likely misconception: {m['why'][:160]}" if m.get("why") else "")
+                         + (f" [{m['misconception']}]" if m.get("misconception") else "")
+                         + (f" | pattern: {m['pattern']}" if m.get("pattern") else "")
+                         + (" | RELAPSE of one that had been fixed" if m.get("relapse") else "")
                          + (f" | retests {res}" if res else ""))
         for x in [x for x in lessons if name in x.get("topics", [])][-4:]:
             lines.append(f"- coding lesson [{x['kind']}] on {x['title']} ({x['date']}): {x['text'][:140]}")
