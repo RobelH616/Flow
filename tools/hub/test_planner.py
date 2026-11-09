@@ -99,6 +99,8 @@ def test_learner_model_estimate_and_fading_drive_the_plan():
                                                           "fading": False, "evidence_days": 3}
     s = plan([fresh, known], minutes=15)["sessions"]
     assert s[0]["concept"] == "Known" and "fading" in s[0]["why"] and "about 55% today" in s[0]["why"]
+    weak_now = concept("Slipped", mastery=90, band="strong") | {"est": 40, "est_low": 30, "est_high": 50, "known": 80, "fading": True, "evidence_days": 2}
+    assert plan([weak_now], minutes=25)["sessions"][0]["title"] == "Practise Slipped"      # planned by today's estimate, not the old number
 
 
 def test_improving_mistakes_wait_two_days_before_the_next_retest():

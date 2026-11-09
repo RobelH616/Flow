@@ -63,6 +63,13 @@ def urgency(module: str, deadlines: list[dict]) -> tuple[float, str]:
     return best, why
 
 
+def band_of(c: dict) -> str:
+    """The band to plan by: the learner model's estimate for today when there is one, else the note's own."""
+    if c.get("est") is None:
+        return c["band"]
+    return "weak" if c["est"] < 50 else "shaky" if c["est"] < 80 else "strong"
+
+
 def score(c: dict, deadlines: list[dict], blocks: dict[str, int], recent: set[str],
           overconfident: set[str] = frozenset()) -> tuple[float, list[str]]:
     why = []
@@ -113,9 +120,9 @@ def build(concepts: list[dict], deadlines: list[dict], due_cards: int, open_mist
     by_name = {c["name"]: c for c in concepts}
     blocks: dict[str, int] = {}
     for c in concepts:
-        if c["band"] in ("weak", "untested"):
+        if band_of(c) in ("weak", "untested"):
             for p in c["prereqs"]:
-                if p in by_name and by_name[p]["band"] != "strong":
+                if p in by_name and band_of(by_name[p]) != "strong":
                     blocks[p] = blocks.get(p, 0) + 1
     sessions = []
     if due_cards:
@@ -166,13 +173,13 @@ def build(concepts: list[dict], deadlines: list[dict], due_cards: int, open_mist
     for (s, why), c in ranked:
         if len(sessions) >= MAX_SESSIONS or used >= minutes:
             break
-        if used + (25 if c["band"] in ("untested", "weak") else 15) > minutes + 5:
+        if used + (25 if band_of(c) in ("untested", "weak") else 15) > minutes + 5:
             continue   # doesn't fit; a shorter session further down might
         if per_module.get(c["module"], 0) >= 2:   # interleave modules rather than block one subject all day
             continue
-        if c["band"] == "untested":
+        if band_of(c) == "untested":
             kind, mins, title, mode = "learn", 25, f"Learn {c['name']}", "teach"
-        elif c["band"] == "weak":
+        elif band_of(c) == "weak":
             kind, mins, title, mode = "practise", 25, f"Practise {c['name']}", "exam"
         else:
             kind, mins, title, mode = "recall", 15, f"Quick retrieval: {c['name']}", "revise"

@@ -65,13 +65,19 @@ def test_quote_must_be_on_the_cited_page():
 
 def test_malformed_questions_are_refused():
     two_same = q()
-    two_same["options"]["D"] = "it has an ORDER."
+    two_same["options"]["D"] = "it has  an ORDER"
     reasons = lambda item: " | ".join(bank.gate(item, TOPICS, page_text))  # noqa: E731
     assert "same thing" in reasons(two_same)
     assert "A-D" in reasons(q(answer="E"))
     assert "not in the vault" in reasons(q(concepts=("Made Up Topic",)))
     assert "trap B" in reasons(q(traps={"B": {"why": "x"}}))
     assert "too close" in " | ".join(bank.gate(q(), TOPICS, page_text, existing=[q()]))
+
+
+def test_formulas_that_differ_by_a_symbol_are_different_options():
+    item = q()
+    item["options"] = {"A": "p ∧ q", "B": "p ∨ q", "C": "p ⇒ q", "D": "¬p ∧ q"}
+    assert bank.gate(item, TOPICS, page_text) == []
 
 
 def test_admit_keeps_the_good_and_records_the_rejected(tmp_path):

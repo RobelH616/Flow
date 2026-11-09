@@ -59,8 +59,13 @@ def norm(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", str(text).lower())).strip()
 
 
+def plain(text: str) -> str:
+    """Case and spacing ignored, symbols kept: `p ∧ q` and `p ∨ q` are different answers."""
+    return re.sub(r"\s+", " ", str(text)).strip().casefold()
+
+
 def similar(a: str, b: str) -> float:
-    A, B = set(norm(a).split()), set(norm(b).split())
+    A, B = set(plain(a).split()), set(plain(b).split())
     return len(A & B) / len(A | B) if A and B else 0.0
 
 
@@ -84,7 +89,7 @@ def gate(item: dict, topics: set[str], page_text, existing: list[dict] = ()) -> 
         bad.append("no real question text")
     if tuple(sorted(opts)) != LETTERS or any(not str(v).strip() for v in opts.values()):
         bad.append("needs exactly four options A-D, none empty")
-    elif len({norm(v) for v in opts.values()}) < 4:
+    elif len({plain(v) for v in opts.values()}) < 4:
         bad.append("two options say the same thing")
     if ans not in LETTERS:
         bad.append("answer must be one of A-D")
@@ -119,7 +124,7 @@ def gate(item: dict, topics: set[str], page_text, existing: list[dict] = ()) -> 
 
 
 def item_id(item: dict) -> str:
-    return hashlib.sha1(norm(item["stem"]).encode()).hexdigest()[:10]
+    return hashlib.sha1(plain(item["stem"]).encode()).hexdigest()[:10]
 
 
 def admit(vault: Path, module: str, candidates: list[dict], topics: set[str], page_text, today: dt.date | None = None) -> dict:
