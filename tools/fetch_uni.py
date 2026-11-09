@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["playwright>=1.45"]
 # ///
-"""Download login-only course files (Blackboard + SharePoint) into the vault, then add them to NotebookLM.
+"""Download login-only course files (Blackboard + SharePoint) into the vault (and to NotebookLM only if .hub/notebooklm-on exists).
 
 Opens a browser window. YOU sign in to Bristol there (the script never sees or types your password);
 once both Blackboard and SharePoint files are reachable it downloads everything in tools/uni_urls.json.
@@ -109,6 +109,11 @@ def main():
                 (folder.parent / f"{folder.parent.name} code examples.md").write_text("".join(md), encoding="utf-8")
         ctx.close()
 
+    # NotebookLM is off unless .hub/notebooklm-on exists (the same switch the sync uses): the local page index
+    # is what fact checks and notes read, and the sync that runs after this adds the new files to it.
+    if not (VAULT / ".hub" / "notebooklm-on").exists():
+        print("Done. The new files are indexed for the hub by the sync that runs next.")
+        return
     print("Adding to NotebookLM…")
     for module in URLS:
         ov = (VAULT / "Modules" / module / "_Overview.md").read_text(encoding="utf-8")
