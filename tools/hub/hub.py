@@ -338,8 +338,8 @@ def learner_model() -> dict:
              VAULT / "Progress" / "flashcards" / "reviews.jsonl"]
     key = (dt.date.today(), tuple(f.stat().st_mtime if f.exists() else 0 for f in files),
            max((p.stat().st_mtime for p in VAULT.glob("Modules/*/Concepts/*.md")), default=0))
-    if _model_cache.get("key") != key:
-        _model_cache.update(key=key, model=learner_cli.current(VAULT))
+    if _model_cache.get("key") != key:   # also refreshes Progress/learner/ so Obsidian shows the same numbers
+        _model_cache.update(key=key, model=learner_cli.write(VAULT))
     return _model_cache["model"]
 
 

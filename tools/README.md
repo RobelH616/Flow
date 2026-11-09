@@ -18,7 +18,9 @@
 | Papers / marking / coding problems | `.claude/skills/*` run by the hub | `Papers/`, `Practice/` |
 | Answer keys checked by computation | `tools/verify_math.py` (SymPy) | — |
 | Deeper code checks | `tools/code_quality.py` (Valgrind, cppcheck, UBSan, HLint, iverilog in the WSL sandbox) | — |
-| Mistake log (retests, repeats, categories) | `tools/mistakes.py`, Mistakes page | `Progress/mistakes.json` + `## Gaps` lines |
+| Mistake log (retests, repeats, categories; since 2026-11-10 also pattern, named misconception, root concept, relapse; fixed only after correct retests on two separate days) | `tools/mistakes.py`, `tools/learner/patterns.py`, Mistakes page | `Progress/mistakes.json` + `## Gaps` lines |
+| **Learner model** (per topic: estimate for today with a likely range, what was known when last tested, retention, stability, due date, fading, prerequisites to fix first; mistake patterns across topics) | `tools/learner/` (`events.py` reads the records, `model.py` estimates, `patterns.py`, `cli.py build/show/explain`); hub `learner_model()`, `/api/learner` | derived, rebuildable: `Progress/learner/model.json`, `Progress/learner/Learner model.md` |
+| **Question bank + Drill** (verified MCQs picked by the learner model, marked instantly with no Claude call; placement test for untested topics) | `tools/learner/bank.py` (gate, pick, diagnostic, mark), `tools/learner/generate.py` (draft, compute, blind second solve, gate), `/api/drill/*`, `static/drill.js`, `#/drill` | `Papers/<Module>/.bank/Question bank.json` (+ `rejected.json` with reasons) |
 | Per-question results, confidence, time | `tools/results.py`, Progress page; paper page saves confidence/time | `Progress/results.jsonl`, `Papers/*/.attempts/*.json` |
 | Today's plan | `tools/hub/planner.py`, Home | `Progress/planner.json` |
 | Tutor modes | `TUTOR_MODES` in `hub.py` | — |
@@ -44,6 +46,15 @@
 | Roadmap workspace (tasks → chat / notes / projects) | `tools/roadmap.py`, `pageRoadmap`, `/api/roadmap*` | `Progress/Roadmap.md`, `Roadmap notes/` |
 | Projects (editor, sandboxed run with NumPy/Matplotlib, milestones, mentor chat) | `tools/projects.py`, `pageProject`, `/api/project*` | `Projects/<slug>/` |
 | Claude usage meter | `note_usage()` in `hub.py`, `/api/usage` | `.hub/usage.jsonl` |
+
+## Learner model: how the numbers are made (2026-11-10)
+- **Evidence** is read from the records the hub already keeps (`results.jsonl`, the flashcard review log, mistakes with a `root_concept`). Weights: exam-condition first attempt 1.0, bank drill 0.8, tutor chat 0.5, repeat attempt 0.3, one flashcard 0.2; more marks count more, a question spanning several topics counts less for each.
+- **Known** = weighted share of marks with a weak 50% prior, each further item on the same topic in one day counting 0.7x the one before, and evidence halving in weight every 60 days. **Retention** follows FSRS's power curve with a stability that grows only on good days that are apart from each other and is cut by a bad day. **Today** = known x retention, shown with an 80% range. Under 0.5 units of evidence there is no estimate ("untested").
+- Constants are at the top of `tools/learner/model.py`. They are sensible defaults, not fitted: re-tune them once there are a few hundred marked answers.
+- The `mastery:` number in a concept note is still written by the marking skills and mocks (old 60/40 rule); answers given through Drill write the model's estimate instead. Planner, tutor profile and Drill read the model wherever a topic has evidence. Known gap: `code:` mastery and coding lessons are not in the model yet.
+- **Question bank rule (enforced in code, `bank.gate`):** a question is admitted only if it is well formed, its source quote is on the cited lecture page, and its answer was confirmed by a blind second solve or a `verify_math.py` computation, with nothing disagreeing (an unsure solve counts as disagreeing). Rejected candidates are kept with reasons in `rejected.json`.
+- **Rollback:** delete `Progress/learner/` (derived). The mistake-log change is in git (`mistakes.py recheck` re-applied the fixed rule to old records on 2026-11-10). No new packages were installed for any of this.
+- **DeepTutor** (HKUDS/DeepTutor v1.7.2, Apache-2.0) was read for design ideas on 2026-11-10. No code was copied. Ideas already reflected here: an evidence log the model can be rebuilt from, repeated practice in one sitting not multiplying retention, and not re-asking a question recently answered correctly.
 
 ## Flashcards: what was preserved, and how to roll back
 - Cards are still the `Question::Answer` lines under `#flashcards` in concept notes; `:::` makes a two-way card. The scheduler never edits notes.
