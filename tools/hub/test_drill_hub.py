@@ -54,3 +54,14 @@ def test_drill_flow(tmp_path, monkeypatch):
     assert c["est"] == r["estimate"] and c["evidence_days"] == 1
     assert client.post("/api/drill/start", json={"module": "Nope"}).status_code == 404
     assert client.post("/api/drill/answer", json={"module": "Maths", "id": "nope", "choice": "A"}).status_code == 404
+
+    # the learn path: Sets has one wrong unaided answer (started); a topic's gate serves only that topic's questions
+    p = client.get("/api/path?module=Maths").get_json()
+    by = {t["name"]: t for t in p["topics"]}
+    assert p["total"] == 2 and p["cleared"] == 0 and by["Sets"]["state"] == "started" and by["Relations"]["state"] == "new"
+    assert "2 more questions" in by["Sets"]["need"] and p["next"] in ("Relations", "Sets") and p["preparing"] == []
+    gate = client.post("/api/drill/start", json={"module": "Maths", "topic": "Relations", "n": 3}).get_json()["questions"]
+    assert len(gate) == 1 and "relations" in gate[0]["stem"]
+    assert client.post("/api/drill/start", json={"module": "Maths", "topic": "Sets", "n": 3}).get_json()["questions"] == []   # answered today
+    assert client.get("/api/path?module=Nope").status_code == 404
+    assert client.post("/api/path/prepare", json={"module": "Maths", "topics": []}).status_code == 400

@@ -66,6 +66,7 @@ import journal  # noqa: E402  (a record of everything the student does, in Obsid
 import timetable  # noqa: E402  (the student's week, in Progress/Timetable.md)
 from learner import cli as learner_cli  # noqa: E402  (the learner model: mastery with uncertainty and forgetting)
 from learner import bank as question_bank  # noqa: E402  (verified questions, picked for the student, marked instantly)
+from learner import path as learn_path  # noqa: E402  (topics in teaching order, each behind an evidence gate)
 import careers  # noqa: E402  (interview practice and online tests for spring weeks / internships)
 
 for _s in (sys.stdout, sys.stderr):
@@ -2993,11 +2994,59 @@ def api_drill_start():
         abort(404, "No verified questions for that module yet.")
     hist = question_bank.history(results.load(VAULT), module)
     n = max(1, min(40, int(b.get("n") or 10)))
-    if b.get("mode") == "diagnostic":
+    if b.get("topic"):   # a topic's gate on the learn path: fresh questions on that topic only
+        chosen = learn_path.gate_questions(items, str(b["topic"]), hist, n)
+    elif b.get("mode") == "diagnostic":
         chosen = question_bank.diagnostic(items, learner_model(), hist, n)
     else:
         chosen = question_bank.pick(items, learner_model(), question_bank.alive_labels(VAULT), hist, n)
     return jsonify({"questions": [question_bank.public(i) for i in chosen]})
+
+
+_bank_jobs: dict[str, dict] = {}   # module -> {"topics": [...], "started": ts}: one question-writing run per module
+
+
+@app.get("/api/path")
+def api_path():
+    """The learn path for a module: topics in teaching order with their gate state, and what's next."""
+    module = request.args.get("module", "")
+    m = learner_model()
+    if module not in m["modules"]:
+        abort(404, "No such module.")
+    counts: dict[str, int] = {}
+    for i in question_bank.load(VAULT, module):
+        for c in i["concepts"]:
+            counts[c] = counts.get(c, 0) + 1
+    out = learn_path.build(VAULT, module, m, learner_cli.events.load(VAULT), counts)
+    out["preparing"] = _bank_jobs.get(module, {}).get("topics", [])
+    return jsonify(out)
+
+
+@app.post("/api/path/prepare")
+def api_path_prepare():
+    """Write and verify questions for topics that have none (tools/learner/generate.py, in the background).
+    Uses Claude usage, so it only ever runs when the student asks for it."""
+    b = request.get_json(force=True) or {}
+    module = str(b.get("module", ""))
+    topics = [str(t) for t in (b.get("topics") or [])][:8]
+    if not topics or module not in learner_model()["modules"]:
+        abort(400, "Name a module and up to 8 topics.")
+    if module in _bank_jobs:
+        return jsonify({"ok": True, "already": True, "topics": _bank_jobs[module]["topics"]})
+    _bank_jobs[module] = {"topics": topics, "started": time.time()}
+
+    def work():
+        try:
+            with (STATE / "bank-gen.log").open("a", encoding="utf-8") as log:
+                subprocess.run([sys.executable, str(VAULT / "tools" / "learner" / "generate.py"), "--module", module,
+                                "--topics", ";".join(topics)], stdout=log, stderr=subprocess.STDOUT, cwd=VAULT, timeout=3600)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        finally:
+            _bank_jobs.pop(module, None)
+
+    threading.Thread(target=work, daemon=True).start()
+    return jsonify({"ok": True, "topics": topics})
 
 
 @app.post("/api/drill/answer")
