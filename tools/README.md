@@ -47,6 +47,10 @@
 | Projects (editor, sandboxed run with NumPy/Matplotlib, milestones, mentor chat) | `tools/projects.py`, `pageProject`, `/api/project*` | `Projects/<slug>/` |
 | Claude usage meter | `note_usage()` in `hub.py`, `/api/usage` | `.hub/usage.jsonl` |
 
+## Forecast and pace (2026-11-10)
+- `tools/learner/forecast.py`, `/api/forecast`, top of the Progress page. Per module, "if the exam were today" is a range: the low end puts untested topics at chance (25%) and tested ones at the bottom of their range; the high end assumes untested topics go as well as tested ones at the top of theirs. Under 50% of topics tested it says the number can't be trusted yet.
+- Pace = topics left on the learn path / days until the module's next exam or test, keeping the last 7 days for mocks. It is recomputed from what is left each day, and appears on the Learn path page and as a "Learn path" session in Today's plan. Exam dates come only from `deadlines:` in each `_Overview.md` (coursework and formatives are ignored for pace).
+
 ## Learner model: how the numbers are made (2026-11-10)
 - **Evidence** is read from the records the hub already keeps (`results.jsonl`, the flashcard review log, mistakes with a `root_concept`). Weights: exam-condition first attempt 1.0, bank drill 0.8, tutor chat 0.5, repeat attempt 0.3, one flashcard 0.2; more marks count more, a question spanning several topics counts less for each.
 - **Known** = weighted share of marks with a weak 50% prior, each further item on the same topic in one day counting 0.7x the one before, and evidence halving in weight every 60 days. **Retention** follows FSRS's power curve with a stability that grows only on good days that are apart from each other and is cut by a bad day. **Today** = known x retention, shown with an 80% range. Under 0.5 units of evidence there is no estimate ("untested").
