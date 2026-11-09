@@ -2580,15 +2580,48 @@ loadUsage(); setInterval(loadUsage, 60000);
 const routes = { drill: pageDrill, path: pagePath, careers: pageCareers, teachback: pageTeachback, schedule: pageSchedule, read: pageRead, practice: pageCodingPractice, library: pageLibrary, rmtask: pageRmTask, project: pageProject, "notes-sheet": pageNotesSheet, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, roadmap: pageRoadmap, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
   code: pageCode, problem: pageProblem, tutor: pageTutor, cards: pageCards, activity: pageActivity };
 const tabOf = { teachback: "tutor", read: "library", practice: "code", library: "library", rmtask: "roadmap", project: "roadmap", worksheet: "topics", topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
+// The side menu has seven entries; the pages that belong together share one entry and a strip of tabs at the top.
+const GROUPS = {
+  learn: [["path", "Learn path"], ["topics", "Topics"], ["slides", "Slides"]],
+  practise: [["drill", "Drill"], ["cards", "Flashcards"], ["papers", "Papers"], ["code", "Code"], ["mistakes", "Mistakes"]],
+  progress: [["progress", "Progress"], ["skills", "Skills"]],
+  plan: [["schedule", "Schedule"], ["roadmap", "Roadmap"]],
+  more: [["library", "Library"], ["careers", "Careers"]],
+};
+const groupOf = (page) => Object.keys(GROUPS).find((g) => GROUPS[g].some(([k]) => k === page)) || "";
+let subTabs = null;   // the strip for the page being shown; put back whenever a page redraws itself
+function drawSubTabs(page) {
+  const g = groupOf(page);
+  subTabs = null;
+  $("#subtabs")?.remove();
+  if (!g) return;
+  store.set("group-" + g, page);
+  subTabs = document.createElement("div");
+  subTabs.id = "subtabs";
+  subTabs.className = "seg";
+  subTabs.style.cssText = "margin-bottom:14px;flex-wrap:wrap;height:auto";
+  subTabs.innerHTML = GROUPS[g].map(([k, n]) => `<button data-go="${k}" class="${k === page ? "on" : ""}">${n}</button>`).join("");
+  subTabs.querySelectorAll("button").forEach((b) => (b.onclick = () => (location.hash = "#/" + b.dataset.go)));
+  view.prepend(subTabs);
+}
+new MutationObserver(() => { if (subTabs && !subTabs.isConnected && !document.body.classList.contains("wide")) view.prepend(subTabs); }).observe(view, { childList: true });
+
 async function route() {
   const me = ++alive;
   const name = (location.hash.replace(/^#\//, "").split("?")[0]) || "home";
-  $$("#tabs a").forEach((x) => x.classList.toggle("active", x.dataset.tab === (tabOf[name] ?? name)));
+  const page = tabOf[name] ?? name;                    // e.g. a single topic belongs to Topics
+  const active = groupOf(page) || page;
+  $$("#tabs a").forEach((x) => {
+    x.classList.toggle("active", x.dataset.tab === active);
+    if (GROUPS[x.dataset.tab]) x.setAttribute("href", "#/" + store.get("group-" + x.dataset.tab, GROUPS[x.dataset.tab][0][0]));   // back to where you were
+  });
+  subTabs = null; $("#subtabs")?.remove();
   try {
     CONCEPTS = await api("/api/concepts");
     if (!MODULES.length) { const o = await api("/api/overview"); MODULES = o.modules; VAULT_ABS = o.vault_path || ""; }
     if (me !== alive) return;   // the user has already moved on: don't draw this page over the next one
     await (routes[name] || pageHome)();
+    if (me === alive && name === page) drawSubTabs(page);   // only on the section's own pages, not inside a topic, paper or reader
     sessionBar();
     signinBanner(name);
   } catch (e) { if (me !== alive) return;   // a page you already left failed while loading: don't cover the new one

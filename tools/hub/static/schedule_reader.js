@@ -450,7 +450,7 @@ async function pageRead() {
   const file = qs().get("file") || (/^Modules\/[^/]+\/Sources\/.+\.pdf$/i.test(qpath) ? qpath : "");
   const course = file.startsWith("Modules/"), module = course ? file.split("/")[1] : "";
   const path = qpath || (file ? (course ? file : `Library/${file}`) : "");
-  if (course) $$("#tabs a").forEach((x) => x.classList.toggle("active", x.dataset.tab === "topics"));   // a lecture file, not a book
+  if (course) $$("#tabs a").forEach((x) => x.classList.toggle("active", x.dataset.tab === "learn"));   // a lecture file, not a book
   const kind = course ? "file" : "book";
   if (!path.toLowerCase().endsWith(".pdf")) { view.innerHTML = '<div class="card empty">Only PDFs open in the reader.</div>'; return; }
   const lib = file && !course ? await api("/api/library").catch(() => []) : [];
