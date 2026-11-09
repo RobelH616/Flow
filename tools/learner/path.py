@@ -45,14 +45,24 @@ def lecture_order(vault: Path, module: str) -> dict[str, tuple[str, list[str]]]:
     return out
 
 
-def ordered(vault: Path, module: str, topics: dict[str, dict]) -> list[str]:
-    """The module's topics in teaching order: lecture release order, then the lecture's own order, with any
-    same-module prerequisite moved ahead of the topic that needs it."""
+def ordered(vault: Path, module: str, topics: dict[str, dict]) -> list[tuple[str, str]]:
+    """The module's topics as (name, lecture), in teaching order: lecture release order, then the lecture's own
+    order, with any prerequisite on the path moved ahead of the topic that needs it.
+
+    A topic belongs to the module if its note is in the module's folder OR one of the module's lectures lists it
+    (topic names are shared across modules, so e.g. Truth Tables can be taught in Maths A with its note elsewhere)."""
     lec = lecture_order(vault, module)
-    mine = [n for n, t in topics.items() if t["module"] == module]
+    home: dict[str, str] = {}
+    for name, (order, listed) in sorted(lec.items(), key=lambda kv: kv[1][0]):
+        for n in listed:
+            if n in topics:
+                home.setdefault(n, name)
+    for n, t in topics.items():
+        if t["module"] == module:
+            home.setdefault(n, t["lecture"])
 
     def key(n):
-        order, listed = lec.get(topics[n]["lecture"], ("zzz", []))
+        order, listed = lec.get(home[n], ("zzz", []))
         return (order, listed.index(n) if n in listed else 999, n)
 
     out, placed = [], set()
@@ -60,12 +70,12 @@ def ordered(vault: Path, module: str, topics: dict[str, dict]) -> list[str]:
     def place(n, trail=()):
         if n in placed or n in trail:
             return
-        for p in sorted((p for p in topics[n]["prereqs"] if topics[p]["module"] == module), key=key):
+        for p in sorted((p for p in topics[n]["prereqs"] if p in home), key=key):
             place(p, trail + (n,))
         placed.add(n)
-        out.append(n)
+        out.append((n, home[n]))
 
-    for n in sorted(mine, key=key):
+    for n in sorted(home, key=key):
         place(n)
     return out
 
@@ -103,11 +113,12 @@ def build(vault: Path, module: str, m: dict, evidence: list[Evidence], bank_coun
     for e in evidence:
         by_topic.setdefault(e.topic, []).append(e)
     order = ordered(vault, module, topics)
+    on_path = {n for n, _ in order}
     rows = []
-    for n in order:
+    for n, lecture in order:
         t = topics[n]
-        rows.append({"name": n, "path": t["path"], "lecture": t["lecture"], "questions": bank_counts.get(n, 0),
-                     "prereqs": [p for p in t["prereqs"] if topics[p]["module"] == module]} | state(t, by_topic.get(n, []), today))
+        rows.append({"name": n, "path": t["path"], "lecture": lecture, "questions": bank_counts.get(n, 0),
+                     "prereqs": [p for p in t["prereqs"] if p in on_path]} | state(t, by_topic.get(n, []), today))
     done = {r["name"] for r in rows if r["state"] in ("cleared", "secured", "slipping")}
     askable = {r["name"] for r in rows if r["questions"]}
     nxt = None

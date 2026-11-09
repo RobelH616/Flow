@@ -2979,7 +2979,7 @@ def api_drill_status():
         items = question_bank.load(VAULT, m)
         covered = {c for i in items for c in i["concepts"] if c in topics}
         out.append({"module": m, "questions": len(items), "covered": len(covered),
-                    "topics": sum(1 for t in topics.values() if t["module"] == m),
+                    "topics": len(learn_path.ordered(VAULT, m, topics)),
                     "untested": sum(1 for c in covered if topics[c]["now"] is None)})
     return jsonify({"modules": out})
 

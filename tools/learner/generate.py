@@ -296,8 +296,12 @@ def status(vault: Path) -> dict:
 
 def thinnest(vault: Path, module: str, limit: int) -> list[str]:
     """The topics with the fewest verified questions, in lecture order."""
-    per = status(vault)[module]["per_topic"]
-    names = [n for n, t in model.graph(vault).items() if t["module"] == module]
+    from learner import path
+    per: dict[str, int] = {}
+    for i in bank.load(vault, module):
+        for c in i["concepts"]:
+            per[c] = per.get(c, 0) + 1
+    names = [n for n, _ in path.ordered(vault, module, model.graph(vault))]   # teaching order, incl. topics filed elsewhere
     return sorted(names, key=lambda n: per.get(n, 0))[:limit]
 
 
