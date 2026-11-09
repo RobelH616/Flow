@@ -42,9 +42,10 @@ function trackerCard(s) {
         <div class="trk-strip">${strip(m)}</div>
         <div class="trk-at small"><span><span class="faint">Course</span> ${up ? `<a href="${lectureHref(up, m.module)}">${esc(up.name)}</a>` : "not started"}</span>
           <span><span class="faint">You</span> ${me ? `<a href="${lectureHref(me, m.module)}">${esc(me.name)}</a>` : "nothing ticked yet"}</span>
-          <span class="faint">${nx ? `Next: ${esc(lecCode(nx))} ${nx.date ? dshort(nx.date) : ""}` : ""}</span></div></div>`;
+          <span class="faint">${nx ? `Next: ${esc(lecCode(nx))} ${nx.date ? dshort(nx.date) : ""}` : ""}</span></div>
+        ${m.path && m.path.total ? `<div class="small" style="grid-column:1/-1;margin-top:2px"><a href="#/path" onclick="store.set('path-mod', ${esc(JSON.stringify(m.module))})">${m.path.cleared} of ${m.path.total} topics cleared</a>${m.path.say ? ` <span class="muted">· ${esc(m.path.say)}</span>` : ""}</div>` : ""}</div>`;
     }).join("")}</div>
-    <div class="small faint" style="margin-top:6px"><span class="lp done"></span> studied <span class="lp due"></span> given, not studied <span class="lp"></span> coming up <span class="lp now"></span> where the course is · tick lectures on their page or below</div></div>`;
+    <div class="small faint" style="margin-top:6px"><span class="lp done"></span> studied <span class="lp due"></span> given, not studied <span class="lp"></span> coming up <span class="lp now"></span> where the course is · a lecture is ticked for you once you clear its topics, or tick it yourself</div></div>`;
 }
 
 const catchRow = (l, module) => `<li class="rm-row"><input type="checkbox" data-lst="${esc(l.path)}" aria-label="Studied">

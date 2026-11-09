@@ -353,7 +353,8 @@ async function pageSession() {
   const t = s.today;
   view.innerHTML = `<div class="head"><div><div class="eyebrow">About 30 minutes</div><h1>Today's session</h1></div></div>
     ${step(1, `Flashcards (${s.cards_due} due)`, "Spaced repetition: a few minutes keeps everything you've learned.", "#/cards", st.cards || !s.cards_due)}
-    ${step(2, "5 mixed questions", s.set ? "Interleaved across modules, weighted to your weak and due topics. Marked instantly." : "Being written now from your weak and due topics (a couple of minutes); do the cards first.",
+    ${s.drill ? step(2, "5 mixed questions", "From your verified question bank, across modules: weak and fading topics first. Marked instantly.", "#/drill?mixed=5", st.questions)
+      : step(2, "5 mixed questions", s.set ? "Interleaved across modules, weighted to your weak and due topics. Marked instantly." : "Being written now from your weak and due topics (a couple of minutes); do the cards first.",
       s.set ? `#/paper?path=${encodeURIComponent(s.set.path)}` : "#/session", st.questions || (s.set && s.set.status === "marked"), !!s.set)}
     ${step(3, "One coding problem", s.problem ? `${esc(s.problem.name)} · ${esc(s.problem.module)} (write it yourself, then run the tests)` : "No open problem: set one on the Code page.",
       s.problem ? `#/problem?dir=${encodeURIComponent(s.problem.dir)}` : "#/code", st.problem)}
@@ -364,7 +365,7 @@ async function pageSession() {
       ${t.topics.length ? `<li><span>Topics practised</span><span>${t.topics.slice(0, 8).map(esc).join(", ")}</span></li>` : ""}</ul>
       <p class="small faint" style="margin-bottom:0">Mastery changes are on each topic and in Progress.</p></div>`;
   $$("[data-step]").forEach((a) => a.addEventListener("click", () => setSession({ current: +a.dataset.step, [["", "cards", "questions", "problem"][+a.dataset.step]]: true })));
-  if (!s.set) setTimeout(() => { if (location.hash.startsWith("#/session")) pageSession(); }, 30000);
+  if (!s.set && !s.drill) setTimeout(() => { if (location.hash.startsWith("#/session")) pageSession(); }, 30000);
 }
 // study-time heartbeat: one ping a minute while the page is visible and you've interacted in the last 2 minutes
 let lastActive = Date.now();
@@ -624,16 +625,24 @@ function setupDrop(el) {
 }
 
 // ---------------------------------------------------------------- Topics
+// Topics has two views of the same topics: the path (teaching order, gates, what's next) and everything (list / graph).
+const topicsViewToggle = (cur) => `<div class="seg" id="tv">${[["path", "Path"], ["all", "All topics"]].map(([k, n]) => `<button data-tv="${k}" class="${k === cur ? "on" : ""}">${n}</button>`).join("")}</div>`;
+function wireTopicsView() {
+  $$("[data-tv]").forEach((b) => (b.onclick = () => { store.set("topics-view", b.dataset.tv); location.hash === "#/topics" ? route() : (location.hash = "#/topics"); }));
+}
+
 async function pageTopics() {
+  if (store.get("topics-view", "path") === "path" && !qs().get("module")) return pagePath();
   const mod = qs().get("module") || store.get("topics-mod", MODULES[0]?.name || "");
   const mode = store.get("topics-mode", "list");
   view.innerHTML = `<div class="head"><h1>Topics</h1>
-    <div class="row"><label class="search" style="margin:0">${icon("topics", 15)}<input id="t-q" type="search" placeholder="Search all topics…  /" aria-label="Search topics"></label>
+    <div class="row">${topicsViewToggle("all")}<label class="search" style="margin:0">${icon("topics", 15)}<input id="t-q" type="search" placeholder="Search all topics…  /" aria-label="Search topics"></label>
     <select id="t-mod">${moduleOptions(mod, false)}</select>
     <div class="seg"><button data-f="all">All</button><button data-f="weak">Needs work</button><button data-f="untested">Untested</button></div>
     <div class="seg"><button data-m="list">List</button><button data-m="graph">Graph</button></div></div></div>
     <div class="legend" style="margin-bottom:16px"><span><i class="dot weak"></i>weak &lt;50%</span><span><i class="dot shaky"></i>shaky 50–79%</span><span><i class="dot strong"></i>strong 80%+</span><span><i class="dot untested"></i>untested</span></div>
     <div id="t-body"></div>`;
+  wireTopicsView();
   let filter = store.get("topics-filter", "all"), m = mode;
   const draw = async () => {
     const module = $("#t-mod").value; store.set("topics-mod", module); store.set("topics-filter", filter); store.set("topics-mode", m);
@@ -1129,7 +1138,8 @@ async function pageProgress() {
 // ---------------------------------------------------------------- Papers
 async function pagePapers() {
   const [ps, bin] = await Promise.all([api("/api/papers"), api("/api/bin")]);
-  view.innerHTML = `<div class="head"><h1>Papers</h1></div><div class="cols">
+  view.innerHTML = `<div class="head"><h1>Papers</h1></div>
+    <p class="small muted" style="margin-top:-6px">Written papers and timed mocks. Quick multiple-choice practice is on <a href="#/drill">Drill</a>, which also serves the daily session's questions.</p><div class="cols">
     <div class="stack"><div class="card"><ul class="list">${ps.map((p) => `
       <li><div><a href="#/paper?path=${encodeURIComponent(p.path)}">${esc(p.name)}</a><div class="small faint">${esc(p.module)} · ${esc(p.type)} · ${esc(p.marks ?? "?")} marks · ${esc(p.time ?? "?")}</div></div>
       <div class="row">${p.status === "marked" ? `<span class="tag ${p.score >= 70 ? "strong" : p.score >= 50 ? "shaky" : "weak"}">${esc(p.score)}%</span>` : `<span class="pill">${esc(p.status || "to do")}</span>`}
@@ -2577,12 +2587,12 @@ async function pageUsage() {
 loadUsage(); setInterval(loadUsage, 60000);
 
 
-const routes = { drill: pageDrill, path: pagePath, careers: pageCareers, teachback: pageTeachback, schedule: pageSchedule, read: pageRead, practice: pageCodingPractice, library: pageLibrary, rmtask: pageRmTask, project: pageProject, "notes-sheet": pageNotesSheet, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, roadmap: pageRoadmap, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
+const routes = { drill: pageDrill, path: async () => { store.set("topics-view", "path"); location.replace("#/topics"); }, careers: pageCareers, teachback: pageTeachback, schedule: pageSchedule, read: pageRead, practice: pageCodingPractice, library: pageLibrary, rmtask: pageRmTask, project: pageProject, "notes-sheet": pageNotesSheet, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, roadmap: pageRoadmap, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
   code: pageCode, problem: pageProblem, tutor: pageTutor, cards: pageCards, activity: pageActivity };
 const tabOf = { teachback: "tutor", read: "library", practice: "code", library: "library", rmtask: "roadmap", project: "roadmap", worksheet: "topics", topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
 // The side menu has seven entries; the pages that belong together share one entry and a strip of tabs at the top.
 const GROUPS = {
-  learn: [["path", "Learn path"], ["topics", "Topics"], ["slides", "Slides"]],
+  learn: [["topics", "Topics"], ["slides", "Slides"]],
   practise: [["drill", "Drill"], ["cards", "Flashcards"], ["papers", "Papers"], ["code", "Code"], ["mistakes", "Mistakes"]],
   progress: [["progress", "Progress"], ["skills", "Skills"]],
   plan: [["schedule", "Schedule"], ["roadmap", "Roadmap"]],

@@ -65,3 +65,36 @@ def test_drill_flow(tmp_path, monkeypatch):
     assert client.post("/api/drill/start", json={"module": "Maths", "topic": "Sets", "n": 3}).get_json()["questions"] == []   # answered today
     assert client.get("/api/path?module=Nope").status_code == 404
     assert client.post("/api/path/prepare", json={"module": "Maths", "topics": []}).status_code == 400
+
+
+def test_mixed_drill_session_and_lecture_ticked_when_its_topics_clear(tmp_path, monkeypatch):
+    monkeypatch.setattr(hub, "VAULT", tmp_path)
+    monkeypatch.setattr(hub, "record", lambda *a, **k: None)
+    monkeypatch.setattr(hub, "start_job", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no Claude job when the bank can serve the session")))
+    hub._model_cache.clear()
+    hub._concept_cache.clear()
+    names = {"A": ["Sets"], "B": ["Git"]}
+    for mod, ts in names.items():
+        c = tmp_path / "Modules" / mod / "Concepts"
+        c.mkdir(parents=True)
+        (tmp_path / "Modules" / mod / "Lectures").mkdir()
+        for name in ts:
+            (c / f"{name}.md").write_text("---\nmodule: x\nlecture: \"[[L1 " + mod + "]]\"\nprereqs:\nmastery:\ncode:\ntested: 0\nlast_tested:\ntags: [concept, mastery/untested]\n---\n"
+                                          f"# {name}\n\n## Gaps\n-\n", encoding="utf-8")
+        (tmp_path / "Modules" / mod / "Lectures" / f"L1 {mod}.md").write_text(f"---\nmodule: {mod}\norder: \"01\"\n---\n## Concepts covered\n- [[{ts[0]}]]\n", encoding="utf-8")
+        qs = [item(f"{k} {mod} {ts[0]}?", ts[0]) for k in ("Define precisely what it means", "Which example below breaks the rule", "Compute the result step by step")]
+        assert len(bank.admit(tmp_path, mod, qs, {"Sets", "Git"}, lambda f, p: PAGE)["admitted"]) == 3
+
+    mixed = client.post("/api/drill/start", json={"module": "", "n": 4}).get_json()["questions"]
+    assert len(mixed) == 4 and {q["module"] for q in mixed} == {"A", "B"}
+    assert hub.bank_ready() and client.get("/api/session").get_json()["drill"] is True
+
+    lec = tmp_path / "Modules" / "A" / "Lectures" / "L1 A.md"
+    for q in [q for q in client.post("/api/drill/start", json={"module": "A", "topic": "Sets", "n": 3}).get_json()["questions"]][:2]:
+        client.post("/api/drill/answer", json={"module": "A", "id": q["id"], "choice": "B"})
+    assert "studied:" not in lec.read_text(encoding="utf-8")                       # two right answers: the gate is still shut
+    left = [q for q in bank.load(tmp_path, "A") if not bank.history(hub.results.load(tmp_path), "A").get(q["id"])]
+    client.post("/api/drill/answer", json={"module": "A", "id": left[0]["id"], "choice": "B"})
+    assert "studied:" in lec.read_text(encoding="utf-8")                           # every testable topic of the lecture is cleared
+    sched = {m["module"]: m for m in client.get("/api/schedule").get_json()["modules"]}
+    assert sched["A"]["path"]["cleared"] == 1 and sched["A"]["path"]["total"] == 1

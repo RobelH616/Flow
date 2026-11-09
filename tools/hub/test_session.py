@@ -19,6 +19,7 @@ def test_session_prepares_the_set_once(monkeypatch):
         return "s1"
     monkeypatch.setattr(hub, "start_job", fake_start)
     monkeypatch.setattr(hub, "session_set", lambda: None)
+    monkeypatch.setattr(hub, "bank_ready", lambda n=5: False)   # no verified bank: the set is written by a job
     try:
         a = client.get("/api/session").get_json()
         b = client.get("/api/session").get_json()

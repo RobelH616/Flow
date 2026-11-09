@@ -117,3 +117,10 @@ def test_learn_path_session_for_a_dated_exam():
     done = {"module": "ST", "next": "", "with_questions": 5, "pace": {"days": 20, "left": 0, "per_day": 0, "reviews": 0, "say": "done"}}
     s = [x for x in planner.build([], [], 0, [], set(), 120, set(), set(), TODAY, paths=[f, far, done])["sessions"] if x["kind"] == "path"]
     assert [x["title"] for x in s] == ["Learn path: clear 2 topics in Maths"] and "Next: Sets" in s[0]["why"] and s[0]["minutes"] == 30
+
+
+def test_no_separate_catch_up_for_a_module_on_the_learn_path():
+    f = {"module": "Maths", "next": "Sets", "with_questions": 10, "pace": {"days": 30, "left": 40, "per_day": 2, "reviews": 0, "say": "x"}}
+    lecs = [{"name": "L1", "module": "Maths", "path": "a.md", "week": 1, "behind": 3}, {"name": "C1", "module": "CA", "path": "b.md", "week": 1, "behind": 2}]
+    s = planner.build([], [], 0, [], set(), 120, set(), set(), TODAY, catchup=lecs, paths=[f])["sessions"]
+    assert [x["kind"] for x in s] == ["path", "catchup"] and s[1]["module"] == "CA"

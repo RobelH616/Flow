@@ -1222,13 +1222,17 @@ def api_schedule():
     as studied in their Obsidian notes), what to catch up on, and the term's weeks for the calendar."""
     wk = schedule.teaching_week()
     out = []
+    fcs = {f["module"]: f for f in forecasts()}
     for m in modules():
         ls = lectures(m["name"])
         st = schedule.status(ls)
         items = [{k: l[k] for k in ("name", "path", "week", "term", "studied")} | {"date": lecture_date(l), "due": i <= st["upto"]}
                  for i, l in enumerate(ls)]
         mine = max((i for i, x in enumerate(items) if x["studied"]), default=-1)
+        fc = fcs.get(m["name"], {})
         out.append({"module": m["name"], "lectures": items, "upto": st["upto"], "next": st["next"], "mine": mine,
+                    "path": {"cleared": fc.get("cleared", 0), "total": fc.get("total", 0), "next": fc.get("next", ""),
+                             "say": (fc.get("pace") or {}).get("say", "")},
                     "behind": [i for i, x in enumerate(items) if x["due"] and not x["studied"]],
                     # studied before the unit gave them (this term only)
                     "ahead": [i for i, x in enumerate(items) if x["studied"] and not x["due"] and x["term"] != "TB2"]})
@@ -2496,7 +2500,8 @@ def api_session():
     and what changed today."""
     q = deck().queue("", {c["name"]: priority(c) for c in concepts()})
     s = session_set()
-    job = None if s else ensure_session_set()
+    drill = bank_ready()    # the verified bank serves the five questions instantly; no job, no usage
+    job = None if (s or drill) else ensure_session_set()
     probs = [p for p in problems() if p["status"] != "solved"]
     today = str(dt.date.today())
     rows = [r for r in results.load(VAULT) if r["date"].startswith(today)]
@@ -2506,7 +2511,7 @@ def api_session():
         reviews = sum(1 for l in log.read_text(encoding="utf-8").splitlines() if f'"ts": "{today}' in l and '"type": "review"' in l)
     runs = sum((VAULT / p["dir"] / ".runs.log").read_text(encoding="utf-8").count(today)
                for p in problems() if (VAULT / p["dir"] / ".runs.log").exists())
-    return jsonify({"cards_due": q["due"] + q["new"], "set": s, "set_job": job,
+    return jsonify({"cards_due": q["due"] + q["new"], "set": s, "set_job": job, "drill": drill,
                     "problem": probs[0] if probs else None,
                     "today": {"cards": reviews, "questions": len(rows), "marks": sum(r["marks"] for r in rows),
                               "of": sum(r["of"] for r in rows), "test_runs": runs,
@@ -2991,11 +2996,13 @@ def api_drill_start():
     """Questions for this student now (answers stay on the server). mode: drill | diagnostic."""
     b = request.get_json(force=True) or {}
     module = str(b.get("module", ""))
+    n = max(1, min(40, int(b.get("n") or 10)))
+    if not module:   # mixed: the best questions across every module that has a bank (the daily session's five)
+        return jsonify({"questions": [question_bank.public(i) for i in mixed_drill(n)]})
     items = question_bank.load(VAULT, module)
     if not items:
         abort(404, "No verified questions for that module yet.")
     hist = question_bank.history(results.load(VAULT), module)
-    n = max(1, min(40, int(b.get("n") or 10)))
     if b.get("topic"):   # a topic's gate on the learn path: fresh questions on that topic only
         chosen = learn_path.gate_questions(items, str(b["topic"]), hist, n)
     elif b.get("mode") == "diagnostic":
@@ -3003,6 +3010,39 @@ def api_drill_start():
     else:
         chosen = question_bank.pick(items, learner_model(), question_bank.alive_labels(VAULT), hist, n)
     return jsonify({"questions": [question_bank.public(i) for i in chosen]})
+
+
+def mixed_drill(n: int) -> list[dict]:
+    """n questions interleaved across modules: each module's own best picks, then the most useful overall."""
+    m, rows, alive = learner_model(), results.load(VAULT), question_bank.alive_labels(VAULT)
+    today, scored = dt.date.today(), []
+    for module in m["modules"]:
+        items = question_bank.load(VAULT, module)
+        hist = question_bank.history(rows, module)
+        for i in question_bank.pick(items, m, alive, hist, n):
+            scored.append((question_bank.want(i, m, alive, hist.get(i["id"], []), today), i))
+    scored.sort(key=lambda x: -x[0])
+    return [i for _, i in scored[:n]]
+
+
+def bank_ready(n: int = 5) -> bool:
+    return sum(len(question_bank.load(VAULT, m)) for m in learner_model()["modules"]) >= n
+
+
+def tick_lectures_cleared(module: str, topic: str):
+    """Merge 3: a lecture counts as studied once every topic it teaches that can be tested is cleared, so the
+    Schedule's "where you are" and the learn path can't disagree. Only ever ticks, never unticks."""
+    try:
+        p = module_path(module)
+        lec = next((r["lecture"] for r in p["topics"] if r["name"] == topic), "")
+        mine = [r for r in p["topics"] if r["lecture"] == lec and r["questions"]]
+        note = VAULT / "Modules" / module / "Lectures" / f"{lec}.md"
+        if lec and mine and note.exists() and all(r["state"] in ("cleared", "secured", "slipping") for r in mine) \
+                and not re.search(r"^studied:\s*\S", note.read_text(encoding="utf-8"), re.M):
+            schedule.set_studied(VAULT, note, True)
+            record("lecture", f"Cleared every topic of {lec} on the learn path ({module})", rel(note), key=f"path-{lec}")
+    except Exception as e:   # never fail an answer over bookkeeping
+        print("tick_lectures_cleared:", e)
 
 
 _bank_jobs: dict[str, dict] = {}   # module -> {"topics": [...], "started": ts}: one question-writing run per module
@@ -3095,6 +3135,7 @@ def api_drill_answer():
                                "diagnostic" if b.get("mode") == "diagnostic" else "drill")
     except (KeyError, StopIteration):
         abort(404, "That question isn't in the bank.")
+    tick_lectures_cleared(str(b["module"]), r["concepts"][0])
     t = learner_model()["topics"].get(r["concepts"][0], {})
     if t.get("now") is not None:
         r |= {"estimate": round(100 * t["now"]), "low": round(100 * t["low"]), "high": round(100 * t["high"])}

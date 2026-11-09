@@ -145,6 +145,7 @@ def build(concepts: list[dict], deadlines: list[dict], due_cards: int, open_mist
                                     "format and time limit, then mark them, rather than re-reading notes"})
     # an exam with a date: today's share of the learn path, so the whole path is cleared a week before it
     # (recomputed from what is left each day, so a missed day just raises the number)
+    on_path: set[str] = set()   # these modules get no separate "catch up on lecture X": the path is in teaching order
     for f in sorted(paths, key=lambda f: f["pace"]["days"])[:2]:
         pc = f["pace"]
         if pc["days"] > HORIZON or (not pc["left"] and not pc["reviews"]):
@@ -152,6 +153,7 @@ def build(concepts: list[dict], deadlines: list[dict], due_cards: int, open_mist
         n = max(1, min(4, pc["per_day"])) if pc["left"] else 0
         title = (f"Learn path: clear {n} topic{'s' if n != 1 else ''} in {f['module']}" if n
                  else f"Learn path: review {pc['reviews']} slipping topic{'s' if pc['reviews'] != 1 else ''} in {f['module']}")
+        on_path.add(f["module"])
         sessions.append({"id": f"{today}-path-{f['module']}", "kind": "path", "title": title, "minutes": 15 * max(1, n),
                          "module": f["module"], "href": "#/path",
                          "why": pc["say"] + (f" Next: {f['next']}." if f.get("next") else "")})
@@ -159,7 +161,7 @@ def build(concepts: list[dict], deadlines: list[dict], due_cards: int, open_mist
     # lecture's notes and doing its worksheet comes before practising topics from it
     seen_mod: set[str] = set()
     for lec in sorted(catchup, key=lambda l: (l.get("date") or "9999", l["name"])):
-        if len(seen_mod) >= 2 or lec["module"] in seen_mod:
+        if len(seen_mod) >= 2 or lec["module"] in seen_mod or lec["module"] in on_path:
             continue
         seen_mod.add(lec["module"])
         sessions.append({"id": f"{today}-catchup-{lec['name']}", "kind": "catchup", "title": f"Catch up: {lec['name']}",

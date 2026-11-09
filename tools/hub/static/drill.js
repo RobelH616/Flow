@@ -6,6 +6,7 @@
 const drTopic = (name) => { const c = CONCEPTS.find((x) => x.name === name); return c ? `<a href="#/topic?path=${encodeURIComponent(c.path)}">${esc(name)}</a>` : esc(name); };
 
 async function pageDrill() {
+  const mixed = +qs().get("mixed") || 0;
   const st = await api("/api/drill/status");
   const mods = st.modules.filter((m) => m.questions);
   let mod = store.get("drill-mod", "");
@@ -21,6 +22,7 @@ async function pageDrill() {
       ${mods.length ? "" : `<p class="small" style="margin-top:12px">No verified questions yet. Build the bank with <code>python tools/learner/generate.py --module "Mathematics A"</code> (it uses your Claude usage, so run it when you aren't studying).</p>`}</div>
     <div id="dr-q"></div>`;
   if (!mods.length) return;
+  if (mixed) drillRun("", "drill", { n: mixed, onDone: (got, n) => { $("#dr-q").innerHTML = `<div class="card"><h2>${got} of ${n}</h2><div class="row" style="gap:8px"><a class="btn primary" href="#/session">Back to today's session</a></div></div>`; } });
   $("#dr-mod").onchange = (e) => { mod = e.target.value; store.set("drill-mod", mod); };
   $("#dr-go").onclick = () => drillRun(mod, "drill");
   $("#dr-diag").onclick = () => drillRun(mod, "diagnostic");
@@ -38,7 +40,7 @@ async function drillRun(module, mode, opts = {}) {
     const q = qs[i];
     const t0 = Date.now();
     let pick = "", conf = "";
-    box.innerHTML = `<div class="card"><div class="small faint">${opts.topic ? esc(opts.topic) : mode === "diagnostic" ? "Placement test" : "Drill"} · question ${i + 1} of ${qs.length} · ${esc(module)}</div>
+    box.innerHTML = `<div class="card"><div class="small faint">${opts.topic ? esc(opts.topic) : mode === "diagnostic" ? "Placement test" : "Drill"} · question ${i + 1} of ${qs.length} · ${esc(q.module)}</div>
       <div id="dr-stem" style="margin:10px 0 14px"></div>
       <div id="dr-opts" style="display:grid;gap:8px">${Object.keys(q.options).map((k) => `<button class="dr-opt" data-k="${k}" style="text-align:left;white-space:normal;height:auto;padding:10px 12px"><b>${k}.</b> <span></span></button>`).join("")}</div>
       <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap"><span class="small faint">How sure are you?</span>
@@ -57,7 +59,7 @@ async function drillRun(module, mode, opts = {}) {
       $("#dr-check").disabled = true;
       $$(".dr-opt, #dr-conf button", box).forEach((b) => (b.disabled = true));
       let r;
-      try { r = await api("/api/drill/answer", { module, id: q.id, choice: pick, confidence: conf, seconds: (Date.now() - t0) / 1000, mode }); }
+      try { r = await api("/api/drill/answer", { module: q.module, id: q.id, choice: pick, confidence: conf, seconds: (Date.now() - t0) / 1000, mode }); }
       catch (e) { $("#dr-res").innerHTML = `<p class="small" style="color:var(--weak)">${esc(e.message)}</p>`; return; }
       got += r.correct ? 1 : 0;
       if (!r.correct) wrong.push(r.concepts[0]);
@@ -94,8 +96,9 @@ async function pagePath() {
   const mods = MODULES.map((m) => m.name);
   let mod = store.get("path-mod", "");
   if (!mods.includes(mod)) mod = mods[0];
-  view.innerHTML = `<div class="head"><h1>Learn path</h1><div class="row"><select id="lp-mod">${mods.map((m) => `<option ${m === mod ? "selected" : ""}>${esc(m)}</option>`).join("")}</select></div></div><div id="lp-body"></div><div id="dr-q"></div>`;
+  view.innerHTML = `<div class="head"><h1>Topics</h1><div class="row">${topicsViewToggle("path")}<select id="lp-mod">${mods.map((m) => `<option ${m === mod ? "selected" : ""}>${esc(m)}</option>`).join("")}</select></div></div><div id="lp-body"></div><div id="dr-q"></div>`;
   $("#lp-mod").onchange = (e) => { store.set("path-mod", e.target.value); pagePath(); };
+  wireTopicsView();
   const p = await api("/api/path?module=" + encodeURIComponent(mod));
   const by = Object.fromEntries(p.topics.map((t) => [t.name, t]));
   const nxt = by[p.next];
@@ -109,7 +112,7 @@ async function pagePath() {
       <p class="small muted" style="margin-top:0">Work through the topics in the order they were taught. A topic is <b>cleared</b> when at least 3 of your own unaided answers average 80% over your last five, and <b>secured</b> once you've also got it right on a second day. Answers given in a tutor chat don't count: the gate only opens on what you can do alone.</p>
       <div style="height:10px;border-radius:5px;background:var(--line, #ddd);overflow:hidden"><div style="height:100%;width:${p.total ? (100 * p.cleared) / p.total : 0}%;background:var(--strong)"></div></div>
       <p class="small" style="margin-bottom:0"><b>${p.cleared}</b> of ${p.total} topics cleared, ${p.secured} secured${p.reviews.length ? `, <b style="color:var(--weak)">${p.reviews.length} slipping</b>` : ""}. ${p.no_questions.length ? `${p.no_questions.length} topics have no verified questions yet.` : ""}</p>
-      ${p.pace ? `<p class="small" style="margin-bottom:0"><b>${esc(p.exam.name)}</b>, ${p.pace.days} days: ${esc(p.pace.say)}</p>` : `<p class="small faint" style="margin-bottom:0">No exam date recorded for this module, so there is no pace to show.</p>`}</div>
+      ${p.pace ? `<p class="small" style="margin-bottom:0"><b>${esc(p.exam.name)}</b>, ${p.pace.days} days: ${esc(p.pace.say)} <a href="#/schedule">Schedule</a></p>` : ""}</div>
     ${p.reviews.length ? `<div class="card"><h3 style="margin-top:0">Review before you forget</h3>${p.reviews.map((n) => `<div class="row" style="justify-content:space-between;margin:6px 0"><span>${drTopic(n)} <span class="small faint">cleared, not seen for a while</span></span>${gate(by[n])}</div>`).join("")}</div>` : ""}
     ${nxt ? `<div class="card"><div class="small faint">Next up</div><h2 style="margin:4px 0">${esc(nxt.name)}</h2>
         <p class="small">${nxt.answered ? `${nxt.right} of ${nxt.answered} right so far. To clear it: ${esc(nxt.need)}.` : "Read the topic first, then answer its gate questions without help."}</p>
