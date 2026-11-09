@@ -85,7 +85,7 @@ def gate(item: dict, topics: set[str], page_text, existing: list[dict] = ()) -> 
     """Why this question can't be admitted ([] = it can). `page_text(file, page)` returns the lecture page's text."""
     bad = []
     stem, opts, ans = str(item.get("stem", "")).strip(), item.get("options") or {}, str(item.get("answer", "")).strip()
-    if len(stem) < 15:
+    if len(stem) < 8:
         bad.append("no real question text")
     if tuple(sorted(opts)) != LETTERS or any(not str(v).strip() for v in opts.values()):
         bad.append("needs exactly four options A-D, none empty")

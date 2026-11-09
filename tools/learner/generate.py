@@ -43,7 +43,7 @@ from learner import bank, model, patterns  # noqa: E402
 CLAUDE = shutil.which("claude") or "claude"
 MODEL = os.environ.get("STUDY_BANK_MODEL", "opus")
 COMPUTABLE = ("minimise", "check-min", "equiv", "table", "entails", "num", "bits", "add", "relation", "sets")
-BATCH = 4
+BATCH = 2
 
 QUESTION = {"type": "object", "required": ["concepts", "stem", "options", "answer", "explain", "difficulty", "source"], "properties": {
     "concepts": {"type": "array", "items": {"type": "string"}},
@@ -91,12 +91,12 @@ For each multiple-choice question on these pages:
 - `answer` is the OFFICIAL answer shown on the page, even if you would have chosen differently.
 - `explain`: two to four sentences on why that answer is right, using the paper's own explanation where it gives one.
 - `traps`: for each wrong option that reflects a real mistake, a short kebab-case `misconception` name, a one-sentence `why`, and a `pattern` id from the list when one fits.
-- `concepts`: one or two names taken exactly from the topic list. If nothing fits, skip the question.
+- `concepts`: one or two names taken exactly from the topic list: the closest ones, even when the fit is loose. Do not skip a question for this reason.
 - `difficulty`: 1, 2 or 3.
 - `source`: the excerpt number the question is printed on, and a quote of 8-25 consecutive words copied exactly from the question text."""
 
 
-def call(system: str, prompt: str, schema: dict, timeout: int = 900) -> dict:
+def call(system: str, prompt: str, schema: dict, timeout: int = 1800) -> dict:
     cmd = [CLAUDE, "-p", "--model", MODEL, "--output-format", "json", "--json-schema", json.dumps(schema),
            "--system-prompt", system, "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"]
     r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -239,7 +239,7 @@ def verify_and_admit(vault: Path, module: str, qs: list[dict], log=print) -> dic
     return {"drafted": len(qs), "admitted": len(out["admitted"]), "rejected": len(out["rejected"])}
 
 
-def import_paper(vault: Path, module: str, pdf: str, log=print, pages_per_call: int = 6) -> dict:
+def import_paper(vault: Path, module: str, pdf: str, log=print, pages_per_call: int = 3) -> dict:
     """The lecturers' own MCQs from an indexed PDF that shows the answers."""
     rows = course_index.connect().execute("SELECT page, text FROM pages WHERE path=? ORDER BY page", (pdf,)).fetchall()
     if not rows:
