@@ -15,7 +15,7 @@ from pathlib import Path
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 VAULT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(VAULT / "tools"))
-from learner import events, model, patterns  # noqa: E402
+from learner import events, model, notes, patterns  # noqa: E402
 
 
 def current(vault: Path = VAULT, today: dt.date | None = None) -> dict:
@@ -23,6 +23,7 @@ def current(vault: Path = VAULT, today: dt.date | None = None) -> dict:
     m = model.build(vault, events.load(vault), today)
     m["patterns"] = patterns.recurring(vault)
     m["misconceptions"] = patterns.catalogue(vault)
+    m["how_they_learn"] = notes.text(vault, today)
     return m
 
 
@@ -61,6 +62,8 @@ def text(m: dict, module: str = "", limit: int = 10) -> str:
         lines.append("Mistakes they repeat across topics: " + "; ".join(
             f"{p['name']} x{p['count']} ({', '.join(p['topics'][:3])}{'; ' + str(p['open']) + ' still open' if p['open'] else ''})"
             for p in pats[:6]) + ".")
+    if m.get("how_they_learn"):
+        lines.append(m["how_they_learn"])
     if m.get("unmatched"):
         lines.append("Results filed under names with no topic note (fix the names): " + ", ".join(m["unmatched"][:8]) + ".")
     return "\n".join(lines)

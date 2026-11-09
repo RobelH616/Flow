@@ -56,6 +56,16 @@
 - **Rollback:** delete `Progress/learner/` (derived). The mistake-log change is in git (`mistakes.py recheck` re-applied the fixed rule to old records on 2026-11-10). No new packages were installed for any of this.
 - **DeepTutor** (HKUDS/DeepTutor v1.7.2, Apache-2.0) was read for design ideas on 2026-11-10. No code was copied. Ideas already reflected here: an evidence log the model can be rebuilt from, repeated practice in one sitting not multiplying retention, and not re-asking a question recently answered correctly.
 
+## Built from DeepTutor's designs (2026-11-10; HKUDS/DeepTutor v1.7.2, Apache-2.0, commit 60fb3bd)
+Designs only, rewritten for this hub; **no DeepTutor code is in this repository**, it is not a dependency and nothing runs it. Each piece reads and writes the learner model, not a memory of its own.
+| Here | DeepTutor design it follows | Files |
+|---|---|---|
+| Learn path (`#/path`): topics in teaching order, gate decided in code, next step computed from what's cleared, only unaided answers count | mastery path (`deeptutor/learning/policy.py`, `mastery.py`) | `tools/learner/path.py`, `/api/path`, `static/drill.js` |
+| Importing lecturer / own questions, through the same blind solve and gate | question-bank import (`docs-for-dev/PRACTICE.md`) | `generate.py --import-paper / --import-file` |
+| Evidence-cited observations about how the student learns | memory consolidation rules (`deeptutor/services/memory/prompts`) | `tools/learner/notes.py`, `Progress/learner/How I learn.md` |
+| Diagrams in answers | visualize capability (Mermaid only here) | `drawDiagrams` in `app.js`; mermaid 10.9.1 (MIT) from jsDelivr, loaded only when an answer has a diagram; remove the function to roll back |
+Not taken: its retrieval stack (ours cites exact pages and checks quotes), deep-solve (hands over full solutions), Manim/video/audio, chat-app companions.
+
 ## Flashcards: what was preserved, and how to roll back
 - Cards are still the `Question::Answer` lines under `#flashcards` in concept notes; `:::` makes a two-way card. The scheduler never edits notes.
 - Card id = hash(note path + question). Editing a question keeps its history when the answer is unchanged.

@@ -117,6 +117,33 @@ function renderMd(md, el) {
   el.innerHTML = html;
   el.classList.add("md");
   linkTimestamps(el);
+  drawDiagrams(el);
+}
+
+// ```mermaid blocks in tutor answers and notes become diagrams. The library (MIT, pinned) is fetched only the first
+// time a page actually contains one; if it can't load or a diagram doesn't parse, the code block stays as it is.
+let mermaidLoading = null;
+function drawDiagrams(el) {
+  const blocks = [...el.querySelectorAll("pre > code.language-mermaid")];
+  if (!blocks.length) return;
+  mermaidLoading = mermaidLoading || new Promise((ok, fail) => {
+    const s = document.createElement("script");
+    s.src = "https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js";
+    s.onload = () => { window.mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "neutral" }); ok(); };
+    s.onerror = fail;
+    document.head.appendChild(s);
+  });
+  mermaidLoading.then(async () => {
+    for (const code of blocks) {
+      try {
+        const { svg } = await window.mermaid.render("mmd" + Math.random().toString(36).slice(2), code.textContent);
+        const box = document.createElement("div");
+        box.className = "diagram"; box.style.cssText = "overflow-x:auto;margin:10px 0";
+        box.innerHTML = svg;
+        code.parentElement.replaceWith(box);
+      } catch { /* leave the code block */ }
+    }
+  }).catch(() => { mermaidLoading = null; });
 }
 
 // ---------------------------------------------------------------- YouTube: jump straight to the suggested moment
