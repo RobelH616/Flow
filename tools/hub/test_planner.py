@@ -108,3 +108,12 @@ def test_improving_mistakes_wait_two_days_before_the_next_retest():
     assert not any(s["kind"] == "mistakes" for s in plan([], mistakes=[m])["sessions"])
     m["retests"][0]["date"] = str(TODAY - dt.timedelta(days=2))
     assert any(s["kind"] == "mistakes" for s in plan([], mistakes=[m])["sessions"])
+
+
+def test_learn_path_session_for_a_dated_exam():
+    f = {"module": "Maths", "next": "Sets", "with_questions": 10,
+         "pace": {"days": 30, "left": 40, "per_day": 2, "reviews": 0, "say": "40 topics to clear in 23 days: 2 a day."}}
+    far = {"module": "CA", "next": "X", "with_questions": 5, "pace": {"days": 200, "left": 9, "per_day": 1, "reviews": 0, "say": "far"}}
+    done = {"module": "ST", "next": "", "with_questions": 5, "pace": {"days": 20, "left": 0, "per_day": 0, "reviews": 0, "say": "done"}}
+    s = [x for x in planner.build([], [], 0, [], set(), 120, set(), set(), TODAY, paths=[f, far, done])["sessions"] if x["kind"] == "path"]
+    assert [x["title"] for x in s] == ["Learn path: clear 2 topics in Maths"] and "Next: Sets" in s[0]["why"] and s[0]["minutes"] == 30

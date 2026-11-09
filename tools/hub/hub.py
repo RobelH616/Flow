@@ -67,6 +67,7 @@ import timetable  # noqa: E402  (the student's week, in Progress/Timetable.md)
 from learner import cli as learner_cli  # noqa: E402  (the learner model: mastery with uncertainty and forgetting)
 from learner import bank as question_bank  # noqa: E402  (verified questions, picked for the student, marked instantly)
 from learner import path as learn_path  # noqa: E402  (topics in teaching order, each behind an evidence gate)
+from learner import forecast as learn_forecast  # noqa: E402  (where they'd land today, and the pace to be ready)
 import careers  # noqa: E402  (interview practice and online tests for spring weeks / internships)
 
 for _s in (sys.stdout, sys.stderr):
@@ -2176,7 +2177,8 @@ def api_plan():
     plan = planner.build(concepts(), upcoming_deadlines(modules()), q["due"] + q["new"],
                          mistake_log.load(VAULT), recent_lectures(), int(st["settings"]["minutes"]),
                          set(day["done"]), set(day["skipped"]), dt.date.today(), results.load(VAULT),
-                         skill_map.summary(VAULT), catchup_lectures())
+                         skill_map.summary(VAULT), catchup_lectures(),
+                         paths=[f for f in forecasts() if f["pace"] and f["with_questions"]])
     return jsonify(plan)
 
 
@@ -3006,6 +3008,42 @@ def api_drill_start():
 _bank_jobs: dict[str, dict] = {}   # module -> {"topics": [...], "started": ts}: one question-writing run per module
 
 
+def module_path(module: str, m: dict | None = None, evidence=None) -> dict:
+    m = m or learner_model()
+    counts: dict[str, int] = {}
+    for i in question_bank.load(VAULT, module):
+        for c in i["concepts"]:
+            counts[c] = counts.get(c, 0) + 1
+    return learn_path.build(VAULT, module, m, learner_cli.events.load(VAULT) if evidence is None else evidence, counts)
+
+
+def exam_for(module: str, deadlines: list[dict]) -> dict | None:
+    """The module's next exam or test (not coursework), from the dates recorded in its _Overview.md."""
+    mine = [d for d in deadlines if d["module"] == module and d["days"] >= 0
+            and not re.search(r"coursework|assignment|formative", d["name"] or "", re.I)]
+    return mine[0] if mine else None
+
+
+def forecasts() -> list[dict]:
+    """Per module: where they'd land today (a range), and the pace to clear the path before the exam."""
+    m, evidence, deadlines = learner_model(), learner_cli.events.load(VAULT), upcoming_deadlines(modules())
+    out = []
+    for module in m["modules"]:
+        p = module_path(module, m, evidence)
+        exam = exam_for(module, deadlines)
+        out.append({"module": module, "exam": exam, "next": p["next"], "cleared": p["cleared"], "secured": p["secured"],
+                    "total": p["total"], "with_questions": p["total"] - len(p["no_questions"]),
+                    "forecast": learn_forecast.forecast(p, m["topics"]),
+                    "pace": learn_forecast.pace(p, dt.date.fromisoformat(exam["date"]) if exam else None)})
+    return out
+
+
+@app.get("/api/forecast")
+def api_forecast():
+    m = learner_model()
+    return jsonify({"modules": forecasts(), "patterns": m.get("patterns", []), "how": m.get("how_they_learn", "")})
+
+
 @app.get("/api/path")
 def api_path():
     """The learn path for a module: topics in teaching order with their gate state, and what's next."""
@@ -3013,12 +3051,11 @@ def api_path():
     m = learner_model()
     if module not in m["modules"]:
         abort(404, "No such module.")
-    counts: dict[str, int] = {}
-    for i in question_bank.load(VAULT, module):
-        for c in i["concepts"]:
-            counts[c] = counts.get(c, 0) + 1
-    out = learn_path.build(VAULT, module, m, learner_cli.events.load(VAULT), counts)
+    out = module_path(module, m)
     out["preparing"] = _bank_jobs.get(module, {}).get("topics", [])
+    exam = exam_for(module, upcoming_deadlines(modules()))
+    out["pace"] = learn_forecast.pace(out, dt.date.fromisoformat(exam["date"]) if exam else None)
+    out["exam"] = exam
     return jsonify(out)
 
 

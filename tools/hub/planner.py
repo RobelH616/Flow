@@ -113,7 +113,7 @@ def score(c: dict, deadlines: list[dict], blocks: dict[str, int], recent: set[st
 
 def build(concepts: list[dict], deadlines: list[dict], due_cards: int, open_mistakes: list[dict],
           recent_lectures: set[str], minutes: int, done: set[str], skipped: set[str], today: dt.date,
-          results: list[dict] = (), skills: list[dict] = (), catchup: list[dict] = ()) -> dict:
+          results: list[dict] = (), skills: list[dict] = (), catchup: list[dict] = (), paths: list[dict] = ()) -> dict:
     # confident but wrong (marked "sure", under half the marks): a hidden misconception worth going back to
     overconfident = {k for r in results if r.get("confidence") == "sure" and r["of"] and r["marks"] / r["of"] < 0.5
                      for k in r["concepts"]}
@@ -143,6 +143,18 @@ def build(concepts: list[dict], deadlines: list[dict], due_cards: int, open_mist
                              "minutes": 30, "module": d["module"], "href": "#/papers",
                              "why": f"{d['name']} is in {d['days']} day{'s' if d['days'] != 1 else ''}: answer questions in the real "
                                     "format and time limit, then mark them, rather than re-reading notes"})
+    # an exam with a date: today's share of the learn path, so the whole path is cleared a week before it
+    # (recomputed from what is left each day, so a missed day just raises the number)
+    for f in sorted(paths, key=lambda f: f["pace"]["days"])[:2]:
+        pc = f["pace"]
+        if pc["days"] > HORIZON or (not pc["left"] and not pc["reviews"]):
+            continue
+        n = max(1, min(4, pc["per_day"])) if pc["left"] else 0
+        title = (f"Learn path: clear {n} topic{'s' if n != 1 else ''} in {f['module']}" if n
+                 else f"Learn path: review {pc['reviews']} slipping topic{'s' if pc['reviews'] != 1 else ''} in {f['module']}")
+        sessions.append({"id": f"{today}-path-{f['module']}", "kind": "path", "title": title, "minutes": 15 * max(1, n),
+                         "module": f["module"], "href": "#/path",
+                         "why": pc["say"] + (f" Next: {f['next']}." if f.get("next") else "")})
     # lectures already given but not ticked Studied (oldest first, one per module, at most two a day): reading the
     # lecture's notes and doing its worksheet comes before practising topics from it
     seen_mod: set[str] = set()

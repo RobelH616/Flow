@@ -1065,6 +1065,31 @@ async function pageMistakes() {
 
 // ---------------------------------------------------------------- Progress (exam analytics from marked answers only)
 const FEW = 5;   // below this many answers a percentage is shown but flagged as a small sample
+// Where you'd land today, per module, as a range (tools/learner/forecast.py), with the mistakes you repeat across topics.
+async function drawForecast(mod) {
+  let box = $("#p-forecast");
+  if (!box) { box = document.createElement("div"); box.id = "p-forecast"; $("#p-body").before(box); }
+  let f;
+  try { f = await api("/api/forecast"); } catch { return; }
+  const mods = f.modules.filter((x) => !mod || x.module === mod);
+  const one = (x) => {
+    const fc = x.forecast;
+    const range = fc.tested ? `<div style="position:relative;height:10px;border-radius:5px;background:var(--line, #ddd);margin:8px 0">
+        <div style="position:absolute;left:${fc.low}%;width:${Math.max(1, fc.high - fc.low)}%;height:100%;border-radius:5px;background:var(--${fc.mid >= 70 ? "strong" : fc.mid >= 50 ? "shaky" : "weak"})"></div>
+        <div title="70%: a First" style="position:absolute;left:70%;top:-3px;width:2px;height:16px;background:currentColor;opacity:.5"></div></div>` : "";
+    return `<div class="card"><div class="row" style="justify-content:space-between"><b>${esc(x.module)}</b><a class="small" href="#/path" onclick="store.set('path-mod', ${esc(JSON.stringify(x.module))})">Learn path</a></div>
+      ${fc.tested ? `<div class="stat" style="margin-top:6px">${fc.low}–${fc.high}%</div>${range}
+          <div class="small ${fc.enough ? "" : "muted"}">If the exam were today. ${fc.enough ? "" : `<b>Too little tested to trust this</b>: `}${fc.tested} of ${fc.topics} topics have evidence (${fc.on_tested}% on those). The low end assumes untested topics score at chance.</div>`
+        : `<div class="small muted" style="margin-top:6px">Nothing tested yet, so there is no forecast. Take the placement test on the Drill page.</div>`}
+      <div class="small" style="margin-top:6px">${x.cleared} of ${x.total} topics cleared, ${x.secured} secured.${x.pace ? ` ${esc(x.pace.say)}` : " No exam date recorded."}</div>
+      ${(fc.costing || []).length ? `<div class="small faint" style="margin-top:4px">Costing most: ${fc.costing.map(esc).join(", ")}</div>` : ""}</div>`;
+  };
+  const pats = f.patterns.filter((p) => !mod || p.modules.includes(mod));
+  box.innerHTML = `<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-bottom:14px">${mods.map(one).join("")}</div>
+    ${pats.length ? `<div class="card" style="margin-bottom:14px"><h2>Mistakes you repeat across topics</h2>${pats.map((p) => `<div class="small" style="margin:6px 0"><b>${esc(p.name)}</b> (${esc(p.what)}): ${p.count} times, ${p.open} still open. <span class="faint">${p.topics.map(esc).join(", ")}</span></div>`).join("")}
+      <p class="small muted" style="margin-bottom:0">Drill questions are picked to catch these. A pattern closes when its mistakes are fixed on two separate days.</p></div>` : ""}`;
+}
+
 async function pageProgress() {
   const mod = store.get("progress-mod", "");
   view.innerHTML = `<div class="head"><h1>Progress</h1><select id="p-mod">${moduleOptions(mod)}</select></div>
@@ -1072,6 +1097,7 @@ async function pageProgress() {
   const draw = async () => {
     const m = $("#p-mod").value; store.set("progress-mod", m);
     const a = await api(`/api/analytics${m ? "?module=" + encodeURIComponent(m) : ""}`);
+    drawForecast(m);
     if (!a.n) { $("#p-body").innerHTML = '<div class="card empty">No marked answers yet. Do a paper or exam practice in the tutor and the numbers appear here.</div>'; return; }
     const tile = (label, v, sub) => `<div class="card stat-tile"><div class="small muted">${label}</div><div class="stat">${v === null || v === undefined ? "–" : v}</div><div class="small faint">${sub}</div></div>`;
     const rows = (obj, labelFn = (k) => k) => Object.entries(obj).sort((x, y) => (x[1].pct ?? 0) - (y[1].pct ?? 0)).map(([k, v]) => `
