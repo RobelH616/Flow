@@ -64,9 +64,15 @@ def similar(a: str, b: str) -> float:
     return len(A & B) / len(A | B) if A and B else 0.0
 
 
+def squash(text: str) -> str:
+    """Letters and digits only: PDF text loses and gains spaces ("orsurjectivefunctions"), so spacing can't count."""
+    text = str(text).replace("ﬁ", "fi").replace("ﬂ", "fl")
+    return re.sub(r"[\W_]+", "", text.lower())
+
+
 def quote_found(quote: str, page: str) -> bool:
-    q, p = norm(quote), norm(page)
-    return len(q.split()) >= 4 and q in p
+    q = squash(quote)
+    return len(q) >= 20 and q in squash(page)
 
 
 # ---------------------------------------------------------------- the gate
@@ -95,7 +101,7 @@ def gate(item: dict, topics: set[str], page_text, existing: list[dict] = ()) -> 
     src = item.get("source") or {}
     if not (src.get("file") and src.get("quote")):
         bad.append("no lecture source")
-    elif not quote_found(src["quote"], page_text(src["file"], src.get("page") or 1) or ""):
+    elif not quote_found(src["quote"], page_text(src.get("path") or src["file"], src.get("page") or 1) or ""):
         bad.append(f"quote not found on {src['file']} p.{src.get('page')}")
     v = item.get("verification") or {}
     solves = [s for s in v.get("solves") or [] if s.get("answer")]

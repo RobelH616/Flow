@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from learner import bank, events, model  # noqa: E402
+from learner import bank, events, generate, model  # noqa: E402
 
 TODAY = dt.date.today()
 PAGE = "A set is an unordered collection of distinct elements. A relation R on A is reflexive if (a, a) is in R for every a in A."
@@ -161,3 +161,38 @@ def test_marking_logs_the_result_diagnoses_the_trap_and_never_leaks_the_answer_f
     assert bank.alive_labels(v) == {"sets-are-ordered"}
     r2 = bank.mark(v, "Maths", item["id"], "B")
     assert r2["correct"] and len(bank.history([json.loads(x) for x in (v / "Progress" / "results.jsonl").read_text(encoding="utf-8").splitlines()], "Maths")[item["id"]]) == 2
+
+
+# ---------------------------------------------------------------- the generation pipeline (model calls faked)
+def test_quotes_match_despite_pdf_spacing():
+    assert bank.quote_found("A function f: A → B is surjective iff", "Definition:“Onto” orsurjectivefunctions\nA functionf:A→Bis surjective iff∀b∈B")
+    assert not bank.quote_found("is surjective", "A function is surjective iff")       # too short to prove anything
+
+
+def test_blind_solve_never_sees_the_answer_and_unsure_counts_as_disagreement():
+    a, b, c = q(), q(stem="Second question about reflexive relations on a set?"), q(stem="Third question that nobody answers at all?")
+    for x in (a, b, c):
+        x["verification"] = {}
+    seen = {}
+
+    def fake(system, prompt, schema):
+        seen["prompt"] = prompt
+        return {"answers": [{"n": 1, "answer": "b", "sure": True}, {"n": 2, "answer": "B", "sure": False, "problem": "A and B both hold"}]}
+
+    generate.solve_blind("Maths", [a, b, c], [{"file": "07-sets.pdf", "page": 3, "text": PAGE}], caller=fake)
+    assert "Sets are unordered." not in seen["prompt"] and '"answer"' not in seen["prompt"] and "It equals {3, 2, 1}" in seen["prompt"]
+    assert [x["verification"]["solves"][0]["answer"] for x in (a, b, c)] == ["B", "?", "?"]
+    assert bank.gate(a, TOPICS, page_text) == []
+    assert any("disagreed" in r for r in bank.gate(b, TOPICS, page_text)) and any("disagreed" in r for r in bank.gate(c, TOPICS, page_text))
+
+
+def test_compute_runs_only_known_checkers_and_feeds_the_gate():
+    good = q(solves=()) | {"compute": {"args": ["sets", "A={1,2}", "B={2,4}", "--expr", "A ∩ B"], "expect": "{2}"}}
+    generate.compute(good, runner=lambda args: "A ∩ B = {2}\n")
+    assert "compute" not in good and bank.gate(good, TOPICS, page_text) == []
+    wrong = q(solves=()) | {"compute": {"args": ["sets", "A={1,2}", "B={2,4}", "--expr", "A ∩ B"], "expect": "{1}"}}
+    generate.compute(wrong, runner=lambda args: "A ∩ B = {2}\n")
+    assert any("computed result" in r for r in bank.gate(wrong, TOPICS, page_text))
+    evil = q() | {"compute": {"args": ["rm", "-rf", "/"], "expect": "x"}}
+    generate.compute(evil, runner=lambda args: 1 / 0)                                  # never run: not a known checker
+    assert "computed" not in evil["verification"]
