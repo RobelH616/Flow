@@ -189,6 +189,8 @@ def want(item: dict, model: dict, alive: set[str], hist: list[dict], today: dt.d
     score *= {0: 1.0, 1: 0.6, 2: 0.3}[abs(item.get("difficulty", 2) - target)]
     if hist and hist[-1]["marks"] < hist[-1]["of"]:
         score += 0.25                      # got it wrong last time
+    if item.get("origin") == "lecturer":
+        score += 0.15                      # the examiners' own question: the truest sample of the exam
     return max(score, 0.01)
 
 

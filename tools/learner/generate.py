@@ -12,6 +12,13 @@
     python tools/learner/generate.py --module "Mathematics A" [--topics "Sets;Relations"] [--per-topic 3] [--max-topics 8]
     python tools/learner/generate.py --status            how many verified questions each module and topic has
 
+Bringing in questions that already exist (they go through the same blind solve and gate; nothing is trusted on sight):
+    python tools/learner/generate.py --module "Software Tools" --import-paper "Modules/Software Tools/Sources/Exams/tb1-example-answers.pdf"
+        the lecturers' own multiple-choice questions, transcribed from an indexed PDF that shows the answers
+    python tools/learner/generate.py --module "Mathematics A" --import-file my_questions.json
+        your own: a JSON list of {"stem", "options": {"A".."D"}, "answer", "explain", "concepts": [...], "difficulty",
+        "source": {"file" or "path", "page", "quote"}}  (the idea of importing a question file is from DeepTutor)
+
 Uses the Claude subscription like every hub job (never an API key). Run it when you aren't studying: a batch of
 4 topics is two Opus calls.
 """
@@ -73,6 +80,20 @@ Work each question through yourself before writing it down, and discard any wher
 SOLVE_SYSTEM = """You are sitting a multiple-choice exam. For each numbered question, work it out carefully from the lecture excerpts provided (use their definitions and notation) and choose one option.
 
 Set `sure` to false if two options both seem defensible, none seems right, the question is ambiguous, or it cannot be answered from the excerpts, and say what the problem is in `problem`. Do not guess to be agreeable: flagging a flawed question is the more useful answer."""
+
+
+IMPORT_SYSTEM = """You transcribe multiple-choice questions from a university exam paper into structured form, for one student's practice bank.
+
+You are given numbered excerpts (pages of the paper, which show the official answers) and the list of the unit's topic names.
+
+For each multiple-choice question on these pages:
+- Copy the question text and options exactly as printed, keeping code and notation. Keep options A-D only; leave out an option such as "I do not want any marks". Skip any question that does not have exactly one official answer among A-D, or that depends on a figure you cannot see.
+- `answer` is the OFFICIAL answer shown on the page, even if you would have chosen differently.
+- `explain`: two to four sentences on why that answer is right, using the paper's own explanation where it gives one.
+- `traps`: for each wrong option that reflects a real mistake, a short kebab-case `misconception` name, a one-sentence `why`, and a `pattern` id from the list when one fits.
+- `concepts`: one or two names taken exactly from the topic list. If nothing fits, skip the question.
+- `difficulty`: 1, 2 or 3.
+- `source`: the excerpt number the question is printed on, and a quote of 8-25 consecutive words copied exactly from the question text."""
 
 
 def call(system: str, prompt: str, schema: dict, timeout: int = 900) -> dict:
@@ -158,13 +179,13 @@ def compute(q: dict, runner=None) -> None:
     q.setdefault("verification", {})["computed"] = {"cmd": args, "expect": c["expect"], "output": output[:2000]}
 
 
-def solve_blind(module: str, qs: list[dict], hits: list[dict], caller=call) -> None:
+def solve_blind(module: str, qs: list[dict], hits: list[dict], caller=None) -> None:
     """A second, separate attempt that never sees the answers. Unsure = disagree."""
     if not qs:
         return
     body = "\n\n".join(f"Question {i}:\n{q['stem']}\n" + "\n".join(f"{k}. {q['options'][k]}" for k in bank.LETTERS)
                        for i, q in enumerate(qs, 1))
-    data = caller(SOLVE_SYSTEM, f"Unit: {module}\n\n{body}\n\nLecture excerpts:\n{excerpts(hits)}", SOLVE_SCHEMA)
+    data = (caller or call)(SOLVE_SYSTEM, f"Unit: {module}\n\n{body}\n\nLecture excerpts:\n{excerpts(hits)}", SOLVE_SCHEMA)
     got = {a.get("n"): a for a in data.get("answers", [])}
     for i, q in enumerate(qs, 1):
         a = got.get(i)
@@ -201,6 +222,64 @@ def run(vault: Path, module: str, topics: list[str], per_topic: int = 3, log=pri
     return total
 
 
+def verify_and_admit(vault: Path, module: str, qs: list[dict], log=print) -> dict:
+    """The shared second half of every route into the bank: computed check, blind second solve (reading the lecture
+    pages for the questions' topics, never the page the answers are on), then the gate."""
+    names = set(model.graph(vault))
+    qs = [q for q in qs if q.get("concepts")]
+    for q in qs:
+        compute(q)
+    for i in range(0, len(qs), 10):
+        part = qs[i:i + 10]
+        solve_blind(module, part, pages_for(module, sorted({c for q in part for c in q["concepts"]})[:8], 2))
+    out = bank.admit(vault, module, qs, names, page_text)
+    log(f"  checked {len(qs)}, admitted {len(out['admitted'])}, rejected {len(out['rejected'])}")
+    for q, why in out["rejected"]:
+        log(f"    rejected: {q.get('stem', '')[:70]}... ({'; '.join(why)[:160]})")
+    return {"drafted": len(qs), "admitted": len(out["admitted"]), "rejected": len(out["rejected"])}
+
+
+def import_paper(vault: Path, module: str, pdf: str, log=print, pages_per_call: int = 6) -> dict:
+    """The lecturers' own MCQs from an indexed PDF that shows the answers."""
+    rows = course_index.connect().execute("SELECT page, text FROM pages WHERE path=? ORDER BY page", (pdf,)).fetchall()
+    if not rows:
+        raise SystemExit(f"{pdf} is not in the page index (use the path shown by tools/course_index.py)")
+    topics = sorted(n for n, t in model.graph(vault).items() if t["module"] == module)
+    total = {"drafted": 0, "admitted": 0, "rejected": 0}
+    for i in range(0, len(rows), pages_per_call):
+        hits = [{"path": pdf, "file": Path(pdf).name, "page": pg, "text": text} for pg, text in rows[i:i + pages_per_call]]
+        log(f"{Path(pdf).name} p.{hits[0]['page']}-{hits[-1]['page']}")
+        prompt = (f"Unit: {module}\nTopic names: {'; '.join(topics)}\nPattern ids: {', '.join(patterns.PATTERNS)}\n\n"
+                  f"Pages:\n{excerpts(hits)}")
+        try:
+            qs = []
+            for q in call(IMPORT_SYSTEM, prompt, DRAFT_SCHEMA).get("questions", []):
+                n = (q.get("source") or {}).get("excerpt", 0)
+                if 1 <= n <= len(hits):
+                    q["source"] = {"path": pdf, "file": Path(pdf).name, "page": hits[n - 1]["page"], "quote": q["source"].get("quote", "")}
+                    q["origin"] = "lecturer"
+                    q.pop("compute", None)
+                    qs.append(q)
+            got = verify_and_admit(vault, module, qs, log)
+        except (RuntimeError, ValueError, AttributeError, subprocess.TimeoutExpired, OSError) as e:
+            log(f"  stopped: {e}")
+            break
+        for k in total:
+            total[k] += got[k]
+    return total
+
+
+def import_file(vault: Path, module: str, file: Path, log=print) -> dict:
+    """The student's own questions from a JSON list. Anything already carrying a verification record is ignored:
+    the checks are redone here."""
+    qs = json.loads(Path(file).read_text(encoding="utf-8"))
+    for q in qs:
+        q.pop("verification", None)
+        q["origin"] = "imported"
+        q.setdefault("difficulty", 2)
+    return verify_and_admit(vault, module, qs, log)
+
+
 def status(vault: Path) -> dict:
     g = model.graph(vault)
     out = {}
@@ -229,8 +308,14 @@ if __name__ == "__main__":
     ap.add_argument("--per-topic", type=int, default=3)
     ap.add_argument("--max-topics", type=int, default=8)
     ap.add_argument("--status", action="store_true")
+    ap.add_argument("--import-paper", default="", help="vault-relative path of an indexed PDF that shows the answers")
+    ap.add_argument("--import-file", default="", help="a JSON list of your own questions")
     a = ap.parse_args()
-    if a.status or not a.module:
+    if a.module and a.import_paper:
+        print(json.dumps(import_paper(VAULT, a.module, a.import_paper.replace("\\", "/"))))
+    elif a.module and a.import_file:
+        print(json.dumps(import_file(VAULT, a.module, Path(a.import_file))))
+    elif a.status or not a.module:
         for mod, s in status(VAULT).items():
             print(f"{mod}: {s['questions']} verified questions covering {s['covered']} of {s['topics']} topics")
     else:

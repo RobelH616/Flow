@@ -202,3 +202,24 @@ def test_compute_runs_only_known_checkers_and_feeds_the_gate():
     evil = q() | {"compute": {"args": ["rm", "-rf", "/"], "expect": "x"}}
     generate.compute(evil, runner=lambda args: 1 / 0)                                  # never run: not a known checker
     assert "computed" not in evil["verification"]
+
+
+def test_imported_questions_get_no_free_pass(tmp_path, monkeypatch):
+    v = vault(tmp_path)
+    mine = [q(solves=()) | {"verification": {"solves": [{"by": "me", "answer": "B"}]}},          # a self-declared check is thrown away
+            q(stem="Is the relation {(1,1),(2,2)} on {1,2} reflexive, and why exactly?", concepts=("Relations",), solves=())]
+    f = tmp_path / "mine.json"
+    f.write_text(json.dumps(mine), encoding="utf-8")
+    monkeypatch.setattr(generate, "pages_for", lambda module, topics, k=3: [{"file": "07-sets.pdf", "page": 3, "text": PAGE}])
+    monkeypatch.setattr(generate, "page_text", page_text)
+    monkeypatch.setattr(generate, "call", lambda s, p, sch: {"answers": [{"n": 1, "answer": "B", "sure": True}, {"n": 2, "answer": "C", "sure": True}]})
+    out = generate.import_file(v, "Maths", f, log=lambda *_: None)
+    assert out == {"drafted": 2, "admitted": 1, "rejected": 1}
+    saved = bank.load(v, "Maths")
+    assert saved[0]["origin"] == "imported" and saved[0]["verification"]["solves"][0]["by"].startswith("blind second solve")
+
+
+def test_lecturer_questions_are_preferred_a_little(tmp_path):
+    m = the_model(tmp_path, [])
+    it = items(1, 0)[0]
+    assert bank.want(it | {"origin": "lecturer"}, m, set(), [], TODAY) > bank.want(it, m, set(), [], TODAY)
