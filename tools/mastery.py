@@ -32,8 +32,10 @@ def note_path(vault: Path, concept: str) -> Path | None:
     return next(iter(vault.glob(f"Modules/*/Concepts/{concept}.md")), None)
 
 
-def update(vault: Path, concept: str, score: float, field: str = "mastery", today: dt.date | None = None) -> dict | None:
-    """Apply one attempt's score (0-100) to a concept note. Returns {old, new, band} or None if there's no note."""
+def update(vault: Path, concept: str, score: float, field: str = "mastery", today: dt.date | None = None,
+           absolute: bool = False) -> dict | None:
+    """Apply one attempt's score (0-100) to a concept note. Returns {old, new, band} or None if there's no note.
+    `absolute` writes the score as it is (the learner model's estimate) instead of blending it with the old value."""
     p = note_path(vault, concept)
     if not p:
         return None
@@ -57,7 +59,7 @@ def update(vault: Path, concept: str, score: float, field: str = "mastery", toda
             fm += f"\n{key}: {value}"
 
     old = _num(get(field))
-    new = round(score) if old is None else round(0.6 * old + 0.4 * score)
+    new = round(score) if old is None or absolute else round(0.6 * old + 0.4 * score)
     put(field, new)
     put("tested", int(_num(get("tested")) or 0) + 1)
     put("last_tested", (today or dt.date.today()).isoformat())

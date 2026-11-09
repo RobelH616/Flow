@@ -22,7 +22,7 @@ from pathlib import Path
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 VAULT = Path(__file__).resolve().parents[1]
 DB = VAULT / ".hub" / "vault_index.sqlite"
-SKIP = {"Sources", ".schemes", ".tests", ".obsidian", ".git", ".hub", ".bin", "Whiteboards", "Templates", ".nlm",
+SKIP = {"Sources", ".schemes", ".bank", ".tests", ".obsidian", ".git", ".hub", ".bin", "Whiteboards", "Templates", ".nlm",
         "node_modules", ".cache", "Past Papers"}
 LINK = re.compile(r"\[\[([^\]|#]+)")
 STOP = set("the a an and or of to in on for is are was be what how why when which with from that this it its as by at "
