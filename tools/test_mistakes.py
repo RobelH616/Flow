@@ -1,9 +1,17 @@
 """Run: uvx pytest -q tools/test_mistakes.py"""
+import datetime as dt
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import mistakes  # noqa: E402
+from learner import patterns  # noqa: E402
+
+D0 = dt.date(2026, 11, 2)
+
+
+def day(n):
+    return D0 + dt.timedelta(days=n)
 
 NOTE = "# Two's Complement\n\n## Gaps\n-\n\n## Flashcards\n#flashcards\n"
 
@@ -40,20 +48,79 @@ def test_unrelated_mistake_same_category_is_not_a_repeat(tmp_path):
     assert other["repeats"] == 0
 
 
-def test_two_correct_retests_fix_it_and_remove_the_gap(tmp_path):
+def test_correct_retests_on_two_separate_days_fix_it_and_remove_the_gap(tmp_path):
     n = vault(tmp_path)
-    m = mistakes.add(tmp_path, "Two's Complement", "Negate 0101", "1010", "1011", "method", why="forgot to add 1")
-    assert mistakes.result(tmp_path, m["id"], True)["status"] == "improving"
-    assert mistakes.result(tmp_path, m["id"], True)["status"] == "fixed"
+    m = mistakes.add(tmp_path, "Two's Complement", "Negate 0101", "1010", "1011", "method", why="forgot to add 1", today=D0)
+    assert mistakes.result(tmp_path, m["id"], True, today=day(1))["status"] == "improving"
+    assert mistakes.result(tmp_path, m["id"], True, today=day(3))["status"] == "fixed"
     assert m["summary"] not in n.read_text(encoding="utf-8")
     assert "## Gaps\n-\n" in n.read_text(encoding="utf-8")
 
 
+def test_right_twice_in_the_same_sitting_is_not_fixed(tmp_path):
+    n = vault(tmp_path)
+    m = mistakes.add(tmp_path, "Two's Complement", "Negate 0101", "1010", "1011", "method", today=D0)
+    mistakes.result(tmp_path, m["id"], True, today=D0)
+    got = mistakes.result(tmp_path, m["id"], True, today=D0)
+    assert got["status"] == "improving" and got["correct_retests"] == 2
+    assert m["summary"] in n.read_text(encoding="utf-8")
+    assert not mistakes.retest_due(got, D0) and not mistakes.retest_due(got, day(1)) and mistakes.retest_due(got, day(2))
+    assert mistakes.result(tmp_path, m["id"], True, today=day(2))["status"] == "fixed"
+
+
 def test_wrong_retest_resets_progress(tmp_path):
     vault(tmp_path)
-    m = mistakes.add(tmp_path, "Two's Complement", "Negate 0101", "1010", "1011", "method")
-    mistakes.result(tmp_path, m["id"], True)
-    assert mistakes.result(tmp_path, m["id"], False)["status"] == "open"
+    m = mistakes.add(tmp_path, "Two's Complement", "Negate 0101", "1010", "1011", "method", today=D0)
+    mistakes.result(tmp_path, m["id"], True, today=day(1))
+    got = mistakes.result(tmp_path, m["id"], False, today=day(3))
+    assert got["status"] == "open" and got["correct_retests"] == 0
+    mistakes.result(tmp_path, m["id"], True, today=day(4))          # the two days now count from the wrong retest
+    assert mistakes.result(tmp_path, m["id"], True, today=day(4))["status"] == "improving"
+    assert mistakes.result(tmp_path, m["id"], True, today=day(5))["status"] == "fixed"
+
+
+def test_recheck_reopens_mistakes_fixed_in_one_sitting(tmp_path):
+    n = vault(tmp_path)
+    m = mistakes.add(tmp_path, "Two's Complement", "Negate 0101", "1010", "1011", "method", today=D0)
+    items = mistakes.load(tmp_path)
+    items[0] |= {"status": "fixed", "correct_retests": 2, "retests": [{"date": str(D0), "correct": True, "note": ""}] * 2}
+    del items[0]["pattern"]                                         # an old record, from before patterns existed
+    mistakes.save(tmp_path, items)
+    n.write_text(NOTE, encoding="utf-8")
+    assert [x["status"] for x in mistakes.recheck(tmp_path)] == ["improving"]
+    assert m["summary"] in n.read_text(encoding="utf-8") and "pattern" in mistakes.load(tmp_path)[0]
+    assert mistakes.recheck(tmp_path) == []
+
+
+def test_same_misconception_in_another_topic_is_a_repeat_and_a_fixed_one_coming_back_is_a_relapse(tmp_path):
+    vault(tmp_path)
+    (tmp_path / "Modules" / "CA" / "Concepts" / "Overflow.md").write_text(NOTE, encoding="utf-8")
+    a = mistakes.add(tmp_path, "Two's Complement", "Is 0111+0001 an overflow?", "No", "Yes", "concept",
+                     why="used the carry-out", misconception="Carry-out means overflow", today=D0)
+    assert a["misconception"] == "carry-out-means-overflow" and not a["relapse"]
+    mistakes.result(tmp_path, a["id"], True, today=day(1))
+    mistakes.result(tmp_path, a["id"], True, today=day(3))
+    b = mistakes.add(tmp_path, "Overflow", "When does unsigned addition overflow vs signed?", "same rule", "different rules",
+                     "concept", misconception="carry-out-means-overflow", today=day(9))
+    assert b["repeats"] == 1 and b["relapse"] and mistakes.load(tmp_path)[0]["relapsed"] == str(day(9))
+    cat = patterns.catalogue(tmp_path)["carry-out-means-overflow"]
+    assert cat["count"] == 2 and cat["open"] == 1 and cat["topics"] == ["Two's Complement", "Overflow"]
+
+
+def test_patterns_are_guessed_conservatively_and_recur_across_topics(tmp_path):
+    vault(tmp_path)
+    (tmp_path / "Modules" / "CA" / "Concepts" / "Sequences.md").write_text(NOTE, encoding="utf-8")
+    a = mistakes.add(tmp_path, "Sequences", "B=<5,6,7>: write B_{1,...,2}", "6,7", "<6,7>", "notation",
+                     why="wrote bare values without angle brackets")
+    b = mistakes.add(tmp_path, "Two's Complement", "Write -3 in 4 bits", "1101b", "1101", "concept", why="used the wrong notation for binary")
+    c = mistakes.add(tmp_path, "Two's Complement", "What is the range?", "-7..7", "-8..7", "concept", why="thought zero has two forms")
+    d = mistakes.add(tmp_path, "Sequences", "Index of the last element of a length-n sequence?", "n", "n-1", "concept",
+                     why="x", pattern="Off by one")
+    assert (a["pattern"], b["pattern"], c["pattern"], d["pattern"]) == ("notation", "notation", "", "off-by-one")
+    rec = patterns.recurring(tmp_path)
+    assert [(p["id"], p["count"], p["topics"]) for p in rec] == [("notation", 2, ["Sequences", "Two's Complement"])]
+    mistakes.card_miss(tmp_path, "Modules/CA/Concepts/Sequences.md", "q?", "a")     # a missed card is not a pattern
+    assert len(patterns.recurring(tmp_path)) == 1
 
 
 def test_make_card_appends_one_line(tmp_path):

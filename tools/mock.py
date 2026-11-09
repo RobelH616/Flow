@@ -3,7 +3,9 @@
 A mock paper `Papers/<M>/<paper>.md` comes with a machine-readable key `Papers/<M>/.schemes/<paper> - key.json`:
 
     {"scoring": {"correct": 1, "abstain": 0, "wrong": 0, "abstain_letter": "E", "penalty_if_confirmed": 1},
-     "questions": {"Q1": {"answer": "B", "concepts": ["Truth Tables"], "marks": 1, "explain": "one line, cited"},
+     "questions": {"Q1": {"answer": "B", "concepts": ["Truth Tables"], "marks": 1, "explain": "one line, cited",
+                          "traps": {"A": {"misconception": "implication-false-when-antecedent-false",
+                                          "why": "treats F -> T as false", "pattern": "confused-terms"}}},
                    "Q8": {"answer": "A,C,F", ...}}}          # "select each": all and only those letters
 
 `mark()` scores the answers saved in the paper, logs every question to results.jsonl (source "mock": unseen first
@@ -70,10 +72,16 @@ def mark(vault: Path, paper: Path, today: dt.date | None = None) -> dict:
             per_concept[c] = (a + got, b + of)
         if status == "wrong":
             for c in q.get("concepts", [])[:1]:
+                # a distractor written to catch a known misconception diagnoses the mistake without any marking job
+                trap = next((q.get("traps", {})[x] for x in sorted(mine) if x in q.get("traps", {})), {})
                 try:
-                    mistakes.add(vault, c, f"{paper.stem} {qid}", ",".join(sorted(mine)), ",".join(sorted(right)),
-                                 "concept", why="", source=f"[[{paper.stem}]]", module=module, confidence=conf,
-                                 summary=f"{paper.stem} {qid}: chose {','.join(sorted(mine))}, answer {','.join(sorted(right))}")
+                    mistakes.add(vault, c, q.get("question") or f"{paper.stem} {qid}", ",".join(sorted(mine)),
+                                 ",".join(sorted(right)), trap.get("category", "concept"), why=trap.get("why", ""),
+                                 source=f"[[{paper.stem}]]", module=module, confidence=conf,
+                                 pattern=trap.get("pattern", ""), misconception=trap.get("misconception", ""),
+                                 root_concept=trap.get("root_concept", ""),
+                                 summary=f"{paper.stem} {qid}: chose {','.join(sorted(mine))}, answer {','.join(sorted(right))}"
+                                         + (f" ({trap['why']})" if trap.get("why") else ""))
                 except Exception:
                     pass
     changes = [x for c, (a, b) in per_concept.items() if b and (x := mastery.update(vault, c, 100 * a / b, today=today))]
