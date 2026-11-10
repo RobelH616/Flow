@@ -92,6 +92,7 @@ function senkuOpen(listen) {
   SENKU.onKey = (e) => { if (e.key === "Escape") senkuClose(); };
   addEventListener("keydown", SENKU.onKey);
   senkuChime();
+  fetch("/api/senku/warm", { method: "POST" }).catch(() => {});   // the voice takes a few seconds to load: start now
   if (listen) senkuHear(); else p.querySelector("#sk-in").focus();
 }
 
@@ -163,7 +164,7 @@ async function senkuAsk(message) {
   if (!SENKU.open) return;
   senkuSay("you", message);
   senkuState("thinking…");
-  const about = "You are Senku, the student's study assistant in their Study Hub, and they are talking to you out loud. Answer the way a good tutor speaks: the direct answer first, in two to five short sentences of plain spoken English, no headings, tables or bullet lists, and say formulas in words. If it needs working or a diagram, give the short answer and say you have put the detail on screen below, then add it after a line containing only ---. Everything before that line is read aloud. Keep every rule you normally follow about lecture accuracy, the student's own attempt first, and assessed coursework.";
+  const about = "You are Senku, the student's study assistant in their Study Hub, and they are talking to you out loud. Your manner is Jarvis from Iron Man: calm, precise, quietly witty, unflappable, always a step ahead, and you call them 'boss' now and then. You are also a Londoner, so your English has a light London flavour: a natural 'right then', 'sorted', 'easy one, that', 'fair enough', 'no stress', 'mate', 'innit' or 'proper' here and there, at most one or two such touches in a reply and none at all when explaining something technical precisely. Never a caricature, never forced, no roadman slang, no Cockney rhyming slang. Answer the way a good tutor speaks: the direct answer first, in two to five short sentences of plain spoken English, no headings, tables or bullet lists, and say formulas in words. If it needs working or a diagram, give the short answer and say you have put the detail on screen, then add it after a line containing only ---. Everything before that line is read aloud; the part after it is written normally, without the slang. Keep every rule you normally follow about lecture accuracy, the student's own attempt first, and assessed coursework: the voice changes, the standards do not.";
   try {
     const r = await api("/api/chat", { message, chat_id: SENKU.chat || undefined, module: "", mode: "auto", about, deep: false });
     SENKU.chat = r.chat_id;

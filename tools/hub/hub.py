@@ -69,6 +69,7 @@ from learner import bank as question_bank  # noqa: E402  (verified questions, pi
 from learner import path as learn_path  # noqa: E402  (topics in teaching order, each behind an evidence gate)
 from learner import forecast as learn_forecast  # noqa: E402  (where they'd land today, and the pace to be ready)
 import focus as focus_mode  # noqa: E402  (Study Mode: committed focus sessions and emergency exits)
+import senku_voice  # noqa: E402  (Senku's spoken voice, made on this PC)
 import fetch_vendor  # noqa: E402  (the on-device vision library for Study Mode's camera check)
 import mimetypes  # noqa: E402
 
@@ -2300,6 +2301,26 @@ def api_focus_finish():
     row = focus_mode.finish(VAULT, how, reason)
     record("focus", focus_line(row), key=f"focus-{row['id']}")
     return jsonify({"session": row, "exits": focus_mode.exits(VAULT)})
+
+
+@app.post("/api/senku/warm")
+def api_senku_warm():
+    """Called when the Senku panel opens: start loading the voice so it is ready by the time there is a reply."""
+    try:
+        return jsonify({"ready": senku_voice.warm()})
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ready": False, "error": str(e)[:120]})
+
+
+@app.post("/api/senku/speak")
+def api_senku_speak():
+    """Senku's reply as speech (a British voice made on this PC by tools/senku_voice.py; nothing leaves it)."""
+    text = str((request.get_json(force=True) or {}).get("text", ""))
+    try:
+        data = senku_voice.speak(text)
+    except RuntimeError as e:
+        abort(503, str(e)[:200])      # the page then uses a voice installed on the PC instead
+    return app.response_class(data, mimetype="audio/wav")
 
 
 @app.post("/api/focus/settings")
