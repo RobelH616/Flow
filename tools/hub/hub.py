@@ -68,6 +68,13 @@ from learner import cli as learner_cli  # noqa: E402  (the learner model: master
 from learner import bank as question_bank  # noqa: E402  (verified questions, picked for the student, marked instantly)
 from learner import path as learn_path  # noqa: E402  (topics in teaching order, each behind an evidence gate)
 from learner import forecast as learn_forecast  # noqa: E402  (where they'd land today, and the pace to be ready)
+import focus as focus_mode  # noqa: E402  (Study Mode: committed focus sessions and emergency exits)
+import fetch_vendor  # noqa: E402  (the on-device vision library for Study Mode's camera check)
+import mimetypes  # noqa: E402
+
+mimetypes.add_type("text/javascript", ".mjs")    # Windows doesn't know these two, and the browser refuses to run
+mimetypes.add_type("application/wasm", ".wasm")  # a module or WebAssembly file served as anything else
+HUB_STARTED = time.time()
 import careers  # noqa: E402  (interview practice and online tests for spring weeks / internships)
 
 for _s in (sys.stdout, sys.stderr):
@@ -2196,6 +2203,113 @@ def catchup_lectures() -> list[dict]:
         out += [{"module": m["name"], "name": l["name"], "path": l["path"], "week": l["week"], "date": lecture_date(l),
                  "behind": len(behind)} for l in behind]
     return out
+
+
+# ---------------------------------------------------------------- Study Mode (tools/focus.py, static/focus.js)
+@app.get("/api/focus")
+def api_focus():
+    """Everything the page needs: the session in progress (after closing one a vanished page left behind), settings,
+    this month's exits, and today's plan as ready-made tasks."""
+    page = request.args.get("page", "")
+    recovered = focus_mode.recover(VAULT, page, HUB_STARTED) if page else None
+    if recovered:
+        record("focus", focus_line(recovered), key=f"focus-{recovered['id']}")
+    tasks = []
+    try:
+        st = planner.load_state(VAULT)
+        day = st["days"].get(str(dt.date.today()), {"done": [], "skipped": []})
+        plan = api_plan().get_json()
+        tasks = [{"text": s["title"], "plan_id": s["id"]} for s in plan["sessions"] if s["id"] not in day["done"] + day["skipped"]]
+    except Exception as e:  # noqa: BLE001  (Study Mode must open even if the plan can't be built)
+        print("focus plan:", e)
+    return jsonify({"current": focus_mode.current(VAULT), "settings": focus_mode.settings(VAULT), "exits": focus_mode.exits(VAULT),
+                    "recovered": recovered, "plan_tasks": tasks, "camera_ready": fetch_vendor.present(),
+                    "sounds": focus_mode.SOUNDS, "local": request.remote_addr in LOCAL_ADDRS})
+
+
+def focus_line(row: dict) -> str:
+    n = sum(row["distractions"].values())
+    how = {"complete": "finished", "emergency": "emergency exit", "over_limit": "exit over the monthly limit",
+           "force_quit": "window closed mid-session (an exit used)", "force_quit_over_limit": "window closed mid-session, no exits left",
+           "interrupted": "interrupted"}[row["end"]]
+    return (f"Study Mode: {row['focus_min']:g} min focused" + (f" of {row['planned_min']} planned" if row["planned_min"] else "")
+            + f", {n} distraction{'s' if n != 1 else ''}" + (f", {row['tasks_done']} task{'s' if row['tasks_done'] != 1 else ''} done" if row["tasks"] else "")
+            + f" ({how})")
+
+
+@app.post("/api/focus/start")
+def api_focus_start():
+    b = request.get_json(force=True) or {}
+    if request.remote_addr not in LOCAL_ADDRS:
+        abort(400, "Study Mode runs on the PC the hub is on.")
+    try:
+        cur = focus_mode.start(VAULT, b.get("end") or {}, str(b.get("page", "")), b.get("tasks") or [],
+                               calibration=b.get("calibration") or {}, camera=bool(b.get("camera")))
+    except ValueError as e:
+        abort(400, str(e))
+    return jsonify(cur)
+
+
+@app.post("/api/focus/beat")
+def api_focus_beat():
+    b = request.get_json(force=True) or {}
+    cur = focus_mode.beat(VAULT, str(b.get("page", "")), float(b.get("focus_s") or 0), float(b.get("break_s") or 0), str(b.get("phase", "")))
+    return jsonify({"current": cur})
+
+
+@app.post("/api/focus/distraction")
+def api_focus_distraction():
+    b = request.get_json(force=True) or {}
+    return jsonify({"current": focus_mode.distraction(VAULT, str(b.get("kind", "")), float(b.get("seconds") or 0))})
+
+
+@app.post("/api/focus/tick")
+def api_focus_tick():
+    b = request.get_json(force=True) or {}
+    cur = focus_mode.tick(VAULT, int(b.get("index", -1)), bool(b.get("done", True)))
+    if cur and 0 <= int(b.get("index", -1)) < len(cur["tasks"]):
+        t = cur["tasks"][int(b["index"])]
+        if t["plan_id"]:   # a task that came from Today's plan ticks the plan too
+            st = planner.load_state(VAULT)
+            day = st["days"].setdefault(str(dt.date.today()), {"done": [], "skipped": []})
+            if t["done"] and t["plan_id"] not in day["done"]:
+                day["done"].append(t["plan_id"])
+            elif not t["done"] and t["plan_id"] in day["done"]:
+                day["done"].remove(t["plan_id"])
+            planner.save_state(VAULT, st)
+    return jsonify({"current": cur})
+
+
+@app.post("/api/focus/finish")
+def api_focus_finish():
+    """how = complete (only once the time is served or every task is ticked) or emergency (needs a reason)."""
+    b = request.get_json(force=True) or {}
+    cur = focus_mode.current(VAULT)
+    if not cur:
+        abort(404, "No session is running.")
+    how, reason = str(b.get("how", "")), str(b.get("reason", "")).strip()
+    if how == "complete":
+        done = (cur["focus_s"] >= cur["end"]["minutes"] * 60 - 30) if cur["end"]["type"] == "duration" else all(t["done"] for t in cur["tasks"])
+        if not done:
+            abort(400, "The session isn't finished yet. Use the emergency exit if you have to stop.")
+    elif how == "emergency":
+        if len(reason) < 3:
+            abort(400, "Say why you are leaving.")
+    else:
+        abort(400, "how must be complete or emergency")
+    row = focus_mode.finish(VAULT, how, reason)
+    record("focus", focus_line(row), key=f"focus-{row['id']}")
+    return jsonify({"session": row, "exits": focus_mode.exits(VAULT)})
+
+
+@app.post("/api/focus/settings")
+def api_focus_settings():
+    return jsonify(focus_mode.save_settings(VAULT, request.get_json(force=True) or {}))
+
+
+@app.get("/api/focus/stats")
+def api_focus_stats():
+    return jsonify(focus_mode.stats(VAULT))
 
 
 @app.post("/api/plan/mark")
