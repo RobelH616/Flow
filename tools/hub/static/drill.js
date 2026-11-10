@@ -121,7 +121,9 @@ async function pagePath() {
     ${lectures.map((l) => `<div class="card"><h3 style="margin-top:0">${esc(l.name || "Other topics")}</h3>${l.topics.map((t) => `<div class="row" style="justify-content:space-between;gap:8px;margin:5px 0;flex-wrap:wrap">
         <span><span title="${PATH_STATE[t.state][0]}" style="display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:8px;background:${t.state === "new" ? "transparent" : PATH_STATE[t.state][1]};border:1.5px solid ${PATH_STATE[t.state][1]}"></span>${drTopic(t.name)}
           <span class="small faint">${PATH_STATE[t.state][0]}${t.answered ? ` · ${t.right}/${t.answered} right` : ""}${t.blocked_by.length ? ` · first clear ${esc(t.blocked_by[0])}` : ""}${t.questions ? "" : " · no questions yet"}</span></span>
-        ${t.name === p.next || t.blocked_by.length ? "" : t.questions ? `<button class="ghost small" data-gate="${esc(t.name)}">${t.state === "new" ? "Test out" : "Practise"}</button>` : ""}</div>`).join("")}</div>`).join("")}`;
+        ${t.name === p.next || t.blocked_by.length ? "" : t.questions ? `<button class="ghost small" data-gate="${esc(t.name)}">${t.state === "new" ? "Test out" : "Practise"}</button>` : ""}</div>`).join("")}
+        ${(p.sheets[l.name] || []).map((w) => `<div class="row" style="gap:8px;margin:8px 0 0;padding-top:8px;border-top:1px solid var(--line, #ddd);flex-wrap:wrap"><span class="small faint">Then do</span>
+          <a href="#/worksheet?path=${encodeURIComponent(w.path)}"><b>${esc(w.name)}</b></a><span class="small faint">${w.kind === "worksheet" ? "the lecturers' worksheet" : "lab / problem sheet"}${w.solutions ? " · solutions unlock after you try it" : ""}</span></div>`).join("")}</div>`).join("")}`;
   $$("[data-gate]").forEach((b) => (b.onclick = () => {
     $("#lp-body").style.display = "none";
     drillRun(mod, "drill", { topic: b.dataset.gate, n: 3, onDone: () => pagePath() });
