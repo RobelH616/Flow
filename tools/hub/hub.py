@@ -3093,6 +3093,9 @@ def api_path():
         abort(404, "No such module.")
     out = module_path(module, m)
     out["preparing"] = _bank_jobs.get(module, {}).get("topics", [])
+    # each lecture's worksheet, lab or problem sheet comes after its topics, as in the reading order
+    out["sheets"] = {name: ws for name in dict.fromkeys(r["lecture"] for r in out["topics"]) if name
+                     and (ws := worksheets_for(module, name))}
     exam = exam_for(module, upcoming_deadlines(modules()))
     out["pace"] = learn_forecast.pace(out, dt.date.fromisoformat(exam["date"]) if exam else None)
     out["exam"] = exam

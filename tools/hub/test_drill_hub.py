@@ -98,3 +98,4 @@ def test_mixed_drill_session_and_lecture_ticked_when_its_topics_clear(tmp_path, 
     assert "studied:" in lec.read_text(encoding="utf-8")                           # every testable topic of the lecture is cleared
     sched = {m["module"]: m for m in client.get("/api/schedule").get_json()["modules"]}
     assert sched["A"]["path"]["cleared"] == 1 and sched["A"]["path"]["total"] == 1
+    assert client.get("/api/path?module=A").get_json()["sheets"] == {}       # no worksheet files in this vault
