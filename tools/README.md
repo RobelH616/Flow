@@ -47,6 +47,20 @@
 | Projects (editor, sandboxed run with NumPy/Matplotlib, milestones, mentor chat) | `tools/projects.py`, `pageProject`, `/api/project*` | `Projects/<slug>/` |
 | Claude usage meter | `note_usage()` in `hub.py`, `/api/usage` | `.hub/usage.jsonl` |
 
+## Study Mode (2026-11-11)
+Start it from **Today**. You commit to a time or a checklist; the hub goes full screen, breaks come round on a timer (50/10 by default), and an alarm (sound + flashing screen) starts after a grace period if you leave the window, leave full screen, leave your desk, look away, or a phone is in view. Three emergency exits a calendar month (hold the button three seconds and say why); with none left you can still leave and it is logged as over the limit.
+| Part | Where |
+|---|---|
+| Sessions, exits, month reset, force-quit detection, stats, settings | `tools/focus.py`; data in `.hub/focus/` (`sessions.jsonl`, `current.json`, `settings.json`, `lock.json`): the hub's own data, not vault notes |
+| Decisions (what counts as writing vs a phone, grace period, smoothing, head pose) | `tools/hub/static/focus_logic.js`, tested against recorded readings in `tools/hub/focus_cases.json` (`node tools/hub/focus_cases_run.js`) |
+| Page: start dialog, calibration, session bar, breaks, leave detection, alarm, exit, cards on Today and Progress | `tools/hub/static/focus.js`, `/api/focus*` |
+| Camera check | MediaPipe Tasks Vision 0.10.14 (Apache-2.0): face landmarker + EfficientDet-Lite0 phone detector, 29 MB in `tools/hub/static/vendor/mediapipe/` (not in git; `python tools/hub/fetch_vendor.py` re-downloads the pinned files). Runs in the page; frames are analysed and dropped; only counts and durations are sent to the hub |
+| Window held on top, Alt+Tab / Windows key / Alt+F4 blocked during focus | `tools/hub/StudyHub.ahk` reads `.hub/focus/lock.json`; honoured only while under 15 s old, so it fails open. Ctrl+Alt+Shift+Q releases it for two minutes. Turn it off with "Keep the window on top…" in the start dialog |
+- **Not prevented, only recorded:** closing the window mid-session (next time the hub opens it costs an exit, or is logged over the limit); Ctrl+Alt+Del; unplugging the camera (the check then says "no face").
+- **Known limits:** a phone held below the camera's view looks like writing (the optional "glance" setting requires a look at the screen every N minutes while writing); the detection has been tested on recorded readings and with a synthetic camera, not on a real face, so the first sessions are the calibration; the key block itself was validated but not exercised key by key; PC only.
+- Focus time shows in stats and on Today, and ticking a task that came from Today's plan ticks the plan. It does **not** change mastery: that still comes only from marked answers.
+- **Rollback:** delete `.hub/focus/` (history), `tools/hub/static/vendor/` (library), and the Study Mode block at the end of `StudyHub.ahk`.
+
 ## Forecast and pace (2026-11-10)
 - `tools/learner/forecast.py`, `/api/forecast`, top of the Progress page. Per module, "if the exam were today" is a range: the low end puts untested topics at chance (25%) and tested ones at the bottom of their range; the high end assumes untested topics go as well as tested ones at the top of theirs. Under 50% of topics tested it says the number can't be trusted yet.
 - Pace = topics left on the learn path / days until the module's next exam or test, keeping the last 7 days for mocks. It is recomputed from what is left each day, and appears on the Learn path page and as a "Learn path" session in Today's plan. Exam dates come only from `deadlines:` in each `_Overview.md` (coursework and formatives are ignored for pace).

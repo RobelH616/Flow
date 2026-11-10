@@ -2632,6 +2632,7 @@ async function route() {
     if (me !== alive) return;   // the user has already moved on: don't draw this page over the next one
     await (routes[name] || pageHome)();
     if (me === alive && name === page) drawSubTabs(page);   // only on the section's own pages, not inside a topic, paper or reader
+    if (me === alive) focusAfterRoute(name);                // Study Mode's card on Today and its stats on Progress
     sessionBar();
     signinBanner(name);
   } catch (e) { if (me !== alive) return;   // a page you already left failed while loading: don't cover the new one
