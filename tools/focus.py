@@ -27,7 +27,8 @@ from pathlib import Path
 EXITS_PER_MONTH = 3
 STALE_SECONDS = 90        # no heartbeat for this long = the page that held the session is gone
 LOCK_FRESH = 15           # the key block is honoured only while the lock is this fresh (fails open)
-DISTRACTIONS = ("left_app", "no_face", "looking_away", "phone", "late_from_break", "left_fullscreen")
+DISTRACTIONS = ("left_app", "no_face", "looking_away", "looking_down", "phone", "late_from_break", "left_fullscreen", "glance")
+SETTINGS_VERSION = 2      # 2 (2026-11-11): the first defaults let phone scrolling through; sensitivity keys are reset once
 USES_EXIT = ("emergency", "force_quit")
 DEFAULTS = {
     "focus_min": 50, "break_min": 10,
@@ -35,10 +36,12 @@ DEFAULTS = {
     "back_grace_s": 60,           # seconds after a break ends before being late counts
     "alarm_sound": "siren", "volume": 0.8,
     "camera": True, "block_keys": True,
-    "yaw_deg": 30,                # head turned further than this from the screen pose = looking away
-    "pitch_deg": 15,              # looking up/down within this of the screen pose still counts as the screen
+    "yaw_deg": 20,                # head + eyes turned further than this from the screen pose = looking away
+    "pitch_deg": 12,              # looking up/down within this of the screen pose still counts as the screen
     "desk_margin_deg": 12,        # how far below the calibrated writing pose still counts as writing
-    "phone_score": 0.5,           # detector confidence that counts as a phone in frame
+    "phone_score": 0.3,           # detector confidence that counts as a phone in frame
+    "writing": False,             # allow looking down at the desk to write by hand (otherwise looking down is a lapse)
+    "show_readings": True,        # show what the camera check is reading (numbers only) in the session bar
     "glance_min": 0,              # >0: while "writing", a glance at the screen is required this often (minutes)
 }
 LIMITS = {"focus_min": (5, 180), "break_min": (0, 60), "grace_s": (1, 60), "back_grace_s": (10, 600), "volume": (0, 1),
@@ -67,7 +70,10 @@ def _write(f: Path, data):
 
 # ---------------------------------------------------------------- settings
 def settings(vault: Path) -> dict:
-    return DEFAULTS | {k: v for k, v in _read(_dir(vault) / "settings.json", {}).items() if k in DEFAULTS}
+    saved = _read(_dir(vault) / "settings.json", {})
+    if saved.get("v") != SETTINGS_VERSION:   # sensitivity saved under older, too-lenient defaults is dropped
+        saved = {k: v for k, v in saved.items() if k not in ("yaw_deg", "pitch_deg", "phone_score")}
+    return DEFAULTS | {k: v for k, v in saved.items() if k in DEFAULTS}
 
 
 def save_settings(vault: Path, changes: dict) -> dict:
@@ -82,7 +88,7 @@ def save_settings(vault: Path, changes: dict) -> dict:
         else:
             lo, hi = LIMITS[k]
             s[k] = max(lo, min(hi, float(v) if isinstance(DEFAULTS[k], float) else int(float(v))))
-    _write(_dir(vault) / "settings.json", s)
+    _write(_dir(vault) / "settings.json", s | {"v": SETTINGS_VERSION})
     return s
 
 
@@ -158,11 +164,14 @@ def beat(vault: Path, page: str, focus_s: float, break_s: float, phase: str, now
 
 
 def distraction(vault: Path, kind: str, seconds: float) -> dict | None:
+    """A lapse that set the alarm off, or a "glance": a short one that ended inside the grace period (counted so the
+    record is honest, but it never alarmed and adds no distracted time)."""
     cur = current(vault)
     if not cur or kind not in DISTRACTIONS:
         return cur
     cur["distractions"][kind] = cur["distractions"].get(kind, 0) + 1
-    cur["distracted_s"] = round(cur["distracted_s"] + max(0.0, min(3600.0, seconds)))
+    if kind != "glance":
+        cur["distracted_s"] = round(cur["distracted_s"] + max(0.0, min(3600.0, seconds)))
     _write(_dir(vault) / "current.json", cur)
     return cur
 

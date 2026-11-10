@@ -7,9 +7,9 @@
 const FOCUS = { page: Math.random().toString(36).slice(2, 10), run: null, info: null };
 const FOCUS_SAY = {
   left_app: "Back to the Study Hub", left_fullscreen: "Go back to full screen", no_face: "Back to your desk",
-  looking_away: "Eyes back on your work", phone: "Put the phone down", late_from_break: "Break's over",
+  looking_away: "Eyes back on your work", looking_down: "Eyes up: back to the screen", phone: "Put the phone down", late_from_break: "Break's over",
 };
-const FOCUS_KIND = { left_app: "left the app", left_fullscreen: "left full screen", no_face: "away from desk", looking_away: "looking away", phone: "phone", late_from_break: "late back from a break" };
+const FOCUS_KIND = { left_app: "left the app", left_fullscreen: "left full screen", no_face: "away from desk", looking_away: "looking away", looking_down: "looking down", phone: "phone", late_from_break: "late back from a break", glance: "short glances (no alarm)" };
 const focusClock = (s) => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s % 60).padStart(2, "0"); };
 
 // ---------------------------------------------------------------- alarm: made in the browser, no sound files
@@ -69,7 +69,7 @@ const focusCam = {
         const v = await import("/static/vendor/mediapipe/vision_bundle.mjs");
         const files = await v.FilesetResolver.forVisionTasks("/static/vendor/mediapipe/wasm");
         this.face = await v.FaceLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: "/static/vendor/mediapipe/face_landmarker.task" },
-          runningMode: "VIDEO", numFaces: 1, outputFacialTransformationMatrixes: true });
+          runningMode: "VIDEO", numFaces: 1, outputFacialTransformationMatrixes: true, outputFaceBlendshapes: true });
         this.det = await v.ObjectDetector.createFromOptions(files, { baseOptions: { modelAssetPath: "/static/vendor/mediapipe/efficientdet_lite0.tflite" },
           runningMode: "VIDEO", scoreThreshold: 0.2, categoryAllowlist: ["cell phone"] });
       }
@@ -79,15 +79,16 @@ const focusCam = {
   read() {
     if (!this.video || this.video.readyState < 2) return this.last;
     const now = performance.now();
-    let s = { face: false, yaw: 0, pitch: 0, phone: this.last ? this.last.rawPhone || 0 : 0 };
+    let s = { face: false, yaw: 0, pitch: 0, eyeDown: 0, eyeSide: 0, phone: 0 };
     try {
       const r = this.face.detectForVideo(this.video, now);
       const m = r.facialTransformationMatrixes && r.facialTransformationMatrixes[0];
-      if (r.faceLandmarks && r.faceLandmarks.length && m) s = { ...s, face: true, ...FocusLogic.poseFromMatrix(m.data) };
-      if (this.n++ % 2 === 0) {   // the phone detector is the heavier of the two: every other reading
-        const d = this.det.detectForVideo(this.video, now + 1);
-        s.phone = Math.max(0, ...d.detections.map((x) => (x.categories[0] || {}).score || 0));
+      if (r.faceLandmarks && r.faceLandmarks.length && m) {
+        const shapes = r.faceBlendshapes && r.faceBlendshapes[0] ? Object.fromEntries(r.faceBlendshapes[0].categories.map((c) => [c.categoryName, c.score])) : {};
+        s = { ...s, face: true, ...FocusLogic.poseFromMatrix(m.data), ...FocusLogic.eyesFromBlendshapes(shapes) };
       }
+      const d = this.det.detectForVideo(this.video, now + 1);
+      s.phone = Math.max(0, ...d.detections.map((x) => (x.categories[0] || {}).score || 0));
     } catch (e) { return this.last; }
     this.last = { ...this.smooth.push(s), rawPhone: s.phone };
     return this.last;
@@ -121,7 +122,8 @@ async function focusStartDialog() {
       <input id="fs-own" placeholder="Add your own task, then Enter" style="width:100%;margin-top:6px"><div id="fs-own-list" class="small"></div></div>
     <div class="row" style="gap:14px;flex-wrap:wrap"><label class="small">Focus <input data-set="focus_min" type="number" value="${s.focus_min}" style="width:64px"> min</label>
       <label class="small">Break <input data-set="break_min" type="number" value="${s.break_min}" style="width:64px"> min</label>
-      <label class="small" title="${info.camera_ready ? "Runs on this PC only. Nothing is recorded or sent anywhere." : "The camera library isn't installed: run python tools/hub/fetch_vendor.py"}"><input type="checkbox" id="fs-cam" ${s.camera && info.camera_ready ? "checked" : ""} ${info.camera_ready ? "" : "disabled"}> Camera check</label></div>
+      <label class="small" title="${info.camera_ready ? "Runs on this PC only. Nothing is recorded or sent anywhere." : "The camera library isn't installed: run python tools/hub/fetch_vendor.py"}"><input type="checkbox" id="fs-cam" ${s.camera && info.camera_ready ? "checked" : ""} ${info.camera_ready ? "" : "disabled"}> Camera check</label>
+      <label class="small" title="Leave this off unless you really are writing on paper: from a camera, writing and scrolling a phone on the desk look the same, so with it off, looking down counts as a lapse."><input type="checkbox" data-set="writing" ${s.writing ? "checked" : ""}> I'll be writing by hand</label></div>
     <details style="margin-top:10px"><summary class="small">Alarm and sensitivity</summary><div style="margin-top:8px">
       <label class="small" style="display:flex;justify-content:space-between;align-items:center;margin:4px 0">Alarm sound<span><select data-set="alarm_sound">${info.sounds.map((x) => `<option ${x === s.alarm_sound ? "selected" : ""}>${x}</option>`).join("")}</select> <button class="ghost small" id="fs-test">Test</button></span></label>
       <label class="small" style="display:flex;justify-content:space-between;align-items:center;margin:4px 0">Volume<input data-set="volume" type="range" min="0" max="1" step="0.05" value="${s.volume}"></label>
@@ -129,6 +131,7 @@ async function focusStartDialog() {
       ${num("yaw_deg", "Head turn that counts as looking away", 1, "°")}${num("pitch_deg", "Up/down range that still counts as the screen", 1, "°")}
       ${num("desk_margin_deg", "How far below your writing pose is still writing", 1, "°")}${num("phone_score", "Phone detector confidence needed", 0.05)}
       ${num("glance_min", "While writing, require a look at the screen every (0 = off)", 1, "min")}
+      <label class="small" style="display:block;margin:6px 0"><input type="checkbox" data-set="show_readings" ${s.show_readings ? "checked" : ""}> Show what the camera check is reading (numbers only) during the session</label>
       <label class="small" style="display:block;margin:6px 0"><input type="checkbox" data-set="block_keys" ${s.block_keys ? "checked" : ""}> Keep the window on top and block Alt+Tab / Windows key during focus (AutoHotkey)</label></div></details>
     <div class="row" style="justify-content:flex-end;gap:8px;margin-top:14px"><button id="fs-cancel">Cancel</button><button class="primary" id="fs-go">Start</button></div>`);
   let end = "duration";
@@ -174,7 +177,7 @@ async function focusCalibrate(settings, begin) {
   if (!(await focusCam.start())) { q("#fc-msg").innerHTML = `<b>${esc(focusCam.error)}</b> Study Mode will still run with the in-app checks, but nothing will watch for your phone or for you leaving the desk.`; return; }
   focusCam.video.style.cssText = "width:100%;height:100%;object-fit:cover;transform:scaleX(-1)";
   q("#fc-prev").appendChild(focusCam.video);
-  q("#fc-msg").innerHTML = "<b>1 of 2.</b> Sit as you do when working and look at the screen, then press Capture.";
+  q("#fc-msg").innerHTML = (settings.writing ? "<b>1 of 2.</b> " : "") + "Sit as you do when working and look at the screen, then press Capture.";
   timer = setInterval(() => {
     const r = focusCam.read();
     q("#fc-cap").disabled = !(r && r.face);
@@ -183,7 +186,8 @@ async function focusCalibrate(settings, begin) {
   q("#fc-cap").onclick = () => {
     const r = focusCam.read();
     if (!r || !r.face) return;
-    cal[step] = { yaw: Math.round(r.yaw * 10) / 10, pitch: Math.round(r.pitch * 10) / 10 };
+    cal[step] = { yaw: Math.round(r.yaw * 10) / 10, pitch: Math.round(r.pitch * 10) / 10, eyeDown: Math.round(r.eyeDown * 100) / 100, eyeSide: Math.round(r.eyeSide * 100) / 100 };
+    if (step === "screen" && !settings.writing) { stopLoop(); return begin({ screen: cal.screen, desk: null }, true); }   // no writing this session: one pose is all it needs
     if (step === "screen") {
       step = "desk";
       q("#fc-msg").innerHTML = "<b>2 of 2.</b> Now look down at your desk as if writing by hand, and press Capture. (This is what lets it tell writing from looking at a phone.)";
@@ -226,6 +230,7 @@ function focusRun(cur, settings, opts) {
         <button id="focus-exit" style="background:transparent;color:inherit;border:1px solid rgba(255,255,255,.35);padding:2px 8px;border-radius:7px">Exit</button></div>
       <div style="opacity:.75;margin-top:3px">${total ? `${focusClock(run.focus_s)} of ${focusClock(total)} focused` : `${c.tasks.filter((t) => t.done).length} of ${c.tasks.length} tasks · ${focusClock(run.focus_s)} focused`}${run.camNote ? ` · ${esc(run.camNote)}` : ""}</div>
       ${tasks ? `<div style="margin-top:6px;border-top:1px solid rgba(255,255,255,.2);padding-top:5px">${tasks}</div>` : ""}
+      ${run.camera && settings.show_readings && run.phase === "focus" && run.seen ? `<div style="opacity:.7;margin-top:3px;font-family:var(--mono);font-size:11px">${esc(run.seen)}</div>` : ""}
       ${run.phase === "focus" && !document.fullscreenElement ? `<button id="focus-fs" class="primary" style="margin-top:6px;width:100%;background:#fff;color:#111">Back to full screen</button>` : ""}`;
     const ex = bar.querySelector("#focus-exit"); if (ex) ex.onclick = focusExitDialog;
     const fs = bar.querySelector("#focus-fs"); if (fs) fs.onclick = () => document.documentElement.requestFullscreen().catch(() => {});
@@ -268,7 +273,9 @@ function focusRun(cur, settings, opts) {
       const r = focusCam.read();
       if (r) {
         const s = run.cal.flip ? { ...r, pitch: -r.pitch } : r;
-        return FocusLogic.classify(s, run.cal.screen ? run.cal : null, settings);
+        const cal = run.cal.screen ? run.cal : null, got = FocusLogic.classify(s, cal, settings), o = FocusLogic.offsets(s, cal);
+        run.seen = `${got.replace("_", " ")}${r.face ? ` · side ${Math.round(o.side)}° · down ${Math.round(o.down)}°` : ""} · phone ${r.phone.toFixed(2)}`;
+        return got;
       }
     }
     return "screen";

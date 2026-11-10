@@ -115,3 +115,18 @@ def test_stats_planned_vs_actual_and_typical_day(tmp_path):
     assert st["distractions"] == {"phone": 1} and st["per_day"] == {"2026-11-09": 50.0, "2026-11-10": 40.0}
     assert st["typical_day_min"] == 45 and st["exits"]["used"] == 1 and st["recent"][0]["focus_min"] == 25
     assert focus.stats(tmp_path / "empty")["typical_day_min"] is None
+
+
+def test_old_lenient_sensitivity_is_reset_once_and_glances_add_no_distracted_time(tmp_path):
+    d = tmp_path / ".hub" / "focus"
+    d.mkdir(parents=True)
+    (d / "settings.json").write_text(json.dumps({"yaw_deg": 30, "pitch_deg": 15, "phone_score": 0.5, "grace_s": 8}), encoding="utf-8")
+    s = focus.settings(tmp_path)
+    assert (s["yaw_deg"], s["pitch_deg"], s["phone_score"], s["grace_s"], s["writing"]) == (20, 12, 0.3, 8, False)
+    focus.save_settings(tmp_path, {"yaw_deg": 35})
+    assert focus.settings(tmp_path)["yaw_deg"] == 35                       # a choice made after the reset is kept
+    focus.start(tmp_path, {"type": "duration", "minutes": 25}, "p1", now=ts(3))
+    focus.distraction(tmp_path, "glance", 3)
+    focus.distraction(tmp_path, "looking_down", 9)
+    cur = focus.current(tmp_path)
+    assert cur["distractions"] == {"glance": 1, "looking_down": 1} and cur["distracted_s"] == 9
