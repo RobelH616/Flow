@@ -2,7 +2,7 @@
 
 Piper (piper-tts 1.8.0, GPL-3.0, run as its own program through uv) with the "Alan" British English voice
 (rhasspy/piper-voices, en_GB-alan-medium, 63 MB, in tools/.cache/piper/, downloaded on first use). Spoken a touch
-slower and steadier than the default for the measured, butler-like delivery. The voice is kept loaded by a small
+quicker than the voice's natural pace (PACE). The voice is kept loaded by a small
 server on this PC (port 8767, started on first use: about 8 s to load, then about a second a sentence, ~300 MB).
 
     python tools/senku_voice.py "Right then, let's have a look."  out.wav
@@ -38,6 +38,7 @@ def ensure_voice() -> Path:
 
 
 PORT = 8767
+PACE = 0.88       # below 1 is faster than the voice's natural pace (the student found 1.08 too slow)
 _starting = {"proc": None}
 
 
@@ -92,7 +93,7 @@ def serve():
 
     from piper import PiperVoice, SynthesisConfig
     voice = PiperVoice.load(str(ensure_voice()))
-    cfg = SynthesisConfig(length_scale=1.08, noise_scale=0.5, noise_w_scale=0.7)   # a touch slower and steadier: measured, butler-like
+    cfg = SynthesisConfig(length_scale=PACE, noise_scale=0.5, noise_w_scale=0.7)
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):

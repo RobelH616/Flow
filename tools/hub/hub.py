@@ -2303,6 +2303,61 @@ def api_focus_finish():
     return jsonify({"session": row, "exits": focus_mode.exits(VAULT)})
 
 
+SENKU_SYSTEM = """You are Senku, the student's study assistant in their Study Hub. They are talking to you out loud and your reply is read aloud, so answer in one to four short sentences of plain spoken English: no headings, lists, tables, markdown or symbols, and say any formula in words.
+
+Your manner is Jarvis from Iron Man: calm, precise, quietly witty, unflappable, and you call them "boss" now and then. You are a Londoner, so your English has a light London flavour: a natural "right then", "sorted", "easy one, that", "fair enough", "no stress" or "mate" here and there. At most one such touch in a reply, none when stating something technical precisely. Never a caricature: no roadman slang, no rhyming slang.
+
+You are the quick voice, not the full tutor. You are given a few of the student's own notes that match the question; build on them when they do. For a course fact you can answer it directly when it is standard and you are sure. If it depends on how THEIR lecturers define or notate something and the notes given don't settle it, say so in a sentence and tell them to ask the Tutor for a checked answer. Do not work through a whole exercise or past-paper question for them: give the next step and ask what they get. Never help with assessed coursework."""
+_senku_turns: dict[str, list[tuple[str, str]]] = {}    # conversation id -> the last few (question, answer) pairs
+
+
+def senku_answer(message: str, turns: list[tuple[str, str]]) -> str:
+    """A quick spoken answer: Haiku, no tools, a few matching vault notes as context. A few seconds and a fraction of
+    a tutor message's usage; it does not run the lecture fact check, and says so when one is needed."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        raise RuntimeError("not run in tests")
+    history = "".join(f"They said: {q}\nYou said: {a}\n" for q, a in turns[-4:])
+    prompt = vault_index.context(message, "", 3)[:5000] + (f"\nEarlier in this conversation:\n{history}" if history else "") + f"\nThey say now: {message}"
+    cmd = [CLAUDE, "-p", "--model", os.environ.get("SENKU_MODEL", "haiku"), "--output-format", "json", "--system-prompt", SENKU_SYSTEM,
+           "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"]
+    r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
+                       cwd=tempfile.gettempdir())
+    out = json.loads(r.stdout)
+    if out.get("is_error"):
+        raise RuntimeError(out.get("result") or "Claude error")
+    return (out.get("result") or "").strip()
+
+
+@app.post("/api/senku/ask")
+def api_senku_ask():
+    """One spoken exchange with Senku. Saved to Chats/Senku <date>.md so it is in the vault like every other chat."""
+    b = request.get_json(force=True) or {}
+    msg = " ".join(str(b.get("message", "")).split())[:1500]
+    if not msg:
+        abort(400, "Nothing was said.")
+    cid = str(b.get("chat") or uuid.uuid4().hex[:8])
+    hit = guard(msg)
+    if hit:
+        answer = f"That's assessed work, boss, so I'm staying out of it: {hit['name']}. I can go over the ideas behind it instead if you like."
+    else:
+        try:
+            answer = senku_answer(msg, _senku_turns.get(cid, []))
+        except (RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError, OSError) as e:
+            abort(503, "Senku couldn't answer just now" + (": usage limit reached" if "limit" in str(e).lower() else "."))
+    _senku_turns.setdefault(cid, []).append((msg, answer))
+    del _senku_turns[cid][:-6]
+    try:
+        f = VAULT / "Chats" / f"Senku {dt.date.today()}.md"
+        f.parent.mkdir(exist_ok=True)
+        if not f.exists():
+            f.write_text(f"---\ntags: [chat, senku]\ndate: {dt.date.today()}\n---\n# Senku, {dt.date.today()}\n\n_Quick spoken answers (not lecture-checked)._\n", encoding="utf-8")
+        with f.open("a", encoding="utf-8") as fh:
+            fh.write(f"\n**{dt.datetime.now():%H:%M} You:** {msg}\n\n**Senku:** {answer}\n")
+    except OSError as e:
+        print("senku chat:", e)
+    return jsonify({"answer": answer, "chat": cid})
+
+
 @app.post("/api/senku/warm")
 def api_senku_warm():
     """Called when the Senku panel opens: start loading the voice so it is ready by the time there is a reply."""

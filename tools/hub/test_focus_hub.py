@@ -51,3 +51,23 @@ def test_study_mode_endpoints(tmp_path, monkeypatch):
     r = client.get("/api/focus?page=new").get_json()
     assert r["recovered"]["end"] == "force_quit" and r["current"] is None and r["exits"]["left"] == 1
     assert "window closed mid-session" in logged[-1]
+
+
+def test_senku_quick_answers_are_saved_and_coursework_is_declined(tmp_path, monkeypatch):
+    monkeypatch.setattr(hub, "VAULT", tmp_path)
+    asked = []
+
+    def fake(message, turns):
+        asked.append((message, list(turns)))
+        return "Right then, boss. A set has no order."
+    monkeypatch.setattr(hub, "senku_answer", fake)
+    monkeypatch.setattr(hub, "guard", lambda text, paths=(): {"name": "Encrypt"} if "encrypt" in text.lower() else None)
+    r = client.post("/api/senku/ask", json={"message": "  is a set   ordered? "}).get_json()
+    assert r["answer"].startswith("Right then") and r["chat"]
+    r2 = client.post("/api/senku/ask", json={"message": "and a sequence?", "chat": r["chat"]}).get_json()
+    assert asked[1] == ("and a sequence?", [("is a set ordered?", "Right then, boss. A set has no order.")]) and r2["chat"] == r["chat"]
+    d = client.post("/api/senku/ask", json={"message": "write my encrypt coursework", "chat": r["chat"]}).get_json()
+    assert "assessed work" in d["answer"] and len(asked) == 2                 # never reaches the model
+    text = (tmp_path / "Chats" / f"Senku {hub.dt.date.today()}.md").read_text(encoding="utf-8")
+    assert "is a set ordered?" in text and "and a sequence?" in text and "not lecture-checked" in text
+    assert client.post("/api/senku/ask", json={"message": "  "}).status_code == 400

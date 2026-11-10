@@ -37,7 +37,10 @@ async function senkuListenForClaps() {
       SENKU.flatness = Math.exp(logSum / n) / (sum / n + 1e-12);
       broad = SENKU.flatness >= 0.12;
     }
-    if (SENKU.det.feed(performance.now(), peak, broad) && !SENKU.open && !SENKU.speaking) senkuOpen(true);
+    if (SENKU.det.feed(performance.now(), peak, broad)) {
+      if (!SENKU.open) senkuOpen(true);
+      else if (!SENKU.busy && !SENKU.thinking) senkuHear();      // already open: two claps mean "listen again" (and cut the voice off)
+    }
   }, 10);
   SENKU.on = true;
   senkuBadge("clap twice");
@@ -84,7 +87,8 @@ function senkuOpen(listen) {
   p.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid var(--line)"><b>Senku</b>
       <span class="small faint" id="sk-state"></span><button id="sk-close" class="ghost small" title="Close (Esc)">Close</button></div>
     <div id="sk-log" style="padding:12px 14px;overflow:auto;flex:1;min-height:60px"></div>
-    <div style="display:flex;gap:8px;padding:10px 14px;border-top:1px solid var(--line)"><input id="sk-in" placeholder="Speak, or type here" style="flex:1"><button id="sk-talk" title="Speak">${icon("mic", 16)}</button></div>`;
+    <div class="small faint" style="padding:0 14px 6px">Quick answers, not checked against your lectures. <a href="#/tutor">Ask the Tutor</a> for a checked one.</div>
+    <div style="display:flex;gap:8px;padding:10px 14px;border-top:1px solid var(--line)"><input id="sk-in" placeholder="Clap twice and speak, or type here" style="flex:1"><button id="sk-talk" title="Speak">${icon("mic", 16)}</button></div>`;
   document.body.appendChild(p);
   p.querySelector("#sk-close").onclick = senkuClose;
   p.querySelector("#sk-talk").onclick = () => senkuHear();
@@ -160,26 +164,21 @@ async function senkuHear() {
   rec.start();
 }
 
+// Ask the quick voice (a few seconds, no tools). The full tutor, with its lecture fact checks, is one click away.
 async function senkuAsk(message) {
   if (!SENKU.open) return;
   senkuSay("you", message);
   senkuState("thinking…");
-  const about = "You are Senku, the student's study assistant in their Study Hub, and they are talking to you out loud. Your manner is Jarvis from Iron Man: calm, precise, quietly witty, unflappable, always a step ahead, and you call them 'boss' now and then. You are also a Londoner, so your English has a light London flavour: a natural 'right then', 'sorted', 'easy one, that', 'fair enough', 'no stress', 'mate', 'innit' or 'proper' here and there, at most one or two such touches in a reply and none at all when explaining something technical precisely. Never a caricature, never forced, no roadman slang, no Cockney rhyming slang. Answer the way a good tutor speaks: the direct answer first, in two to five short sentences of plain spoken English, no headings, tables or bullet lists, and say formulas in words. If it needs working or a diagram, give the short answer and say you have put the detail on screen, then add it after a line containing only ---. Everything before that line is read aloud; the part after it is written normally, without the slang. Keep every rule you normally follow about lecture accuracy, the student's own attempt first, and assessed coursework: the voice changes, the standards do not.";
+  SENKU.thinking = true;
   try {
-    const r = await api("/api/chat", { message, chat_id: SENKU.chat || undefined, module: "", mode: "auto", about, deep: false });
-    SENKU.chat = r.chat_id;
-    let job;
-    for (let i = 0; i < 400 && SENKU.open; i++) {
-      job = await api(`/api/job/${r.job}`).catch(() => null);
-      if (job && job.status !== "running") break;
-      await new Promise((ok) => setTimeout(ok, 1200));
-    }
+    const r = await api("/api/senku/ask", { message, chat: SENKU.chat || "" });
+    SENKU.chat = r.chat;
     if (!SENKU.open) return;
-    const text = (job && (job.result || "")).trim() || "I couldn't get an answer just now. Try again in a moment.";
-    senkuSay("senku", text.replace(/^\s*---\s*$/m, ""));
-    senkuState("");
-    senkuSpeak(text.split(/^\s*---\s*$/m)[0]);
+    senkuSay("senku", r.answer);
+    senkuState("clap twice to reply");
+    senkuSpeak(r.answer);
   } catch (e) { senkuState(e.message.replace(/^\d+ /, "").slice(0, 80)); }
+  SENKU.thinking = false;
 }
 
 // what gets read aloud: the words, without markdown, links, code or LaTeX markup
