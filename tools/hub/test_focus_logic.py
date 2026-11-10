@@ -12,3 +12,9 @@ import pytest
 def test_recorded_detection_cases():
     r = subprocess.run(["node", str(Path(__file__).parent / "focus_cases_run.js")], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
+def test_double_clap_traces():
+    r = subprocess.run(["node", str(Path(__file__).parent / "clap_cases_run.js")], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr

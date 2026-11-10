@@ -945,3 +945,7 @@ body.home-page main { max-width: none; }
 @media (min-width: 1900px) { html, body { font-size: 16.5px; } }
 .topic-side { font-size: 1.04em; }
 .topic-side .small { font-size: .9em; }
+
+/* Senku listens for a double clap, so the small mic buttons beside text boxes are hidden while it is on
+   (the big record buttons for teach-backs and interviews stay) */
+body.senku-on .mic:not(.mic-big) { display: none; }
