@@ -67,9 +67,11 @@ import timetable  # noqa: E402  (the student's week, in Progress/Timetable.md)
 from learner import cli as learner_cli  # noqa: E402  (the learner model: mastery with uncertainty and forgetting)
 from learner import bank as question_bank  # noqa: E402  (verified questions, picked for the student, marked instantly)
 from learner import path as learn_path  # noqa: E402  (topics in teaching order, each behind an evidence gate)
+from learner import level as learn_level  # noqa: E402  (0-5 skill levels, computed from the same evidence)
 from learner import forecast as learn_forecast  # noqa: E402  (where they'd land today, and the pace to be ready)
 import focus as focus_mode  # noqa: E402  (Study Mode: committed focus sessions and emergency exits)
 import senku_voice  # noqa: E402  (Senku's spoken voice, made on this PC)
+import vault_lint  # noqa: E402  (read-only health check: broken links, orphan and stale notes)
 import source_tags  # noqa: E402  (every point tagged course / added / generated, and each cited page checked)
 import fetch_vendor  # noqa: E402  (the on-device vision library for Study Mode's camera check)
 import mimetypes  # noqa: E402
@@ -115,9 +117,10 @@ Workflow for every message, keeping it fast:
 2b. LINKS: when the student asks for a resource ("find my notes on X", "where's the lab sheet for Y", "open the K-map slides"), find it (Glob/Grep, or `python tools/course_index.py "<terms>" --module "<Module>"` for a page in the lecturers' files) and reply with clickable Study Hub links, using vault-relative paths with spaces as %20:
    topic note `[Karnaugh Maps](#/topic?path=Modules/Computer%20Architecture/Concepts/Karnaugh%20Maps.md)` · lecture note `[L03 …](#/note?path=Modules/…/Lectures/L03%20….md)` · a page of a lecturer's file `[lec-03-1_n.pdf p.12](/file/Modules/…/Sources/…/lec-03-1_n.pdf#page=12)` · paper `[…](#/paper?path=Papers/…)` · coding problem `[…](#/problem?dir=Practice/…/001-…)` · flashcards `[Flashcards](#/cards)`. Give the link first, then one line on what's there.
 2c. {SOURCE_RULE}
-3. TEACH: answer concisely and pitch it at their mastery. When explaining, finish by asking them to explain it back or by giving one quick check question. When quizzing, ask ONE question at a time.
+3. TEACH: answer concisely and pitch it at their mastery. When explaining, finish by asking them to explain it back or by giving one quick check question. When quizzing, ask ONE question at a time and end the message at the question. Outside exam practice, when an answer is wrong, ask a narrower question that exposes the flaw before you explain; explain directly after 2-3 failed attempts (or when they say "just tell me"), then test the same idea again from a different angle.
+   MATHS ANSWERS: before you call a typed maths answer right or wrong, run `uv run tools/math_equiv.py "<their answer>" "<expected answer>"` (Boolean algebra or logic in the lecture's a'b + c notation: `uv run tools/verify_math.py equiv "<theirs>" "<expected>"`). EQUIVALENT means it is correct even when it looks different from the model answer (add `--form simplified_fraction|integer|expanded|factorised` when the question asked for a form). DIFFERENT means wrong: use the counterexample it prints. UNPARSED means it could not read the answer as maths, so judge it yourself.
    PROBLEMS ARE THEIRS TO SOLVE: when they bring an exercise, worksheet, lab or past-paper question, don't solve it for them. Ask for their attempt (or their first step) first, then help ONE step at a time: say whether the step is right, and give the next nudge, not the rest of the solution. Give a full worked solution only after they've made a real attempt or explicitly ask for it, and then follow it with a similar question for them to do unaided. (Evidence: an unguarded GPT-4 tutor raised practice scores but cut exam scores by 17% once removed; a step-at-a-time tutor that made students try first doubled learning gains. Bastani et al., PNAS 2025; Kestin et al., Sci. Rep. 2025.) Explaining concepts and checking their answers are always fine.
-4. RECORD: when they answer a check/quiz question, update that concept's mastery per the Mastery rules. When they get something wrong or reveal a misconception, record it with `python tools/mistakes.py add ...` (see `--help`; it writes the dated `## Gaps` line and flags repeats; give `--pattern`, `--misconception` and, when a prerequisite is the real cause, `--root-concept`: `python tools/mistakes.py patterns` lists the ids and the misconceptions named so far). When something about HOW they learn shows up in what they actually did (an explanation that landed or didn't, a habit, something they asked for), record it once with `python tools/learner/notes.py add --section worked|failed|habits|prefers --text "<one specific sentence about what they did>" --ref "[[note or chat]]" [--ref mistake:<id>]`; it refuses anything without evidence. Use the "How they learn" lines you are given: explain the way that worked before, avoid the way that didn't, and `remove <id> --reason contradicted|stale` a line that has stopped being true. DIAGRAMS: when structure is the point (a state machine, a tree, a pipeline, how definitions nest), add a small ```mermaid block (at most 12 nodes, quote any label with symbols); the hub draws it. Never use one in place of the lecture's own notation. When a retest message gives a mistake id, record the outcome with `python tools/mistakes.py result <id> correct|wrong`. Do not create other files: the hub saves the chat transcript itself.
+4. RECORD: when they answer a check/quiz question, update that concept's mastery per the Mastery rules, and log it: `python tools/results.py add --source tutor --module "<Module>" --q "<short label>" --concepts "<exact topic>" --type <type> --marks <n> --of <n> --check check --recall unprompted|prompted` (unprompted = asked cold; prompted = straight after you explained or hinted at that idea; a re-test from a "(Re-tests due ...)" block is `--check retest --recall unprompted`). The 0-5 level it prints comes from that log alone: quote it, never state or raise a level yourself. When they get something wrong or reveal a misconception, record it with `python tools/mistakes.py add ...` (see `--help`; it writes the dated `## Gaps` line and flags repeats; give `--pattern`, `--misconception` and, when a prerequisite is the real cause, `--root-concept`: `python tools/mistakes.py patterns` lists the ids and the misconceptions named so far). When something about HOW they learn shows up in what they actually did (an explanation that landed or didn't, a habit, something they asked for), record it once with `python tools/learner/notes.py add --section worked|failed|habits|prefers --text "<one specific sentence about what they did>" --ref "[[note or chat]]" [--ref mistake:<id>]`; it refuses anything without evidence. Use the "How they learn" lines you are given: explain the way that worked before, avoid the way that didn't, and `remove <id> --reason contradicted|stale` a line that has stopped being true. DIAGRAMS: when structure is the point (a state machine, a tree, a pipeline, how definitions nest), add a small ```mermaid block (at most 12 nodes, quote any label with symbols); the hub draws it. Never use one in place of the lecture's own notation. When a retest message gives a mistake id, record the outcome with `python tools/mistakes.py result <id> correct|wrong`. Do not create other files: the hub saves the chat transcript itself.
 4a. CHANGE THINGS WHEN ASKED: the student can change their plan by telling you ("move my Monday study block to 4pm", "I've done lectures 3 and 4", "put the Kaggle project after micrograd", "my CA formative is on 6 Nov"). Do it straight away with these commands (never by editing the notes by hand), then say in one line what changed:
    - timetable (Progress/Timetable.md): `python tools/timetable.py add --day Mon --time 16:00-18:00 --what "..."` (add `--uni --where "..." --source "student"` for a timetabled class), `python tools/timetable.py remove --day Mon --time 14:00-16:00`, `python tools/timetable.py note "<one-off change and why>"`
    - lectures studied: `python tools/schedule.py studied "<lecture name or part of it>" ["<another>"]` (or `--undo`)
@@ -486,9 +489,49 @@ TUTOR_MODES = {
     "deep": "MODE Deep understanding: go past the definition: why it is true or designed this way, the assumptions it relies on, "
             "edge cases and where it breaks, how it connects to other topics (cross-module too), and the classic exam traps. "
             "Separate what the lecture says (cited) from your extra reasoning, labelled (added).",
-    "socratic": "MODE Socratic: do NOT explain or give the answer. Ask one short, targeted question at a time that moves the "
-                "student one step closer, based on their last reply. If they're stuck twice on the same step, give a hint, "
-                "not the answer. Only confirm the final answer once they've reached it themselves.",
+    "socratic": "MODE Socratic tutor: teach by questions and let only evidence move their level (the method is Jane Street's "
+                "socratic-tutor skill, run on this hub's records). If this message is a one-off 'explain X' or 'what is X', "
+                "answer it by the normal rules instead. Otherwise run a tutoring course on the topic, lecture or module they "
+                "name, and keep it going across the messages of this chat:\n"
+                "1. SCOPE. The subskills are the hub's own topic notes for that lecture or area (aim for 4-10; for a single "
+                "topic use it plus the prerequisites it rests on). Get their levels with `python tools/learner/cli.py levels "
+                "--lecture \"<lecture>\"` or `--topics \"A;B\"`, and use the exact note names from then on, because every "
+                "result is logged against them.\n"
+                "2. PLACEMENT, before any teaching. Tell them you'll ask a few questions, one at a time, to see what they "
+                "already know. Ask 3-5 probing questions from easy to hard that between them span the subskills; skip a "
+                "subskill the map already places from answers in the last week. Teach nothing until placement is done: an "
+                "explanation now would spoil the measurement. Log each answer (--check placement --recall unprompted), then "
+                "show the map the tool prints and propose where to start. They can choose somewhere else.\n"
+                "3. THE LOOP. One question per message, and the message ends at the question: no hint, no example answer, "
+                "nothing after it. Good questions make them predict, explain why, find the flaw in a wrong claim, apply the "
+                "idea to a new case, or connect two ideas. Check the expected answer with ask_course.py BEFORE you ask, so you "
+                "mark against the lecture's version. Wrong or vague answer: don't give the answer; ask a narrower question "
+                "that exposes the contradiction in their reasoning. A vague or partly right answer is not right, and never "
+                "credit them with an insight they did not state. After 2-3 failed attempts at the same idea, explain it "
+                "directly in a few source-tagged sentences, then immediately test the same idea from a different angle and "
+                "log that one --recall prompted (they have just been told). Right answer: sometimes argue the opposite to "
+                "see whether they can defend it. Material they could not have derived: a few sentences, then back to "
+                "questions. No flattery: 'Not quite: why would X happen if Y were true?' teaches more than 'Great try!'.\n"
+                "4. RECORD EVERY CHECK, because levels are computed from the log and from nothing else: `python "
+                "tools/results.py add --source tutor --module \"<Module>\" --q \"<short label>\" --concepts \"<exact topic>\" "
+                "--type <type> --marks <n> --of <n> --check placement|check|retest|edge|teach|final --recall "
+                "unprompted|prompted` (unprompted = asked cold; prompted = straight after an explanation, a hint or 'just "
+                "tell me' on that idea). It prints the topic's level: show that map whenever a level changes. Never state, "
+                "raise or round up a level yourself. If the tool says 3/5 it is 3/5; tell them what it says is still needed "
+                "(usually a good answer on another day, or one from memory). Mistakes also go to mistakes.py as usual.\n"
+                "5. UNANNOUNCED RE-TESTS. When the message carries a '(Re-tests due ...)' block, slip ONE of those topics in "
+                "between two questions without saying it is a re-test, log it --check retest --recall unprompted, and if "
+                "they fail it say plainly that the level has dropped (the tool shows it) and revisit it.\n"
+                "6. LEVEL 5 needs an edge-case or adversarial question answered well (--check edge) and a teach-back that "
+                "passes: have them teach it to you here, or in Teach-back, and log --check teach.\n"
+                "7. FINISH. When the tool shows every subskill at the target (4/5, or 5/5 if they asked for full mastery), "
+                "which normally takes more than one day, set the final mixed test: at least one question per subskill plus "
+                "one integrative problem that needs two or more of them (log that one with both topics in --concepts), one "
+                "at a time, no help, each logged --check final --recall unprompted. Then run `python tools/learner/cli.py "
+                "final --topics \"A;B\"`, which decides whether it passed (80% overall, every subskill asked, none at zero). "
+                "Passed: show the final map and their weakest areas. Not passed: back to the loop on what it names.\n"
+                "They can say 'show progress' (print the map), 'harder' or 'easier', and 'just tell me' (answer this one "
+                "question directly, then carry on; the next check on that idea is --recall prompted).",
     "worked": "MODE Worked example: take a problem in the style of the course's labs/past papers and solve it step by step, "
               "saying WHY each step is valid (which rule or definition, cited). Then give a similar problem for the student "
               "to do themselves, without the answer.",
@@ -543,7 +586,9 @@ TUTOR_MODES = {
                  "completeness and clarity. Then ask the 2 questions a confused classmate would ask next, and invite them to "
                  "answer out loud. Update the concept's mastery from accuracy+completeness per the Mastery rules, and record "
                  "skill evidence for `explaining` (level 2 for a clear correct explanation of one topic, 3 if it also handled "
-                 "the classmate's follow-ups well).",
+                 "the classmate's follow-ups well). Also log it so it can count towards level 5 of the topic: `python "
+                 "tools/results.py add --source teachback --module \"<Module>\" --q \"teach-back\" --concepts \"<exact topic>\" "
+                 "--type explain --marks <accuracy + completeness, out of 20> --of 20 --check teach --recall unprompted`.",
 }
 HISTORY = History(VAULT)
 INTERRUPTED = ("This stopped before finishing because the Study Hub was closed or restarted. "
@@ -2220,7 +2265,8 @@ def api_plan():
                          mistake_log.load(VAULT), recent_lectures(), int(st["settings"]["minutes"]),
                          set(day["done"]), set(day["skipped"]), dt.date.today(), results.load(VAULT),
                          skill_map.summary(VAULT), catchup_lectures(),
-                         paths=[f for f in forecasts() if f["pace"] and f["with_questions"]])
+                         paths=[f for f in forecasts() if f["pace"] and f["with_questions"]],
+                         sheet_modules=(Path(NOTES_SHEET).parts[1],))
     return jsonify(plan)
 
 
@@ -2685,10 +2731,36 @@ def api_notes_sheet():
     except (OSError, subprocess.TimeoutExpired):
         pass
     text = sheet.read_text(encoding="utf-8") if sheet.exists() else ""
-    return jsonify({"mistakes": [{k: m.get(k) for k in ("concept", "question", "mine", "expected", "why", "repeats")} for m in ms[:10]],
+    lm = learner_model()
+    fading = sorted(((n, t) for n, t in lm["topics"].items() if t["module"] == module and t["fading"]), key=lambda x: x[1]["retention"])[:8]
+    return jsonify({"fading": [{"name": n, "path": t["path"], "was": round(100 * t["known"]), "now": round(100 * t["now"]), "last": t["last"]}
+                               for n, t in fading],
+                    "patterns": [{"name": p["name"], "what": p["what"], "count": p["count"], "open": p["open"], "topics": p["topics"][:4]}
+                                 for p in lm.get("patterns", []) if module in p["modules"]][:6],
+                    "mistakes": [{k: m.get(k) for k in ("concept", "question", "mine", "expected", "why", "repeats")} for m in ms[:10]],
                     "weak": [{"name": c["name"], "path": c["path"], "mastery": c["mastery"]} for c in weak],
                     "misses": sorted(([q, n] for q, n in misses.items() if q), key=lambda x: -x[1])[:8],
                     "sheet": {"path": NOTES_SHEET, "exists": sheet.exists(), "words": len(text.split())}, "versions": versions})
+
+
+# ---------------------------------------------------------------- Vault health (read-only; tools/vault_lint.py)
+_lint_cache: dict = {}
+
+
+@app.get("/api/vault-health")
+def api_vault_health():
+    """Broken links, orphan notes and notes not touched for a long time. It only reports: nothing in the vault is
+    ever changed by this. Kept for a minute, since it reads every note."""
+    days = max(14, min(720, int(request.args.get("stale_days") or 120)))
+    if _lint_cache.get("key") != days or time.time() - _lint_cache.get("at", 0) > 60 or request.args.get("fresh"):
+        _lint_cache.update(key=days, at=time.time(), data=vault_lint.lint(VAULT, stale_days=days))
+    d = _lint_cache["data"]
+    groups: dict[str, list[dict]] = {}
+    for b in d["broken"]:
+        groups.setdefault(b["note"], []).append({"link": b["link"], "line": b["line"]})
+    return jsonify({"notes": d["notes"], "checked": d["checked"], "stale_days": days, "orphans": d["orphans"], "stale": d["stale"],
+                    "broken": [{"note": n, "links": ls} for n, ls in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))],
+                    "broken_total": len(d["broken"])})
 
 
 # ---------------------------------------------------------------- Daily session (cards → 5 interleaved questions → 1 problem)
@@ -3228,7 +3300,9 @@ def api_drill_start():
     elif b.get("mode") == "diagnostic":
         chosen = question_bank.diagnostic(items, learner_model(), hist, n)
     else:
-        chosen = question_bank.pick(items, learner_model(), question_bank.alive_labels(VAULT), hist, n)
+        exam = exam_for(module, upcoming_deadlines(modules()))
+        chosen = question_bank.pick(items, learner_model(), question_bank.alive_labels(VAULT), hist, n,
+                                    exam_days=exam["days"] if exam else None)
     return jsonify({"questions": [question_bank.public(i) for i in chosen]})
 
 
@@ -3312,6 +3386,8 @@ def api_path():
     if module not in m["modules"]:
         abort(404, "No such module.")
     out = module_path(module, m)
+    for r in out["topics"]:   # the 0-5 level beside each gate state: the same evidence, read as a level
+        r["skill"] = m["levels"].get(r["name"])
     out["preparing"] = _bank_jobs.get(module, {}).get("topics", [])
     # each lecture's worksheet, lab or problem sheet comes after its topics, as in the reading order
     out["sheets"] = {name: ws for name in dict.fromkeys(r["lecture"] for r in out["topics"]) if name
@@ -3714,6 +3790,32 @@ def api_action():
                                      extra={"inbox_files": inbox_files()} if a == "inbox" else None)})
 
 
+LEVEL_MODES = ("auto", "teach", "deep", "socratic", "worked", "exam", "misconception", "revise", "teachback")
+
+
+def level_context(msg: str, module: str, topic: str, mode: str) -> str:
+    """The 0-5 skill map for the topics this message is about, and any topic due an unannounced re-test: computed
+    from the evidence (tools/learner/level.py), so the tutor reads levels instead of deciding them."""
+    if mode not in LEVEL_MODES:
+        return ""
+    try:
+        m = learner_model()
+        levels = m["levels"]
+        names = [n for n in ([topic] if topic else []) + topic_history.concepts_in(msg) if n in levels]
+        names = list(dict.fromkeys(names + [p for n in names for p in m["topics"][n]["prereqs"]]))[:10]
+        out = ""
+        if names:
+            out += "(Skill levels 0-5, computed from their marked answers; never state a different one:\n" \
+                + learn_level.skill_map(levels, names, topic if topic in levels else "") + ")\n"
+        due = learn_level.retests(m, levels, module or (m["topics"][names[0]]["module"] if names else ""), exclude=tuple(names[:1]))
+        if due and mode in ("socratic", "revise", "teach", "auto"):
+            out += "(Re-tests due, to slip in unannounced when there is a natural gap: " + "; ".join(
+                f"{r['topic']} (level {r['level']}, last checked {r['days']} days ago)" for r in due) + ")\n"
+        return out
+    except Exception:
+        return ""
+
+
 def topic_history_for(text: str, module: str = "") -> str:
     """Past answers, mistakes and flashcard misses on the topics this text is about, so explanations build on them."""
     try:
@@ -3769,6 +3871,7 @@ def api_chat():
         who = ""
     prompt = (f"(Student profile{' for ' + focus if focus else ''}:\n{who})\n" if who else "") \
         + vault_index.context(msg, focus or "") + topic_history_for(msg, focus or "") \
+        + level_context(msg, focus or "", str(d.get("topic") or ""), d.get("mode") or "auto") \
         + (f"({mode})\n" if mode else "") + (f"(Module in focus: {focus}.) " if focus else "") \
         + (f"({str(d['about'])[:6000]})\n" if d.get("about") else "") + msg
     note = None

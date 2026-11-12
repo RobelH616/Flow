@@ -136,7 +136,8 @@ def final_result(rows: list[dict], topics: list[str], day: str) -> dict:
     the marks overall, every topic asked at least once, and no topic at zero."""
     mine = [r for r in rows if r.get("check") == "final" and r.get("date", "")[:10] == day and set(r.get("concepts") or []) & set(topics)]
     got, of = sum(r["marks"] for r in mine), sum(r["of"] for r in mine)
-    per = {t: [r for r in mine if t in r["concepts"]] for t in topics}
+    # each topic needs a question of its own; the integrative problem doesn't stand in for one
+    per = {t: [r for r in mine if set(r["concepts"]) & set(topics) == {t}] for t in topics}
     missing = [t for t, rs in per.items() if not rs]
     zero = [t for t, rs in per.items() if rs and sum(r["marks"] for r in rs) == 0]
     integrative = any(len(set(r["concepts"]) & set(topics)) >= 2 for r in mine) or len(topics) == 1

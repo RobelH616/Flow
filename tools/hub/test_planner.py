@@ -124,3 +124,17 @@ def test_no_separate_catch_up_for_a_module_on_the_learn_path():
     lecs = [{"name": "L1", "module": "Maths", "path": "a.md", "week": 1, "behind": 3}, {"name": "C1", "module": "CA", "path": "b.md", "week": 1, "behind": 2}]
     s = planner.build([], [], 0, [], set(), 120, set(), set(), TODAY, catchup=lecs, paths=[f])["sessions"]
     assert [x["kind"] for x in s] == ["path", "catchup"] and s[1]["module"] == "CA"
+
+
+def test_the_last_two_days_before_an_exam_go_to_the_mistake_log_and_the_sheet():
+    cs = [concept("A", module="Maths"), concept("B", module="ST")]
+    d = [{"module": "Maths", "name": "Maths exam", "days": 2, "weight": "100%"},
+         {"module": "ST", "name": "ST test", "days": 1, "weight": "50%"},
+         {"module": "CA", "name": "CA coursework", "days": 1, "weight": "30%"}]
+    p = planner.build(cs, d, 0, [], set(), 240, set(), set(), TODAY, sheet_modules=("Maths",))
+    last = {s["module"]: s for s in p["sessions"] if s["id"].startswith(f"{TODAY}-lastday-")}
+    assert set(last) == {"Maths", "ST"}                       # an exam or test, never coursework
+    assert last["Maths"]["href"] == "#/notes-sheet" and "notes sheet" in last["Maths"]["title"]
+    assert last["ST"]["href"] == "#/mistakes" and "sheet" not in last["ST"]["title"]
+    far = planner.build(cs, [{"module": "Maths", "name": "Maths exam", "days": 9, "weight": "100%"}], 0, [], set(), 240, set(), set(), TODAY)
+    assert not [s for s in far["sessions"] if "lastday" in s["id"]]

@@ -113,7 +113,8 @@ def score(c: dict, deadlines: list[dict], blocks: dict[str, int], recent: set[st
 
 def build(concepts: list[dict], deadlines: list[dict], due_cards: int, open_mistakes: list[dict],
           recent_lectures: set[str], minutes: int, done: set[str], skipped: set[str], today: dt.date,
-          results: list[dict] = (), skills: list[dict] = (), catchup: list[dict] = (), paths: list[dict] = ()) -> dict:
+          results: list[dict] = (), skills: list[dict] = (), catchup: list[dict] = (), paths: list[dict] = (),
+          sheet_modules: tuple[str, ...] = ()) -> dict:
     # confident but wrong (marked "sure", under half the marks): a hidden misconception worth going back to
     overconfident = {k for r in results if r.get("confidence") == "sure" and r["of"] and r["marks"] / r["of"] < 0.5
                      for k in r["concepts"]}
@@ -143,6 +144,15 @@ def build(concepts: list[dict], deadlines: list[dict], due_cards: int, open_mist
                              "minutes": 30, "module": d["module"], "href": "#/papers",
                              "why": f"{d['name']} is in {d['days']} day{'s' if d['days'] != 1 else ''}: answer questions in the real "
                                     "format and time limit, then mark them, rather than re-reading notes"})
+    for d in deadlines:   # the last two days before an exam: go over the mistake log (and the notes sheet, where one is allowed)
+        if 0 < d["days"] <= 2 and not re.search(r"coursework|assignment|formative", d.get("name") or "", re.I):
+            sheet = d["module"] in sheet_modules
+            sessions.append({"id": f"{today}-lastday-{d['module']}", "kind": "mistakes",
+                             "title": f"{d['module']}: your mistake log" + (" and notes sheet" if sheet else ""), "minutes": 40,
+                             "module": d["module"], "href": "#/notes-sheet" if sheet else "#/mistakes",
+                             "why": f"{d['name']} is in {d['days']} day{'s' if d['days'] != 1 else ''}: the marks left to win are in the "
+                                    "mistakes you have already made, so retest each open one"
+                                    + (" and check the rule behind it is on your sheet" if sheet else "") + " rather than starting anything new"})
     # an exam with a date: today's share of the learn path, so the whole path is cleared a week before it
     # (recomputed from what is left each day, so a missed day just raises the number)
     on_path: set[str] = set()   # these modules get no separate "catch up on lecture X": the path is in teaching order

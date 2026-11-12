@@ -201,10 +201,19 @@ def alive_labels(vault: Path) -> set[str]:
     return {m["misconception"] for m in ms if m.get("misconception")} | {p["id"] for p in patterns.recurring(vault) if p["open"]}
 
 
+PAST_SHARE, PAST_SHARE_NEAR, NEAR_DAYS = 1 / 3, 1 / 2, 14
+
+
 def pick(items: list[dict], model: dict, alive: set[str], hist: dict[str, list[dict]], n: int,
-         today: dt.date | None = None, rng: random.Random | None = None) -> list[dict]:
+         today: dt.date | None = None, rng: random.Random | None = None, exam_days: int | None = None) -> list[dict]:
     """n questions: mostly the most useful, a quarter from topics that look fine, no topic more than twice,
-    then shuffled so topics are interleaved."""
+    then shuffled so topics are interleaved.
+
+    The lecturers' own questions (origin "lecturer": real past papers and examples) that have never been answered
+    go in first, up to a third of the set, or half once the exam is within NEAR_DAYS: they are the truest sample
+    of the exam, and each can only be met fresh once. Questions that catch a mistake still open are already
+    favoured by want(). (The order "open mistakes, then past-exam questions, then the rest" is Exam Cram
+    Coach's, ZeKaiNie/universal-examprep-skill, MIT; here it is a share inside the existing weighting.)"""
     today, rng = today or dt.date.today(), rng or random.Random()
     scored = [(want(i, model, alive, hist.get(i["id"], []), today) * rng.uniform(0.85, 1.15), i) for i in items]
     scored = sorted(((s, i) for s, i in scored if s > 0), key=lambda x: -x[0])
@@ -226,6 +235,10 @@ def pick(items: list[dict], model: dict, alive: set[str], hist: dict[str, list[d
             for c in i["concepts"]:
                 per_topic[c] = per_topic.get(c, 0) + 1
 
+    share = PAST_SHARE_NEAR if exam_days is not None and 0 <= exam_days <= NEAR_DAYS else PAST_SHARE
+    past = [x for x in scored if x[1].get("origin") == "lecturer" and not hist.get(x[1]["id"])]
+    if past and n >= 3:
+        take(past, max(1, round(n * share)))
     take([x for x in scored if not fine(x[1])], n - keep)
     take([x for x in scored if fine(x[1])], n)
     take(scored, n)                         # top up from whatever is left
@@ -275,7 +288,7 @@ def mark(vault: Path, module: str, qid: str, choice: str, confidence: str = "", 
         if est["now"] is not None:
             mastery.update(vault, c, 100 * est["now"], absolute=True)
     out = {"id": qid, "correct": right, "answer": item["answer"], "explain": item["explain"], "concepts": item["concepts"],
-           "source": item.get("source", {}), "diagnosis": "", "repeat": False}
+           "source": item.get("source", {}), "origin": item.get("origin", ""), "diagnosis": "", "repeat": False}
     if not right and choice in LETTERS:
         trap = (item.get("traps") or {}).get(choice, {})
         m = mistakes.add(vault, item["concepts"][0], item["stem"], f"{choice}: {item['options'][choice]}",

@@ -403,6 +403,31 @@ function sessionBar() {
   view.insertAdjacentHTML("afterbegin", `<a class="sess-bar small" href="#/session">${icon("arrow", 13)} Today's session · step ${s.current || 1} of 3 · back to the session</a>`);
 }
 
+// ---------------------------------------------------------------- Vault health: a read-only check of the notes (tools/vault_lint.py)
+async function pageHealth() {
+  const days = store.get("health-stale", 120);
+  view.innerHTML = `<div class="head"><h1>Vault health</h1><div class="row"><label class="small">Stale after <select id="vh-days">${[30, 60, 120, 240].map((d) => `<option ${d === days ? "selected" : ""}>${d}</option>`).join("")}</select> days</label><button id="vh-again" class="ghost">Check again</button></div></div>
+    <p class="small muted" style="margin-top:-12px">A check of your Obsidian notes. It only reports: <b>nothing here changes a note</b>, so what to do about each item is yours to decide (open it in Obsidian and fix, link or leave it).</p><div id="vh-body"><div class="card empty">Reading every note…</div></div>`;
+  const load = async (fresh) => {
+    const h = await api(`/api/vault-health?stale_days=${store.get("health-stale", 120)}${fresh ? "&fresh=1" : ""}`);
+    const open = (p) => `<a href="${hubLink(p)}">${esc(p.replace(/\.md$/, ""))}</a>${ON_PC ? ` <a class="small faint" href="${obsidianLink(p)}">Obsidian</a>` : ""}`;
+    const folder = (p) => p.split("/").slice(0, p.startsWith("Modules/") ? 2 : 1).join("/");
+    const byFolder = {};
+    h.broken.forEach((b) => (byFolder[folder(b.note)] ||= []).push(b));
+    $("#vh-body").innerHTML = `<div class="card"><b>${h.notes}</b> notes checked on ${esc(h.checked)}: <b>${h.broken_total}</b> broken link${h.broken_total === 1 ? "" : "s"} in ${h.broken.length} note${h.broken.length === 1 ? "" : "s"}, <b>${h.orphans.length}</b> orphan${h.orphans.length === 1 ? "" : "s"}, <b>${h.stale.length}</b> not touched for ${h.stale_days}+ days.</div>
+      <div class="card"><h2>Broken links</h2><p class="small muted" style="margin-top:-4px">A link to a note or file that doesn't exist: usually a topic that was renamed, or one the notes mention but that was never written.</p>
+        ${h.broken.length ? Object.entries(byFolder).sort((a, b) => b[1].length - a[1].length).map(([f, notes]) => `<details${Object.keys(byFolder).length === 1 ? " open" : ""}><summary><b>${esc(f)}</b> <span class="small faint">${notes.reduce((n, b) => n + b.links.length, 0)} in ${notes.length} note${notes.length === 1 ? "" : "s"}</span></summary>
+          <ul class="list small">${notes.map((b) => `<li><div>${open(b.note)}<div class="faint">${b.links.slice(0, 8).map((l) => `line ${l.line}: <code>${esc(l.link)}</code>`).join(" · ")}${b.links.length > 8 ? ` · and ${b.links.length - 8} more` : ""}</div></div></li>`).join("")}</ul></details>`).join("") : '<p class="small muted">None.</p>'}</div>
+      <div class="cols"><div class="card"><h2>Orphan notes</h2><p class="small muted" style="margin-top:-4px">Topic, lecture, book and explanation notes that nothing links to, so you won't come across them.</p>
+        ${h.orphans.length ? `<ul class="list small">${h.orphans.map((o) => `<li><span>${open(o.note)}</span></li>`).join("")}</ul>` : '<p class="small muted">None.</p>'}</div>
+      <div class="card"><h2>Not touched for a long time</h2><p class="small muted" style="margin-top:-4px">Topic and lecture notes with no change, test or study date in ${h.stale_days} days, oldest first.</p>
+        ${h.stale.length ? `<ul class="list small">${h.stale.slice(0, 60).map((o) => `<li><span>${open(o.note)}</span><span class="faint">${o.days} days (${esc(o.updated)})</span></li>`).join("")}</ul>${h.stale.length > 60 ? `<p class="small faint">and ${h.stale.length - 60} more</p>` : ""}` : '<p class="small muted">None.</p>'}</div></div>`;
+  };
+  $("#vh-days").onchange = (e) => { store.set("health-stale", +e.target.value); load(); };
+  $("#vh-again").onclick = () => load(true);
+  load();
+}
+
 // ---------------------------------------------------------------- Maths A notes sheet: advice from evidence; the student writes it
 async function pageNotesSheet() {
   const s = await api("/api/notes-sheet");
@@ -414,6 +439,8 @@ async function pageNotesSheet() {
       <div class="card"><h2>Mistakes you're still making</h2>${s.mistakes.length ? `<ul class="list small">${s.mistakes.map((m) => `<li><div><b>${esc(m.concept)}</b>${m.repeats ? ` <span class="tag weak">repeated</span>` : ""}<div class="faint">${esc(m.question)}: you put ${esc(m.mine)}, answer ${esc(m.expected)}${m.why ? ` · ${esc(m.why)}` : ""}</div></div></li>`).join("")}</ul>` : '<p class="small muted">None recorded yet. Do Maths A mocks and worksheets: the mistakes they reveal are the best candidates for the sheet.</p>'}</div>
       <div class="card"><h2>Flashcards you keep missing</h2>${s.misses.length ? `<ul class="list small">${s.misses.map(([q, n]) => `<li><span>${esc(q)}</span><b>${n}×</b></li>`).join("")}</ul>` : '<p class="small muted">None yet.</p>'}</div>
     </div><div class="stack">
+      ${(s.fading || []).length ? `<div class="card"><h2>Fading</h2><p class="small muted" style="margin-top:-4px">You knew these, and haven't been tested on them since: a line on the sheet is cheap insurance.</p><ul class="list small">${s.fading.map((c) => `<li><a href="#/topic?path=${encodeURIComponent(c.path)}">${esc(c.name)}</a><span class="faint">${c.was}% on ${esc(c.last)}, about ${c.now}% now</span></li>`).join("")}</ul></div>` : ""}
+      ${(s.patterns || []).length ? `<div class="card"><h2>Mistakes you repeat across topics</h2><ul class="list small">${s.patterns.map((p) => `<li><div><b>${esc(p.name)}</b> ×${p.count}${p.open ? ` <span class="tag weak">${p.open} open</span>` : ""}<div class="faint">${esc(p.what)} · ${p.topics.map(esc).join(", ")}</div></div></li>`).join("")}</ul></div>` : ""}
       <div class="card"><h2>Weakest topics</h2>${s.weak.length ? `<ul class="list small">${s.weak.map((c) => `<li><a href="#/topic?path=${encodeURIComponent(c.path)}">${esc(c.name)}</a><b>${Math.round(c.mastery)}%</b></li>`).join("")}</ul>` : '<p class="small muted">No Maths A topic tested yet.</p>'}</div>
       <div class="card"><h2>Cited advice</h2><p class="small muted">Claude ranks what to include by marks at stake, checks the wording against the lecture notes (file + page), and says what to leave off. It doesn't write the sheet.</p><button id="ns-ask">Get advice</button><div id="ns-job" style="margin-top:10px"></div></div>
       <div class="card"><h2>Versions</h2>${s.versions.length ? `<ul class="list small">${s.versions.map((v) => `<li><span>${esc(v.date)}</span><span class="faint">${esc(v.msg)}</span></li>`).join("")}</ul>` : '<p class="small muted">No versions yet: they appear as you edit the sheet.</p>'}</div>
@@ -1731,7 +1758,7 @@ async function pageTutor() {
   sessionStorage.removeItem("tutor-module");
   let topic = sessionStorage.getItem("tutor-topic") || "";   // started from a topic's page: its explanations are saved there
   sessionStorage.removeItem("tutor-topic");
-  const MODES = [["auto", "Any (just ask)"], ["teach", "Teach me"], ["deep", "Deep understanding"], ["socratic", "Socratic (don't tell me)"],
+  const MODES = [["auto", "Any (just ask)"], ["teach", "Teach me"], ["deep", "Deep understanding"], ["socratic", "Tutor me by questions (levels 0-5)"],
     ["worked", "Worked example"], ["exam", "Exam practice (marked)"], ["code", "Programming help"], ["misconception", "Find my misconception"], ["revise", "Revise my weak spots"], ["project", "Project mentor"], ["teachback", "I'll teach it to you (feedback)"]];
   const mode = store.get("tutor-mode", "auto");
   view.innerHTML = `<div class="head"><h1>Tutor</h1><div class="row"><select id="t-mode" aria-label="Tutor mode">${MODES.map(([k, l]) => `<option value="${k}" ${k === mode ? "selected" : ""}>${l}</option>`).join("")}</select><select id="t-module">${moduleOptions(mod)}</select><a class="btn ghost" href="#/teachback" title="Teach a topic out loud and get feedback">${icon("mic", 14)} Teach it back</a><button id="newchat">New chat</button></div></div>
@@ -2608,7 +2635,7 @@ async function pageUsage() {
 loadUsage(); setInterval(loadUsage, 60000);
 
 
-const routes = { drill: pageDrill, path: async () => { store.set("topics-view", "path"); location.replace("#/topics"); }, careers: pageCareers, teachback: pageTeachback, schedule: pageSchedule, read: pageRead, practice: pageCodingPractice, library: pageLibrary, rmtask: pageRmTask, project: pageProject, "notes-sheet": pageNotesSheet, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, roadmap: pageRoadmap, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
+const routes = { drill: pageDrill, path: async () => { store.set("topics-view", "path"); location.replace("#/topics"); }, careers: pageCareers, teachback: pageTeachback, schedule: pageSchedule, read: pageRead, practice: pageCodingPractice, library: pageLibrary, rmtask: pageRmTask, project: pageProject, "notes-sheet": pageNotesSheet, health: pageHealth, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, roadmap: pageRoadmap, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
   code: pageCode, problem: pageProblem, tutor: pageTutor, cards: pageCards, activity: pageActivity };
 const tabOf = { teachback: "tutor", read: "library", practice: "code", library: "library", rmtask: "roadmap", project: "roadmap", worksheet: "topics", topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
 // The side menu has seven entries; the pages that belong together share one entry and a strip of tabs at the top.
@@ -2617,7 +2644,7 @@ const GROUPS = {
   practise: [["drill", "Drill"], ["cards", "Flashcards"], ["papers", "Papers"], ["code", "Code"], ["mistakes", "Mistakes"]],
   progress: [["progress", "Progress"], ["skills", "Skills"]],
   plan: [["schedule", "Schedule"], ["roadmap", "Roadmap"]],
-  more: [["library", "Library"], ["careers", "Careers"]],
+  more: [["library", "Library"], ["careers", "Careers"], ["health", "Vault health"]],
 };
 const groupOf = (page) => Object.keys(GROUPS).find((g) => GROUPS[g].some(([k]) => k === page)) || "";
 let subTabs = null;   // the strip for the page being shown; put back whenever a page redraws itself

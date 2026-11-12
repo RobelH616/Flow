@@ -223,3 +223,17 @@ def test_lecturer_questions_are_preferred_a_little(tmp_path):
     m = the_model(tmp_path, [])
     it = items(1, 0)[0]
     assert bank.want(it | {"origin": "lecturer"}, m, set(), [], TODAY) > bank.want(it, m, set(), [], TODAY)
+
+
+def test_unseen_lecturer_questions_go_in_first_and_more_so_near_the_exam(tmp_path):
+    m = the_model(tmp_path, ev("Sets", 1.0) + ev("Relations", 0.0))
+    pool = items(8, 8)
+    for i in pool[:6]:                       # six of the strong topic's questions are the lecturers' own
+        i["origin"] = "lecturer"
+    count = lambda chosen: sum(1 for i in chosen if i.get("origin") == "lecturer")  # noqa: E731
+    far = [count(bank.pick(pool, m, set(), {}, 6, TODAY, random.Random(s))) for s in range(8)]
+    near = [count(bank.pick(pool, m, set(), {}, 6, TODAY, random.Random(s), exam_days=10)) for s in range(8)]
+    assert min(far) >= 2 and min(near) >= 2 and sum(near) >= sum(far)
+    seen = {i["id"]: [{"date": "2026-10-01 10:00", "marks": 0, "of": 1}] for i in pool[:6]}
+    again = bank.pick(pool, m, set(), seen, 6, TODAY, random.Random(1))
+    assert len(again) == 4 and [i["concepts"][0] for i in again].count("Relations") == 2   # met already: the usual choice (two per topic)
