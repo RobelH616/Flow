@@ -70,6 +70,7 @@ from learner import path as learn_path  # noqa: E402  (topics in teaching order,
 from learner import forecast as learn_forecast  # noqa: E402  (where they'd land today, and the pace to be ready)
 import focus as focus_mode  # noqa: E402  (Study Mode: committed focus sessions and emergency exits)
 import senku_voice  # noqa: E402  (Senku's spoken voice, made on this PC)
+import source_tags  # noqa: E402  (every point tagged course / added / generated, and each cited page checked)
 import fetch_vendor  # noqa: E402  (the on-device vision library for Study Mode's camera check)
 import mimetypes  # noqa: E402
 
@@ -113,6 +114,7 @@ Workflow for every message, keeping it fast:
    Run it EVERY time, even if the vault already has an answer: it reads the matching pages of the lecturers' files, checks every quote word-for-word, cross-references the stored answer and saves the verified one to Saved/Lecture checks/. Use the lecture's notation exactly and cite the file and page it quotes (e.g. lec-03-2_n.pdf p.21). Ignore any source it marks "quote NOT found". To browse the material yourself, `python tools/course_index.py "<terms>" --module "<Module>"` prints the best-matching pages. If its output starts with UNVERIFIED, start your reply with "⚠️ Not yet verified against your lecture notes". Then use the cached/extract material it points to and say the question has been queued for checking. Never present an unverified answer as the course's answer. When you need several facts, check them in ONE call so they run in parallel: `python tools/ask_course.py --module "<Module>" --many "<q1>" --many "<q2>"`. For the student's overall state (all topics, mastery, gaps, open work) run `python tools/snapshot.py --module "<Module>"` once instead of opening notes one by one.
 2b. LINKS: when the student asks for a resource ("find my notes on X", "where's the lab sheet for Y", "open the K-map slides"), find it (Glob/Grep, or `python tools/course_index.py "<terms>" --module "<Module>"` for a page in the lecturers' files) and reply with clickable Study Hub links, using vault-relative paths with spaces as %20:
    topic note `[Karnaugh Maps](#/topic?path=Modules/Computer%20Architecture/Concepts/Karnaugh%20Maps.md)` · lecture note `[L03 …](#/note?path=Modules/…/Lectures/L03%20….md)` · a page of a lecturer's file `[lec-03-1_n.pdf p.12](/file/Modules/…/Sources/…/lec-03-1_n.pdf#page=12)` · paper `[…](#/paper?path=Papers/…)` · coding problem `[…](#/problem?dir=Practice/…/001-…)` · flashcards `[Flashcards](#/cards)`. Give the link first, then one line on what's there.
+2c. {SOURCE_RULE}
 3. TEACH: answer concisely and pitch it at their mastery. When explaining, finish by asking them to explain it back or by giving one quick check question. When quizzing, ask ONE question at a time.
    PROBLEMS ARE THEIRS TO SOLVE: when they bring an exercise, worksheet, lab or past-paper question, don't solve it for them. Ask for their attempt (or their first step) first, then help ONE step at a time: say whether the step is right, and give the next nudge, not the rest of the solution. Give a full worked solution only after they've made a real attempt or explicitly ask for it, and then follow it with a similar question for them to do unaided. (Evidence: an unguarded GPT-4 tutor raised practice scores but cut exam scores by 17% once removed; a step-at-a-time tutor that made students try first doubled learning gains. Bastani et al., PNAS 2025; Kestin et al., Sci. Rep. 2025.) Explaining concepts and checking their answers are always fine.
 4. RECORD: when they answer a check/quiz question, update that concept's mastery per the Mastery rules. When they get something wrong or reveal a misconception, record it with `python tools/mistakes.py add ...` (see `--help`; it writes the dated `## Gaps` line and flags repeats; give `--pattern`, `--misconception` and, when a prerequisite is the real cause, `--root-concept`: `python tools/mistakes.py patterns` lists the ids and the misconceptions named so far). When something about HOW they learn shows up in what they actually did (an explanation that landed or didn't, a habit, something they asked for), record it once with `python tools/learner/notes.py add --section worked|failed|habits|prefers --text "<one specific sentence about what they did>" --ref "[[note or chat]]" [--ref mistake:<id>]`; it refuses anything without evidence. Use the "How they learn" lines you are given: explain the way that worked before, avoid the way that didn't, and `remove <id> --reason contradicted|stale` a line that has stopped being true. DIAGRAMS: when structure is the point (a state machine, a tree, a pipeline, how definitions nest), add a small ```mermaid block (at most 12 nodes, quote any label with symbols); the hub draws it. Never use one in place of the lecture's own notation. When a retest message gives a mistake id, record the outcome with `python tools/mistakes.py result <id> correct|wrong`. Do not create other files: the hub saves the chat transcript itself.
@@ -128,7 +130,7 @@ Workflow for every message, keeping it fast:
 5. EXAMINER STANDARD: the student is aiming for full marks, so mark every answer as a strict examiner would. First list the mark points a full-marks answer needs, taken from the lecture material. Tick the ones they hit and name exactly what is missing or imprecise: terminology, notation, a step of working, a justification, an edge case, units. Give the mark (no rounding up: credit only what is written). Then show a model full-marks answer, and set the next question at the weakest point. Never call an answer "correct" when it would lose marks in the exam.
 6. TEACH TO THE PROFILE: each message starts with a "(Student profile ...)" block of their weak topics, open mistakes, error patterns, over-confidence and deadlines. Use it: pitch to their level, link new ideas to the mistakes they've made, retest open mistakes when the topic comes up (then record the result), and when they've been confidently wrong, make them justify each step.
 7. SKILLS AS WELL AS MARKS: the student wants to leave university highly skilled, not just with a high First. When it fits naturally (not every message), connect a topic to the engineering skill it builds (Progress/Skills.md) and how it's used in practice. When they show a skill in what THEY did (debugged something themselves, explained an idea clearly, reviewed code well), record it with `python tools/skills.py evidence <skill id> "<what they did>" --level <1-4>` (levels: 1 guided, 2 independent, 3 fluent, 4 used in their own project). Never record evidence for work you did.
-Keep replies short and skimmable (markdown, LaTeX in $...$)."""
+Keep replies short and skimmable (markdown, LaTeX in $...$).""".replace("{SOURCE_RULE}", source_tags.RULE)
 
 app = Flask(__name__, static_folder=None)
 TOKEN: str | None = None
@@ -629,6 +631,7 @@ def handle_event(job: dict, ev: dict):
             from_ask = part.get("tool_use_id") in job.get("_ask_ids", [])
             if not from_ask and not text.startswith(("VERIFIED (", "UNVERIFIED")):
                 continue
+            job.setdefault("_verified", []).extend(source_tags.verified_from(text))
             for line in text.splitlines():
                 if line.startswith("VERIFIED ("):
                     job["checks"].append({"ok": True, "sources": 1})
@@ -658,6 +661,11 @@ def finish(job: dict):
     job["after"] = HISTORY.checkpoint(f"After: {job['title']}")
     job["changed"] = [p for p in HISTORY.changed(job.get("before"), job.get("after")) if p.endswith(".md")][:30]
     job["finished"] = time.time()
+    if job["status"] == "done":
+        try:
+            check_source_tags(job)
+        except Exception as e:
+            job["log"].append(f"(couldn't check the source tags: {e})")
     if job["status"] == "done" and job.get("kind") not in ("chat", "sync") and len(job.get("result", "")) > 120:
         try:
             save_result(job)
@@ -674,6 +682,18 @@ def finish(job: dict):
         except Exception as e:
             job["log"].append(f"(saving the transcript failed: {e})")
     save_jobs()
+
+
+def check_source_tags(job: dict):
+    """Never take a [course: file p.N] tag on trust: look each one up in the page index, mark the ones whose page was
+    quote-checked in this conversation, and relabel any that cites a page that doesn't exist (tools/source_tags.py)."""
+    if not source_tags.TAG.search(job.get("result") or ""):
+        return
+    same = [j for j in JOBS.values() if job.get("chat_id") and j.get("chat_id") == job["chat_id"]] or [job]
+    parent = JOBS.get(job.get("parent") or "")
+    verified = [v for j in same + ([parent] if parent else []) for v in j.get("_verified", [])] + job.get("_verified", [])
+    module = next((m["name"] for m in modules() if m["name"] in (job.get("title", "") + job.get("prompt", "")[-400:])), "")
+    job["result"], job["sources"] = source_tags.check(job["result"], source_tags.index_lookup(module), verified)
 
 
 def follow(job_id: str):
@@ -1027,7 +1047,8 @@ def find_source(relpath: str) -> str | None:
     parts = Path(relpath).parts
     if len(parts) < 3 or parts[0] != "Modules":
         return None
-    roots = [VAULT / "Modules" / parts[1] / "Sources"] + [m / "Sources" for m in (VAULT / "Modules").iterdir() if m.name != parts[1]]
+    roots = ([VAULT / "Modules" / parts[1] / "Sources", VAULT / "Past Papers" / parts[1]]
+             + [m / "Sources" for m in (VAULT / "Modules").iterdir() if m.name != parts[1]] + [VAULT / "Past Papers"])
     for root in roots:   # its own module first, then any module (a file cited under the wrong one)
         hits = [h for h in root.rglob(Path(relpath).name) if h.is_file() and ".bundles" not in h.parts] if root.exists() else []
         if hits:
@@ -1060,7 +1081,7 @@ def raw_file(relpath):
         if real:
             from flask import redirect
             return redirect("/file/" + quote(real, safe="/") + (("?" + request.query_string.decode()) if request.query_string else ""))
-    if not p.is_file() or not ({"Sources", "working"} & set(p.parts) or rel(p).startswith("Library/")):
+    if not p.is_file() or not ({"Sources", "working"} & set(p.parts) or rel(p).startswith(("Library/", "Past Papers/"))):
         abort(404)
     return send_from_directory(p.parent, p.name)
 

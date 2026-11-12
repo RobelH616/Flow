@@ -3,6 +3,10 @@
     python tools/learner/cli.py build                      rebuild Progress/learner/ (model.json + Learner model.md)
     python tools/learner/cli.py show [--module "<Module>"] the model as text (what skills and the tutor read)
     python tools/learner/cli.py explain "<Topic>"          the evidence behind one topic's number
+    python tools/learner/cli.py levels [--module "<Module>"] [--topics "A;B"] [--lecture "<Lecture>"] [--focus "A"]
+                                                           the 0-5 skill map (computed from the evidence, never stored)
+    python tools/learner/cli.py retests [--module "<Module>"]   topics due an unannounced re-test
+    python tools/learner/cli.py final --topics "A;B"       did today's final mixed test pass (rows logged --check final)
 """
 from __future__ import annotations
 
@@ -15,12 +19,14 @@ from pathlib import Path
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 VAULT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(VAULT / "tools"))
-from learner import events, model, notes, patterns  # noqa: E402
+from learner import events, level, model, notes, patterns  # noqa: E402
 
 
 def current(vault: Path = VAULT, today: dt.date | None = None) -> dict:
     """The model as of now, built fresh from the records (fast: a few hundred notes and a few thousand rows)."""
-    m = model.build(vault, events.load(vault), today)
+    evidence = events.load(vault)
+    m = model.build(vault, evidence, today)
+    m["levels"] = level.all_levels(vault, m, evidence)
     m["patterns"] = patterns.recurring(vault)
     m["misconceptions"] = patterns.catalogue(vault)
     m["how_they_learn"] = notes.text(vault, today)
@@ -109,11 +115,38 @@ if __name__ == "__main__":
     sub.add_parser("build")
     p = sub.add_parser("show"); p.add_argument("--module", default="")
     p = sub.add_parser("explain"); p.add_argument("topic")
+    p = sub.add_parser("levels"); p.add_argument("--module", default=""); p.add_argument("--topics", default="")
+    p.add_argument("--lecture", default=""); p.add_argument("--focus", default="")
+    p = sub.add_parser("retests"); p.add_argument("--module", default="")
+    p = sub.add_parser("final"); p.add_argument("--topics", required=True)
     a = ap.parse_args()
     if a.cmd == "build":
         m = write()
         print(f"wrote Progress/learner/ ({sum(s['tested'] for s in m['modules'].values())} topics with evidence)")
     elif a.cmd == "show":
         print(text(current(), a.module))
+    elif a.cmd == "levels":
+        m = current()
+        names = [t.strip() for t in a.topics.split(";") if t.strip()]
+        if a.lecture:
+            from learner import path as _path
+            names += [n for mod in m["modules"] for lec, (_, listed) in _path.lecture_order(VAULT, mod).items()
+                      if a.lecture.lower() in lec.lower() for n in listed]
+        if not names:
+            names = [n for n, t in m["topics"].items() if not a.module or t["module"] == a.module]
+        unknown = [n for n in names if n not in m["levels"]]
+        print(level.skill_map(m["levels"], list(dict.fromkeys(names)), a.focus) or "No such topics.")
+        if unknown:
+            print("No topic note called: " + ", ".join(unknown) + " (use the exact note names)")
+    elif a.cmd == "retests":
+        m = current()
+        rs = level.retests(m, m["levels"], a.module)
+        print("\n".join(f"{r['topic']}: level {r['level']}, last checked {r['days']} days ago, about {round(100 * r['retention'])}% retained"
+                        for r in rs) or "Nothing is due a re-test.")
+    elif a.cmd == "final":
+        sys.path.insert(0, str(VAULT / "tools"))
+        import results
+        r = level.final_result(results.load(VAULT), [t.strip() for t in a.topics.split(";") if t.strip()], dt.date.today().isoformat())
+        print(("PASSED" if r["passed"] else "NOT PASSED") + ": " + r["why"])
     else:
         print(model.explain(a.topic, events.load(VAULT)))

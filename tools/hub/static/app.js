@@ -114,10 +114,28 @@ function renderMd(md, el) {
     try { return katex.renderToString(m.tex, { displayMode: m.display, throwOnError: false, strict: "ignore" }); }
     catch { return esc(m.display ? `$$${m.tex}$$` : `$${m.tex}$`); }
   });
-  el.innerHTML = html;
+  el.innerHTML = sourceChips(html);
   el.classList.add("md");
   linkTimestamps(el);
   drawDiagrams(el);
+}
+
+// Source tags (tools/source_tags.py): where each point of an answer comes from. The hub has already checked every
+// course tag against the page index, so "course ✓" = quote-checked this conversation, "course" = a real page.
+function sourceChips(html) {
+  return html.replace(/\[(course ✓|course|added|generated)(?::\s*([^\]<]*))?\]/g, (_, kind, body) => {
+    if (kind === "added") return `<span class="src added" title="Background the AI added: it is not in your lecture files, and may differ from how your lecturer does it">AI-added</span>`;
+    if (kind === "generated") return `<span class="src gen" title="${esc(body || "Made by the AI (an example, question or model answer): not from your lecturer")}">AI-generated${body ? " ⚠" : ""}</span>`;
+    const refs = (body || "").split(/\s*;\s*/).filter(Boolean).map((r) => {
+      const m = r.match(/^(.+?) (p\.|line )(\d+)(?:, (.*))?$/);
+      if (!m) return esc(r);
+      const href = `/file/Modules/_/Sources/${encodeURIComponent(m[1])}${m[2] === "p." ? "#page=" + m[3] : ""}`;
+      return `<a href="${href}" title="${esc(m[4] || "Open this page")}">${esc(m[1])} ${m[2]}${m[3]}</a>`;
+    }).join("; ");
+    return kind === "course ✓"
+      ? `<span class="src ok" title="From your lecture files: a quote from this page was checked word-for-word">Your materials ✓ ${refs}</span>`
+      : `<span class="src cited" title="This page exists in your lecture files, but nothing from it was quote-checked in this conversation">Cited ${refs}</span>`;
+  });
 }
 
 // ```mermaid blocks in tutor answers and notes become diagrams. The library (MIT, pinned) is fetched only the first
@@ -197,6 +215,9 @@ function checkBadge(j) {
   const cs = j.checks || [];
   if (!COURSE_KINDS.includes(j.kind) && !cs.length) return "";
   const bad = cs.filter((c) => !c.ok).length, good = cs.filter((c) => c.ok).length;
+  const s = j.sources, n = s ? [[s.verified, "from your materials ✓"], [s.unchecked, "cited, not quote-checked"], [s.added, "AI-added"], [(s.generated || 0) + (s.missing || 0), "AI-generated"]].filter((x) => x[0]).map((x) => `${x[0]} ${x[1]}`).join(" · ") : "";
+  const src = n ? `<div class="small muted check-badge">Points: ${n}${s.missing ? ` · <b style="color:var(--weak)">${s.missing} cited a page that isn't in your files (relabelled AI-generated)</b>` : ""}</div>` : "";
+  if (src) return (bad ? `<div class="tag shaky check-badge">${icon("alert", 13)} ${bad} fact check${bad > 1 ? "s" : ""} couldn't be checked against your lecture notes yet (queued)</div>` : "") + src;
   if (bad) return `<div class="tag shaky check-badge">${icon("alert", 13)} ${bad} fact check${bad > 1 ? "s" : ""} couldn't be checked against your lecture notes yet (queued)</div>`;
   if (good) return `<div class="tag strong check-badge">${icon("check", 13)} Checked against your lecture notes (${good} lookup${good > 1 ? "s" : ""})</div>`;
   return `<div class="tag untested check-badge">${icon("info", 13)} Not checked against lecture notes</div>`;

@@ -118,6 +118,11 @@ label { font-size: .8em; font-weight: 500; color: var(--muted); display: block; 
   background: color-mix(in srgb, var(--c, var(--untested)) 13%, transparent); color: color-mix(in srgb, var(--c, var(--muted)) 85%, var(--ink)); }
 .tag.untested { color: var(--muted); }
 .check-badge { margin-bottom: var(--s2); }
+.src { display: inline-block; font-size: .72em; font-weight: 500; line-height: 1.5; padding: 0 7px; border-radius: 99px; margin-right: 5px; vertical-align: 1px;
+  background: color-mix(in srgb, var(--c, var(--untested)) 13%, transparent); color: color-mix(in srgb, var(--c, var(--muted)) 85%, var(--ink)); }
+.src a { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); }
+.src.ok { --c: var(--strong); } .src.cited { --c: var(--shaky); }
+.src.added, .src.gen { color: var(--muted); border: 1px dashed color-mix(in srgb, var(--muted) 50%, transparent); background: transparent; }
 .bar { height: 5px; border-radius: 99px; background: var(--sunk); display: flex; overflow: hidden; margin: var(--s3) 0 var(--s2); gap: 2px; }
 .bar span { display: block; height: 100%; border-radius: 99px; }
 .stat { font-size: 1.75rem; font-weight: 650; line-height: 1; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }

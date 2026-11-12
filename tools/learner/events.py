@@ -36,6 +36,8 @@ class Evidence:
     kind: str
     source: str       # where it came from, for the explanation shown to the student
     module: str = ""
+    recall: str = ""  # "unprompted" (asked cold) | "prompted" (straight after being told or hinted) | "" (not recorded)
+    check: str = ""   # what kind of check it was: placement | check | retest | edge | teach | final | ""
 
     @property
     def day(self) -> dt.date:
@@ -92,7 +94,8 @@ def from_results(vault: Path) -> list[Evidence]:
         label = Path(r["paper"]).stem if r.get("paper") else (r.get("source") or "question")
         for t in topics:
             out.append(Evidence(t, when, max(0.0, min(1.0, r.get("marks", 0) / of)), w, kind,
-                                f"{label} {r.get('q', '')}".strip(), r.get("module", "")))
+                                f"{label} {r.get('q', '')}".strip(), r.get("module", ""),
+                                r.get("recall", "") or "", r.get("check", "") or ""))
     return out
 
 

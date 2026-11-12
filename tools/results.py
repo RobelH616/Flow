@@ -7,6 +7,9 @@ attempt sidecar the Study Hub saves while the student answers (Papers/<Module>/.
         --concepts "Two's Complement;Overflow" --type calculation --marks 2 --of 3
     python tools/results.py add --source tutor --module "Mathematics A" --q "quantifier negation" \
         --concepts "Universal and Existential Quantifiers" --type short --marks 1 --of 2 --confidence sure
+    (tutor checks also say how the answer was earned, which the 0-5 skill levels need, tools/learner/level.py:
+        --recall unprompted|prompted   asked cold, or straight after an explanation or hint
+        --check placement|check|retest|edge|teach|final)
     python tools/results.py summary [--module NAME]
 
 Question types: mcq, short, define, explain, calculation, trace, proof, code, compare, long, truefalse.
@@ -24,6 +27,8 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 VAULT = Path(__file__).resolve().parents[1]
 TYPES = ["mcq", "short", "define", "explain", "calculation", "trace", "proof", "code", "compare", "long", "truefalse"]
 CONFIDENCE = ["guess", "unsure", "sure"]
+RECALL = ["unprompted", "prompted"]
+CHECKS = ["placement", "check", "retest", "edge", "teach", "final"]
 
 
 def _file(vault: Path) -> Path:
@@ -44,9 +49,11 @@ def attempt_sidecar(vault: Path, paper: str) -> dict:
 
 
 def add(vault: Path, q: str, concepts: list[str], qtype: str, marks: float, of: float, paper: str = "", module: str = "",
-        source: str = "paper", confidence: str = "", seconds: float | None = None) -> dict:
+        source: str = "paper", confidence: str = "", seconds: float | None = None, recall: str = "", check: str = "") -> dict:
     if qtype not in TYPES:
         raise ValueError(f"type must be one of {', '.join(TYPES)}")
+    if recall not in ("", *RECALL) or check not in ("", *CHECKS):
+        raise ValueError(f"recall must be one of {', '.join(RECALL)}; check one of {', '.join(CHECKS)}")
     side = attempt_sidecar(vault, paper) if paper else {}
     part = side.get("parts", {}).get(q, {})
     module = module or (Path(paper).parent.name if paper else "")
@@ -55,7 +62,7 @@ def add(vault: Path, q: str, concepts: list[str], qtype: str, marks: float, of: 
            "concepts": concepts, "type": qtype, "marks": marks, "of": of,
            "confidence": confidence or part.get("confidence", ""),
            "seconds": seconds if seconds is not None else part.get("seconds"),
-           "attempt": len(prior) + 1}
+           "attempt": len(prior) + 1} | ({"recall": recall} if recall else {}) | ({"check": check} if check else {})
     f = _file(vault)
     f.parent.mkdir(exist_ok=True)
     with f.open("a", encoding="utf-8") as fh:
@@ -114,12 +121,20 @@ if __name__ == "__main__":
     p.add_argument("--marks", type=float, required=True); p.add_argument("--of", type=float, required=True)
     p.add_argument("--paper", default=""); p.add_argument("--module", default=""); p.add_argument("--source", default="paper")
     p.add_argument("--confidence", default="", choices=["", *CONFIDENCE]); p.add_argument("--seconds", type=float)
+    p.add_argument("--recall", default="", choices=["", *RECALL]); p.add_argument("--check", default="", choices=["", *CHECKS])
     p = sub.add_parser("summary"); p.add_argument("--module", default="")
     a = ap.parse_args()
     if a.cmd == "add":
         r = add(VAULT, a.q, [c.strip() for c in a.concepts.split(";") if c.strip()], a.type, a.marks, a.of, a.paper,
-                a.module, a.source, a.confidence, a.seconds)
+                a.module, a.source, a.confidence, a.seconds, a.recall, a.check)
         print(f"logged {r['q']}: {r['marks']}/{r['of']} (attempt {r['attempt']})")
+        if a.check or a.recall:   # the levels after this answer, straight from the evidence (the tutor shows these, never its own)
+            try:
+                from learner import cli as _cli, level as _level
+                m = _cli.current(VAULT)
+                print(_level.skill_map(m["levels"], [c for c in r["concepts"] if c in m["levels"]]))
+            except Exception as e:
+                print(f"(levels unavailable: {e})")
     else:
         rows = [r for r in load(VAULT) if not a.module or r["module"] == a.module]
         print(json.dumps(summary(rows), indent=1, ensure_ascii=False))
