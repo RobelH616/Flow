@@ -123,6 +123,10 @@ function renderMd(md, el) {
 // Source tags (tools/source_tags.py): where each point of an answer comes from. The hub has already checked every
 // course tag against the page index, so "course ✓" = quote-checked this conversation, "course" = a real page.
 function sourceChips(html) {
+  // a tag written inside code is an example of the notation, not a claim: leave code alone
+  return html.split(/(<pre[\s\S]*?<\/pre>|<code[\s\S]*?<\/code>)/).map((part, i) => (i % 2 ? part : sourceChipsIn(part))).join("");
+}
+function sourceChipsIn(html) {
   return html.replace(/\[(course ✓|course|added|generated)(?::\s*([^\]<]*))?\]/g, (_, kind, body) => {
     if (kind === "added") return `<span class="src added" title="Background the AI added: it is not in your lecture files, and may differ from how your lecturer does it">AI-added</span>`;
     if (kind === "generated") return `<span class="src gen" title="${esc(body || "Made by the AI (an example, question or model answer): not from your lecturer")}">AI-generated${body ? " ⚠" : ""}</span>`;
