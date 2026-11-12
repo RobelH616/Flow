@@ -27,7 +27,7 @@ from pathlib import Path
 EXITS_PER_MONTH = 3
 STALE_SECONDS = 90        # no heartbeat for this long = the page that held the session is gone
 LOCK_FRESH = 15           # the key block is honoured only while the lock is this fresh (fails open)
-DISTRACTIONS = ("left_app", "no_face", "looking_away", "looking_down", "phone", "late_from_break", "left_fullscreen", "glance")
+DISTRACTIONS = ("left_app", "no_face", "looking_away", "looking_down", "phone", "late_from_break", "left_fullscreen", "glance", "camera_lost")
 SETTINGS_VERSION = 2      # 2 (2026-11-11): the first defaults let phone scrolling through; sensitivity keys are reset once
 USES_EXIT = ("emergency", "force_quit")
 DEFAULTS = {

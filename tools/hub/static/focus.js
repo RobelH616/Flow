@@ -7,9 +7,9 @@
 const FOCUS = { page: Math.random().toString(36).slice(2, 10), run: null, info: null };
 const FOCUS_SAY = {
   left_app: "Back to the Study Hub", left_fullscreen: "Go back to full screen", no_face: "Back to your desk",
-  looking_away: "Eyes back on your work", looking_down: "Eyes up: back to the screen", phone: "Put the phone down", late_from_break: "Break's over",
+  looking_away: "Eyes back on your work", looking_down: "Eyes up: back to the screen", phone: "Put the phone down", late_from_break: "Break's over", camera_lost: "The camera check has lost the camera",
 };
-const FOCUS_KIND = { left_app: "left the app", left_fullscreen: "left full screen", no_face: "away from desk", looking_away: "looking away", looking_down: "looking down", phone: "phone", late_from_break: "late back from a break", glance: "short glances (no alarm)" };
+const FOCUS_KIND = { left_app: "left the app", left_fullscreen: "left full screen", no_face: "away from desk", looking_away: "looking away", looking_down: "looking down", phone: "phone", late_from_break: "late back from a break", camera_lost: "camera lost", glance: "short glances (no alarm)" };
 const focusClock = (s) => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s % 60).padStart(2, "0"); };
 
 // ---------------------------------------------------------------- alarm: made in the browser, no sound files
@@ -49,9 +49,14 @@ const focusCam = {
       this.stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480, facingMode: "user" }, audio: false });
     } catch (e) { this.error = "The camera was refused or isn't available."; return false; }
     try {
+      // The video the check reads stays in the page, out of sight, for the whole session. (A video taken out of the
+      // page is paused by the browser: the check then re-read one frozen frame and never saw anything change.)
       this.video = document.createElement("video");
       this.video.muted = true; this.video.playsInline = true; this.video.srcObject = this.stream;
+      this.video.style.cssText = "position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:0;pointer-events:none";
+      document.body.appendChild(this.video);
       await this.video.play();
+      this.lastCt = -1; this.freshAt = performance.now(); this.errs = 0;
       if (!this.face) {
         // the code editor's loader leaves a global `define` that the vision library's own loader trips over: hide it while loading
         const amd = window.define;
@@ -76,9 +81,26 @@ const focusCam = {
     }
   },
   // one reading: {face, yaw, pitch, phone}, smoothed over the last few frames. The frame itself is not kept.
+  // a second, visible copy of the picture for the calibration dialog; removing it does not touch the one being read
+  preview() {
+    const v = document.createElement("video");
+    v.muted = true; v.playsInline = true; v.autoplay = true; v.srcObject = this.stream;
+    v.play().catch(() => {});
+    return v;
+  },
+  // If no new picture has arrived for 3 seconds (camera unplugged, taken by another app, video paused) or the check
+  // keeps failing, say so instead of repeating the last good reading: {stalled: true}.
   read() {
-    if (!this.video || this.video.readyState < 2) return this.last;
+    if (!this.video) return this.last;
     const now = performance.now();
+    const ct = this.video.currentTime;
+    const track = this.stream && this.stream.getVideoTracks()[0];
+    if (ct !== this.lastCt && track && track.readyState === "live") { this.lastCt = ct; this.freshAt = now; }
+    else if (now - this.freshAt > 3000 || this.errs > 6) {
+      if (this.video.paused) this.video.play().catch(() => {});
+      return (this.last = { stalled: true, face: false, yaw: 0, pitch: 0, eyeDown: 0, eyeSide: 0, phone: 0, rawPhone: 0 });
+    }
+    if (this.video.readyState < 2) return this.last;
     let s = { face: false, yaw: 0, pitch: 0, eyeDown: 0, eyeSide: 0, phone: 0 };
     try {
       const r = this.face.detectForVideo(this.video, now);
@@ -89,11 +111,12 @@ const focusCam = {
       }
       const d = this.det.detectForVideo(this.video, now + 1);
       s.phone = Math.max(0, ...d.detections.map((x) => (x.categories[0] || {}).score || 0));
-    } catch (e) { return this.last; }
+    } catch (e) { this.errs++; return this.last; }
+    this.errs = 0;
     this.last = { ...this.smooth.push(s), rawPhone: s.phone };
     return this.last;
   },
-  stop() { if (this.stream) this.stream.getTracks().forEach((t) => t.stop()); this.stream = null; this.video = null; this.last = null; },
+  stop() { if (this.stream) this.stream.getTracks().forEach((t) => t.stop()); if (this.video) this.video.remove(); this.stream = null; this.video = null; this.last = null; },
 };
 
 // ---------------------------------------------------------------- start dialog
@@ -175,8 +198,9 @@ async function focusCalibrate(settings, begin) {
   const stopLoop = () => clearInterval(timer);
   q("#fc-skip").onclick = () => { stopLoop(); focusCam.stop(); begin({}, false); };
   if (!(await focusCam.start())) { q("#fc-msg").innerHTML = `<b>${esc(focusCam.error)}</b> Study Mode will still run with the in-app checks, but nothing will watch for your phone or for you leaving the desk.`; return; }
-  focusCam.video.style.cssText = "width:100%;height:100%;object-fit:cover;transform:scaleX(-1)";
-  q("#fc-prev").appendChild(focusCam.video);
+  const pv = focusCam.preview();
+  pv.style.cssText = "width:100%;height:100%;object-fit:cover;transform:scaleX(-1)";
+  q("#fc-prev").appendChild(pv);
   q("#fc-msg").innerHTML = (settings.writing ? "<b>1 of 2.</b> " : "") + "Sit as you do when working and look at the screen, then press Capture.";
   timer = setInterval(() => {
     const r = focusCam.read();
@@ -271,6 +295,7 @@ function focusRun(cur, settings, opts) {
     if (!document.fullscreenElement && !run.noFullscreen) return "left_fullscreen";
     if (run.camera) {
       const r = focusCam.read();
+      if (r && r.stalled) { run.seen = "the camera has stopped sending pictures"; return "camera_lost"; }
       if (r) {
         const s = run.cal.flip ? { ...r, pitch: -r.pitch } : r;
         const cal = run.cal.screen ? run.cal : null, got = FocusLogic.classify(s, cal, settings), o = FocusLogic.offsets(s, cal);
