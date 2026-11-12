@@ -95,6 +95,22 @@ Designs only, rewritten for this hub; **no DeepTutor code is in this repository*
 | Diagrams in answers | visualize capability (Mermaid only here) | `drawDiagrams` in `app.js`; mermaid 10.9.1 (MIT) from jsDelivr, loaded only when an answer has a diagram; remove the function to roll back |
 Not taken: its retrieval stack (ours cites exact pages and checks quotes), deep-solve (hands over full solutions), Manim/video/audio, chat-app companions.
 
+## Built from other projects' designs (2026-11-15)
+Designs only, rewritten for this hub; **no code from these projects is in this repository** and none is a dependency. Each piece reads and writes the learner model and the existing records, not a store of its own.
+| Here | Design it follows | Files |
+|---|---|---|
+| Socratic tutor mode: placement before teaching, one question per message, narrower follow-ups (explain after 2-3 misses, then re-test), unannounced re-tests, final mixed test. Skill levels 0-5 computed from the evidence; level 4 needs 2 good days with one unprompted recall; a failed re-test lowers it | Jane Street `socratic-tutor` skill (janestreet/agent_skills, MIT, © 2026 Jane Street Group, LLC), `socratic-tutor/SKILL.md` | `tools/learner/level.py`, `cli.py levels / retests / final`, `results.py --recall --check`, `TUTOR_MODES["socratic"]` and `level_context` in `hub.py`, the level bar on Topics → path (`drill.js`) |
+| Source tags on every point (from your materials with file + page / AI-added / AI-generated), and refusing to present what isn't in the materials as course content. Here the hub also verifies each cited page and relabels invented ones | Exam Cram Coach (ZeKaiNie/universal-examprep-skill, MIT, © 2026 ZeKaiNie), `skills/universal-exam-cram-coach/SKILL.md` §3, §5 | `tools/source_tags.py`, `check_source_tags` in `hub.py`, `sourceChips` in `app.js` |
+| Past-exam questions first in a drill (a share of each set, larger near the exam) | Exam Cram Coach's quiz order | `bank.pick(..., exam_days)` |
+| Last two days before an exam: mistake log and notes sheet in Today's plan; the notes-sheet page also lists fading topics and repeated mistake patterns | Exam Cram Coach's planner ("the last day is kept for mistakes and the cheat sheet") and cheat sheet | `planner.build(sheet_modules=…)`, `/api/notes-sheet` |
+| Maths answers marked by symbolic equivalence, model only when unparseable | the student's idea (no repo) | `tools/math_equiv.py` (SymPy, already a dependency) |
+| Vault health: read-only lint for broken links, orphan and stale notes | the "LLM Wiki" lint idea (no code) | `tools/vault_lint.py`, `/api/vault-health`, More → Vault health |
+
+Not taken from Exam Cram Coach: its miss log (ours records the misconception and pattern and needs correct retests on two separate days), its days-until-exam planner (ours plans from the forecast and pace), and an auto-written cheat sheet (the student writes the sheet; the hub advises). Its single `study_state.json` was not taken either: here state is always derived from the logs.
+`tools/vault_lint.py` and the first draft of `tools/math_equiv.py` were written by Codex (delegated); the lint's link resolution was corrected and `math_equiv.py` rewritten after review (the draft could report unproven answers as equivalent).
+- **Rollback:** levels are computed, so removing `level.py`'s callers removes them; the extra `recall`/`check` fields in `results.jsonl` rows are ignored by everything else. Source tags: remove the `2c.` rule from `TUTOR_PROMPT` and the `check_source_tags` call in `finish`. Past-paper share: `PAST_SHARE = 0` in `bank.py`.
+- **Tested on Opus 5.5 (2026-11-15):** the tutor prompt with the tag rule, and the Socratic mode's first message, were run exactly as the hub sends them (`claude -p --model claude-opus-5-5`, same system prompt, context blocks and tools); results are in the commit message of that day.
+
 ## Flashcards: what was preserved, and how to roll back
 - Cards are still the `Question::Answer` lines under `#flashcards` in concept notes; `:::` makes a two-way card. The scheduler never edits notes.
 - Card id = hash(note path + question). Editing a question keeps its history when the answer is unchanged.
