@@ -611,7 +611,10 @@ def handle_event(job: dict, ev: dict):
     elif t == "assistant":
         for part in ev.get("message", {}).get("content", []):
             if part.get("type") == "tool_use":
-                step = describe_tool(part.get("name", ""), part.get("input", {}))
+                inp = part.get("input", {}) or {}
+                if "ask_course.py" in str(inp.get("command", "")):
+                    job.setdefault("_ask_ids", []).append(part.get("id"))
+                step = describe_tool(part.get("name", ""), inp)
                 if not job["log"] or job["log"][-1] != step:
                     job["log"].append(step)
     elif t == "user":
@@ -621,10 +624,16 @@ def handle_event(job: dict, ev: dict):
                 continue
             c = part.get("content")
             text = c if isinstance(c, str) else " ".join(x.get("text", "") for x in (c or []) if isinstance(x, dict))
-            if text.startswith("VERIFIED ("):
-                job["checks"].append({"ok": True, "sources": text.count("\n[")})
-            elif text.startswith("UNVERIFIED"):
-                job["checks"].append({"ok": False})
+            # one verdict line per question; --many output starts with a "=== QUESTION n" header,
+            # so look at every line, not just the first (only for ask_course.py calls, or a bare verdict)
+            from_ask = part.get("tool_use_id") in job.get("_ask_ids", [])
+            if not from_ask and not text.startswith(("VERIFIED (", "UNVERIFIED")):
+                continue
+            for line in text.splitlines():
+                if line.startswith("VERIFIED ("):
+                    job["checks"].append({"ok": True, "sources": 1})
+                elif line.startswith("UNVERIFIED"):
+                    job["checks"].append({"ok": False})
     elif t == "result":
         job["result"] = fix_file_links(ev.get("result", "") or job["stream"])
         job["session_id"] = ev.get("session_id", job.get("session_id"))
