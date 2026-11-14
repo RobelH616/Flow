@@ -53,7 +53,8 @@ def test_gate_needs_enough_independent_answers(tmp_path):
 
 def test_tutor_chat_answers_never_open_a_gate(tmp_path):
     p = the_path(tmp_path, [ev("Sets", 0, 1.0, kind="tutor", hour=h) for h in range(8, 20)])
-    assert p["topics"][0]["state"] == "new" and p["topics"][0]["answered"] == 0 and p["next"] == "Sets"
+    # shown as in progress, but the gate stays shut: none of it was independent
+    assert p["topics"][0]["state"] == "started" and p["topics"][0]["answered"] == 0 and p["next"] == "Sets"
 
 
 def test_wrong_answers_keep_the_gate_shut_until_the_level_holds(tmp_path):

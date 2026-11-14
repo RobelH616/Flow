@@ -12,7 +12,7 @@ A topic is
     cleared   when it has at least GATE_ITEMS independent answers and the last RECENT of them average GATE or more
     secured   when it is cleared, was answered on two separate days, and is still likely remembered
     slipping  when it was cleared but has probably been forgotten since (retention under SLIPPING): review it
-    started   when there is some independent evidence but the gate isn't open
+    started   when there is any marked work on it (tutor answers included) but the gate isn't open
     new       otherwise
 
 Next up = the first topic in teaching order that isn't cleared and whose prerequisites in the same module are all
@@ -90,9 +90,10 @@ def state(t: dict, evidence: list[Evidence], today: dt.date) -> dict:
     kept = est["retention"] if est["retention"] is not None else 1.0
     if cleared:
         s = "slipping" if kept < SLIPPING else "secured" if est["days"] >= 2 and kept >= model.TARGET_RETENTION else "cleared"
-    else:
-        s = "started" if ind else "new"
+    else:   # in progress as soon as anything on it has been marked, though only independent work opens the gate
+        s = "started" if evidence else "new"
     return {"state": s, "answered": len(ind), "right": sum(1 for e in ind if e.score >= 0.99),
+            "practised": sum(1 for e in evidence if e.kind not in INDEPENDENT),
             "level": None if level is None else round(level, 2), "retention": est["retention"], "days": est["days"],
             "need": "" if cleared else gate_need(len(ind), level)}
 
