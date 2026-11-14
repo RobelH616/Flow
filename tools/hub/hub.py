@@ -341,6 +341,9 @@ def concepts() -> list[dict]:
             d |= {"est": round(100 * t["now"]), "est_low": round(100 * t["low"]), "est_high": round(100 * t["high"]),
                   "known": round(100 * t["known"]), "retention": round(100 * t["retention"]), "fading": t["fading"],
                   "evidence_days": t["days"], "due_on": t["due"], "due": t["due"] <= today, "fix_first": t["fix_first"]}
+            # the colour follows every marked answer (tutor questions and drills too), not only the number a marked
+            # paper last wrote into the note
+            d["band"] = mastery_band(d["est"], d["code"])
     return out
 
 

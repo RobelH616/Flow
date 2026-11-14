@@ -355,7 +355,7 @@ function linkTopicList(moduleSelect, input, datalist) {
   };
   moduleSelect.addEventListener("change", fill); fill();
 }
-const chip = (c) => `<a class="chip ${c.band}" href="#/topic?path=${encodeURIComponent(c.path)}" title="${esc(c.module)}">${esc(c.name)}<span class="pct">${c.mastery === null ? "" : pct(c.mastery)}</span></a>`;
+const chip = (c) => `<a class="chip ${c.band}" href="#/topic?path=${encodeURIComponent(c.path)}" title="${esc(c.module)}">${esc(c.name)}<span class="pct">${(c.est ?? c.mastery) === null ? "" : pct(c.est ?? c.mastery)}</span></a>`;
 
 // ---------------------------------------------------------------- Home
 // Today's plan: a few sessions that fit the time you have, each with the reason it was picked (tools/hub/planner.py)
