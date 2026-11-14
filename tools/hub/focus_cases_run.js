@@ -47,5 +47,48 @@ if (Math.abs(eyes.eyeDown - 0.7) > 1e-9 || Math.abs(eyes.eyeSide - 0.8) > 1e-9) 
 out = sm.push({ face: true, yaw: 2, pitch: 8, phone: 0.8 });
 if (out.phone < 0.8) fail("Smoother", `a phone seen twice was missed: ${JSON.stringify(out)}`);
 
+// the screen as a box (2026-11-16): anywhere between the calibrated corners is the screen; past an edge is not
+{
+  const tl = { yaw: -22, pitch: -4, eyeDown: 0.05, eyeSide: 0.45 }, br = { yaw: 24, pitch: 16, eyeDown: 0.5, eyeSide: 0.5 };
+  const c = L.boxFromCorners(tl, br), cal = { screen: c.screen, box: c.box, desk: null }, cfg = { ...C.cfg, edge_deg: 6 };
+  const at = (s, want, note, extra) => { const got = L.classify({ face: true, eyeDown: 0.1, eyeSide: 0.1, phone: 0, ...s }, cal, { ...cfg, ...(extra || {}) }); if (got !== want) fail("box: " + note, `-> ${got}, expected ${want}`); };
+  if (c.flip || c.same) fail("boxFromCorners", JSON.stringify(c));
+  at({ yaw: 0, pitch: 6 }, "screen", "the middle");
+  at({ yaw: 23, pitch: 5, eyeSide: 0.5 }, "screen", "reading the far right side, head and eyes turned");
+  at({ yaw: -21, pitch: -3, eyeSide: 0.45 }, "screen", "the far left top corner");
+  at({ yaw: 5, pitch: 15, eyeDown: 0.5 }, "screen", "the bottom line of the screen");
+  at({ yaw: 28, pitch: 5 }, "screen", "just past the edge, inside the margin");
+  at({ yaw: 38, pitch: 5 }, "looking_away", "well past the right edge");
+  at({ yaw: 24, pitch: 5, eyeSide: 0.95 }, "looking_away", "at the edge with the eyes turned much further");
+  at({ yaw: 0, pitch: 30 }, "looking_down", "below the screen");
+  at({ yaw: 0, pitch: 16, eyeDown: 0.9 }, "looking_down", "head on the screen, eyes dropped to a phone in the lap");
+  at({ yaw: 0, pitch: -20 }, "looking_away", "above the screen");
+  at({ yaw: 0, pitch: 30 }, "writing", "below the screen in a writing session", { writing: true });
+  at({ yaw: 0, pitch: 70 }, "looking_down", "far below even for writing", { writing: true });
+  at({ yaw: 0, pitch: 6, phone: 0.5 }, "phone", "a phone in view");
+  const up = L.boxFromCorners({ yaw: -10, pitch: 5 }, { yaw: 10, pitch: -9 });   // a camera whose pitch runs the other way
+  if (!up.flip || up.box.pitch[0] !== -5 || up.box.pitch[1] !== 9) fail("boxFromCorners flip", JSON.stringify(up));
+  if (!L.boxFromCorners({ yaw: 1, pitch: 2, eyeSide: 0.1 }, { yaw: 2, pitch: 3, eyeSide: 0.12 }).same) fail("boxFromCorners", "two identical poses accepted as corners");
+}
+// a phone has to show in 3 of the last 8 frames (4 a second), and the poses still use the last 5
+{
+  const s8 = new L.Smoother(5, 8, 3);
+  let o;
+  for (const p of [0, 0.9, 0, 0, 0.8, 0, 0, 0]) o = s8.push({ face: true, yaw: 0, pitch: 0, phone: p });
+  if (o.phone !== 0) fail("Smoother(5,8,3)", `two stray frames counted as a phone: ${o.phone}`);
+  for (const p of [0.6, 0.1, 0.7, 0.65]) o = s8.push({ face: true, yaw: 0, pitch: 0, phone: p });
+  if (o.phone < 0.6) fail("Smoother(5,8,3)", `a phone seen in three frames was missed: ${o.phone}`);
+}
+// a lapse that began as looking away is renamed "phone" only after a phone is read twice in it
+{
+  const m = new L.Monitor(C.cfg);
+  let r;
+  for (const [t, st] of [[0, "screen"], [1, "looking_away"], [2, "phone"], [3, "looking_away"], [7, "looking_away"]]) r = m.feed(t, st);
+  if (!r.alarm || r.kind !== "looking_away") fail("Monitor", `one stray phone reading renamed the lapse: ${JSON.stringify(r)}`);
+  const m2 = new L.Monitor(C.cfg);
+  for (const [t, st] of [[0, "screen"], [1, "looking_away"], [2, "phone"], [3, "phone"], [7, "phone"]]) r = m2.feed(t, st);
+  if (!r.alarm || r.kind !== "phone") fail("Monitor", `a real phone lapse was not called phone: ${JSON.stringify(r)}`);
+}
+
 console.log(failed ? `${failed} failed` : `ok: ${C.classify.length} readings, ${C.photos.cases.length} photos, ${C.runs.length} runs`);
 process.exit(failed ? 1 : 0);

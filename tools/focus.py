@@ -43,9 +43,11 @@ DEFAULTS = {
     "writing": False,             # allow looking down at the desk to write by hand (otherwise looking down is a lapse)
     "show_readings": True,        # show what the camera check is reading (numbers only) in the session bar
     "glance_min": 0,              # >0: while "writing", a glance at the screen is required this often (minutes)
+    "edge_deg": 6,                # with the screen's corners calibrated: degrees past its edge that still count as the screen
 }
+TRACES_KEPT = 10              # numeric readings (never pictures) of the last few sessions, for tuning the check
 LIMITS = {"focus_min": (5, 180), "break_min": (0, 60), "grace_s": (1, 60), "back_grace_s": (10, 600), "volume": (0, 1),
-          "yaw_deg": (10, 80), "pitch_deg": (5, 45), "desk_margin_deg": (0, 40), "phone_score": (0.2, 0.95), "glance_min": (0, 60)}
+          "yaw_deg": (10, 80), "pitch_deg": (5, 45), "desk_margin_deg": (0, 40), "phone_score": (0.2, 0.95), "glance_min": (0, 60), "edge_deg": (2, 30)}
 SOUNDS = ("siren", "buzzer", "alarm", "beep")
 
 
@@ -174,6 +176,25 @@ def distraction(vault: Path, kind: str, seconds: float) -> dict | None:
         cur["distracted_s"] = round(cur["distracted_s"] + max(0.0, min(3600.0, seconds)))
     _write(_dir(vault) / "current.json", cur)
     return cur
+
+
+def trace(vault: Path, rows: list) -> int:
+    """Keep what the camera check READ (numbers only: seconds, state, degrees off the screen, phone score) for the
+    session in progress, in .hub/focus/traces/<id>.jsonl, so its thresholds can be tuned from real sessions. No
+    picture ever reaches the hub. Only the last TRACES_KEPT sessions are kept."""
+    cur = current(vault)
+    if not cur or not isinstance(rows, list):
+        return 0
+    d = _dir(vault) / "traces"
+    d.mkdir(exist_ok=True)
+    good = [r for r in rows[:400] if isinstance(r, list) and len(r) <= 8
+            and all(isinstance(x, (int, float, str)) and (not isinstance(x, str) or len(x) <= 20) for x in r)]
+    with (d / f"{cur['id']}.jsonl").open("a", encoding="utf-8") as f:
+        for r in good:
+            f.write(json.dumps(r) + "\n")
+    for old in sorted(d.glob("*.jsonl"), key=lambda p: p.stat().st_mtime)[:-TRACES_KEPT]:
+        old.unlink(missing_ok=True)
+    return len(good)
 
 
 def tick(vault: Path, index: int, done: bool = True) -> dict | None:

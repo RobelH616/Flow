@@ -64,8 +64,10 @@ const focusCam = {
         try { await this.load(); } finally { window.define = amd; }
       }
     } catch (e) { this.stop(); this.error = "The camera check couldn't load (" + String(e.message || e).slice(0, 80) + ")."; return false; }
-    this.smooth = new FocusLogic.Smoother(5);
-    this.last = null; this.n = 0;
+    this.smooth = new FocusLogic.Smoother(5, 8, 3);   // poses: median of 5 frames; phone: in 3 of the last 8
+    this.last = null; this.n = 0; this.idle = false;
+    clearInterval(this.pump);
+    this.pump = setInterval(() => { if (!this.idle) this.sample(); }, 250);
     return true;
   },
   async load() {
@@ -88,9 +90,11 @@ const focusCam = {
     v.play().catch(() => {});
     return v;
   },
+  // The latest smoothed reading (the camera is sampled four times a second by its own timer).
+  read() { return this.last; },
   // If no new picture has arrived for 3 seconds (camera unplugged, taken by another app, video paused) or the check
   // keeps failing, say so instead of repeating the last good reading: {stalled: true}.
-  read() {
+  sample() {
     if (!this.video) return this.last;
     const now = performance.now();
     const ct = this.video.currentTime;
@@ -110,13 +114,16 @@ const focusCam = {
         s = { ...s, face: true, ...FocusLogic.poseFromMatrix(m.data), ...FocusLogic.eyesFromBlendshapes(shapes) };
       }
       const d = this.det.detectForVideo(this.video, now + 1);
-      s.phone = Math.max(0, ...d.detections.map((x) => (x.categories[0] || {}).score || 0));
+      // a phone is a small-to-medium box: something filling a third of the picture, or a speck, is not one
+      const frame = (this.video.videoWidth || 640) * (this.video.videoHeight || 480);
+      const sized = d.detections.filter((x) => { const b = x.boundingBox, a = b ? (b.width * b.height) / frame : 0.05; return a >= 0.003 && a <= 0.35; });
+      s.phone = Math.max(0, ...sized.map((x) => (x.categories[0] || {}).score || 0));
     } catch (e) { this.errs++; return this.last; }
     this.errs = 0;
     this.last = { ...this.smooth.push(s), rawPhone: s.phone };
     return this.last;
   },
-  stop() { if (this.stream) this.stream.getTracks().forEach((t) => t.stop()); if (this.video) this.video.remove(); this.stream = null; this.video = null; this.last = null; },
+  stop() { clearInterval(this.pump); this.pump = null; if (this.stream) this.stream.getTracks().forEach((t) => t.stop()); if (this.video) this.video.remove(); this.stream = null; this.video = null; this.last = null; },
 };
 
 // ---------------------------------------------------------------- start dialog
@@ -145,13 +152,13 @@ async function focusStartDialog() {
       <input id="fs-own" placeholder="Add your own task, then Enter" style="width:100%;margin-top:6px"><div id="fs-own-list" class="small"></div></div>
     <div class="row" style="gap:14px;flex-wrap:wrap"><label class="small">Focus <input data-set="focus_min" type="number" value="${s.focus_min}" style="width:64px"> min</label>
       <label class="small">Break <input data-set="break_min" type="number" value="${s.break_min}" style="width:64px"> min</label>
-      <label class="small" title="${info.camera_ready ? "Runs on this PC only. Nothing is recorded or sent anywhere." : "The camera library isn't installed: run python tools/hub/fetch_vendor.py"}"><input type="checkbox" id="fs-cam" ${s.camera && info.camera_ready ? "checked" : ""} ${info.camera_ready ? "" : "disabled"}> Camera check</label>
+      <label class="small" title="${info.camera_ready ? "Runs on this PC only. No picture is ever saved or sent. The numbers it reads (angles, phone score) are kept on this PC for your last 10 sessions, so the check can be tuned." : "The camera library isn't installed: run python tools/hub/fetch_vendor.py"}"><input type="checkbox" id="fs-cam" ${s.camera && info.camera_ready ? "checked" : ""} ${info.camera_ready ? "" : "disabled"}> Camera check</label>
       <label class="small" title="Leave this off unless you really are writing on paper: from a camera, writing and scrolling a phone on the desk look the same, so with it off, looking down counts as a lapse."><input type="checkbox" data-set="writing" ${s.writing ? "checked" : ""}> I'll be writing by hand</label></div>
     <details style="margin-top:10px"><summary class="small">Alarm and sensitivity</summary><div style="margin-top:8px">
       <label class="small" style="display:flex;justify-content:space-between;align-items:center;margin:4px 0">Alarm sound<span><select data-set="alarm_sound">${info.sounds.map((x) => `<option ${x === s.alarm_sound ? "selected" : ""}>${x}</option>`).join("")}</select> <button class="ghost small" id="fs-test">Test</button></span></label>
       <label class="small" style="display:flex;justify-content:space-between;align-items:center;margin:4px 0">Volume<input data-set="volume" type="range" min="0" max="1" step="0.05" value="${s.volume}"></label>
       ${num("grace_s", "Seconds before the alarm", 1, "s")}${num("back_grace_s", "Seconds allowed after a break ends", 5, "s")}
-      ${num("yaw_deg", "Head turn that counts as looking away", 1, "°")}${num("pitch_deg", "Up/down range that still counts as the screen", 1, "°")}
+      ${num("edge_deg", "How far past the edge of your screen still counts as the screen", 1, "°")}
       ${num("desk_margin_deg", "How far below your writing pose is still writing", 1, "°")}${num("phone_score", "Phone detector confidence needed", 0.05)}
       ${num("glance_min", "While writing, require a look at the screen every (0 = off)", 1, "min")}
       <label class="small" style="display:block;margin:6px 0"><input type="checkbox" data-set="show_readings" ${s.show_readings ? "checked" : ""}> Show what the camera check is reading (numbers only) during the session</label>
@@ -185,8 +192,9 @@ async function focusStartDialog() {
   };
 }
 
-// Calibration: capture the pose for "looking at the screen" and "writing at the desk". No picture is shown or kept
-// beyond the live preview.
+// Calibration: capture the poses for the top-left and bottom-right corners of the screen (everything between them is
+// "the screen", so reading its far side is fine), and "writing at the desk" for a writing session. No picture is
+// shown or kept beyond the live preview.
 async function focusCalibrate(settings, begin) {
   const o = focusOverlay(`<h2 style="margin-top:0">Camera check</h2><p class="small muted" id="fc-msg">Starting the camera…</p>
     <div id="fc-prev" style="width:240px;height:180px;margin:8px auto;border-radius:10px;overflow:hidden;background:#000"></div>
@@ -194,35 +202,49 @@ async function focusCalibrate(settings, begin) {
     <div class="row" style="justify-content:flex-end;gap:8px"><button id="fc-skip">Start without the camera</button><button class="primary" id="fc-cap" disabled>Capture</button></div>`);
   const q = (sel) => o.querySelector(sel);
   const cal = {};
-  let step = "screen", timer = null;
+  let step = "tl", timer = null;
+  const STEPS = settings.writing ? 3 : 2;
+  const pose = (r) => ({ yaw: Math.round(r.yaw * 10) / 10, pitch: Math.round(r.pitch * 10) / 10, eyeDown: Math.round(r.eyeDown * 100) / 100, eyeSide: Math.round(r.eyeSide * 100) / 100 });
   const stopLoop = () => clearInterval(timer);
   q("#fc-skip").onclick = () => { stopLoop(); focusCam.stop(); begin({}, false); };
   if (!(await focusCam.start())) { q("#fc-msg").innerHTML = `<b>${esc(focusCam.error)}</b> Study Mode will still run with the in-app checks, but nothing will watch for your phone or for you leaving the desk.`; return; }
   const pv = focusCam.preview();
   pv.style.cssText = "width:100%;height:100%;object-fit:cover;transform:scaleX(-1)";
   q("#fc-prev").appendChild(pv);
-  q("#fc-msg").innerHTML = (settings.writing ? "<b>1 of 2.</b> " : "") + "Sit as you do when working and look at the screen, then press Capture.";
+  q("#fc-msg").innerHTML = `<b>1 of ${STEPS}.</b> Sit as you do when working. Look at the <b>top-left corner</b> of your screen, the way you naturally would when reading there, and press Capture.`;
   timer = setInterval(() => {
     const r = focusCam.read();
-    q("#fc-cap").disabled = !(r && r.face);
-    q("#fc-read").textContent = !r ? "" : r.face ? `Face found${r.phone >= settings.phone_score ? " · phone in view" : ""}` : "No face in view: check the camera can see you";
+    q("#fc-cap").disabled = !(r && r.face) || !!r.stalled;
+    q("#fc-read").textContent = !r ? "" : r.stalled ? "The camera isn't sending pictures" : r.face
+      ? `Face found · phone reading ${(r.phone || 0).toFixed(2)} (counts as a phone at ${(+settings.phone_score).toFixed(2)}; hold your phone up to see what it reads)${r.phone >= settings.phone_score ? " · PHONE IN VIEW" : ""}`
+      : "No face in view: check the camera can see you";
   }, 300);
   q("#fc-cap").onclick = () => {
     const r = focusCam.read();
     if (!r || !r.face) return;
-    cal[step] = { yaw: Math.round(r.yaw * 10) / 10, pitch: Math.round(r.pitch * 10) / 10, eyeDown: Math.round(r.eyeDown * 100) / 100, eyeSide: Math.round(r.eyeSide * 100) / 100 };
-    if (step === "screen" && !settings.writing) { stopLoop(); return begin({ screen: cal.screen, desk: null }, true); }   // no writing this session: one pose is all it needs
-    if (step === "screen") {
-      step = "desk";
-      q("#fc-msg").innerHTML = "<b>2 of 2.</b> Now look down at your desk as if writing by hand, and press Capture. (This is what lets it tell writing from looking at a phone.)";
-      q("#fc-skip").textContent = "Skip this step";
-      q("#fc-skip").onclick = () => { stopLoop(); begin({ screen: cal.screen, desk: null }, true); };
+    if (step === "tl") {
+      cal.tl = pose(r); step = "br";
+      q("#fc-msg").innerHTML = `<b>2 of ${STEPS}.</b> Now look at the <b>bottom-right corner</b> of your screen and press Capture.`;
       return;
     }
+    if (step === "br") {
+      const c = FocusLogic.boxFromCorners(cal.tl, pose(r));
+      if (c.same) { toast("Those two looked the same to the camera. Look right at each corner (turn your head as you normally would) and capture again.", 6000); step = "tl"; q("#fc-msg").innerHTML = `<b>1 of ${STEPS}.</b> Look at the <b>top-left corner</b> of your screen and press Capture.`; return; }
+      // the corners also tell us which way "down" is for this camera, whatever sign the library uses
+      Object.assign(cal, { screen: c.screen, box: c.box, flip: c.flip, desk: null });
+      delete cal.tl;
+      if (!settings.writing) { stopLoop(); return begin(cal, true); }
+      step = "desk";
+      q("#fc-msg").innerHTML = "<b>3 of 3.</b> Now look down at your desk as if writing by hand, and press Capture. (This is what lets it tell writing from looking at a phone.)";
+      q("#fc-skip").textContent = "Skip this step";
+      q("#fc-skip").onclick = () => { stopLoop(); begin(cal, true); };
+      return;
+    }
+    const d = pose(r);
+    if (cal.flip) d.pitch = -d.pitch;
+    if (FocusLogic.offsets(d, cal).down < 8) return toast("That looks like the bottom of your screen. Look further down for the writing pose.", 5000);
+    cal.desk = d;
     stopLoop();
-    // the two poses also tell us which way "down" is for this camera, whatever sign the library uses
-    if (cal.desk.pitch < cal.screen.pitch) { cal.flip = true; cal.screen.pitch = -cal.screen.pitch; cal.desk.pitch = -cal.desk.pitch; }
-    if (cal.desk.pitch - cal.screen.pitch < 8) { toast("Those two poses look the same. Look further down for the writing pose.", 5000); step = "desk"; timer = setInterval(() => { const r2 = focusCam.read(); q("#fc-cap").disabled = !(r2 && r2.face); }, 300); return; }
     begin(cal, true);
   };
 }
@@ -231,7 +253,7 @@ async function focusCalibrate(settings, begin) {
 function focusRun(cur, settings, opts) {
   const run = FOCUS.run = {
     cur, settings, camera: !!opts.camera, cal: opts.calibration || {}, phase: "focus", focus_s: cur.focus_s || 0, break_s: cur.break_s || 0,
-    block_s: 0, break_left: 0, monitor: new FocusLogic.Monitor(settings), back_by: null, last: Date.now(), ending: false, alarmOn: false, camNote: opts.camNote || "",
+    block_s: 0, break_left: 0, trace: [], t0: Date.now() / 1000, monitor: new FocusLogic.Monitor(settings), back_by: null, last: Date.now(), ending: false, alarmOn: false, camNote: opts.camNote || "",
   };
   const bar = document.createElement("div");
   bar.id = "focus-bar";
@@ -275,12 +297,14 @@ function focusRun(cur, settings, opts) {
 
   const toBreak = () => {
     run.phase = "break"; run.break_left = settings.break_min * 60; run.block_s = 0; run.monitor.reset(Date.now() / 1000); setAlarm(false);
+    focusCam.idle = true;   // nothing is read during a break
     focusAlarm.chime();
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     toast(`Break: ${settings.break_min} minutes. You can leave the hub; it starts again by itself.`, 8000);
   };
   const toFocus = () => {
     run.phase = "focus"; run.block_s = 0; run.back_by = Date.now() / 1000 + settings.back_grace_s; run.monitor.reset(Date.now() / 1000);
+    focusCam.idle = false; focusCam.freshAt = performance.now();
     focusAlarm.chime();
     toast("Break's over. Back to full screen and carry on.", 6000);
   };
@@ -299,7 +323,8 @@ function focusRun(cur, settings, opts) {
       if (r) {
         const s = run.cal.flip ? { ...r, pitch: -r.pitch } : r;
         const cal = run.cal.screen ? run.cal : null, got = FocusLogic.classify(s, cal, settings), o = FocusLogic.offsets(s, cal);
-        run.seen = `${got.replace("_", " ")}${r.face ? ` · side ${Math.round(o.side)}° · down ${Math.round(o.down)}°` : ""} · phone ${r.phone.toFixed(2)}`;
+        run.seen = `${got.replace("_", " ")}${r.face ? ` · ${run.cal.box ? "past the edge" : "side"} ${Math.round(o.side)}° · down ${Math.round(o.down)}°` : ""} · phone ${r.phone.toFixed(2)}`;
+        run.trace.push([Math.round((nowS - run.t0) * 10) / 10, got, r.face ? Math.round(o.side * 10) / 10 : "", r.face ? Math.round(o.down * 10) / 10 : "", Math.round(r.phone * 100) / 100, Math.round((r.rawPhone || 0) * 100) / 100]);
         return got;
       }
     }
@@ -325,7 +350,11 @@ function focusRun(cur, settings, opts) {
     draw();
   };
   run.timer = setInterval(tick, 500);
-  run.beatTimer = setInterval(() => api("/api/focus/beat", { page: FOCUS.page, focus_s: run.focus_s, break_s: run.break_s, phase: run.phase }).catch(() => {}), 5000);
+  run.beatTimer = setInterval(() => {
+    api("/api/focus/beat", { page: FOCUS.page, focus_s: run.focus_s, break_s: run.break_s, phase: run.phase }).catch(() => {});
+    // what the check read (numbers only, never a picture), kept on this PC for the last few sessions so it can be tuned
+    if (run.trace.length) api("/api/focus/trace", { rows: run.trace.splice(0) }).catch(() => {});
+  }, 5000);
   run.onInput = () => { run.sawInput = true; };
   ["pointerdown", "keydown"].forEach((e) => addEventListener(e, run.onInput, { passive: true }));
   run.onUnload = (e) => { if (run.phase === "focus" && !run.ending) { e.preventDefault(); e.returnValue = ""; } };

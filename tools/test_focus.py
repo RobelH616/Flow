@@ -130,3 +130,31 @@ def test_old_lenient_sensitivity_is_reset_once_and_glances_add_no_distracted_tim
     focus.distraction(tmp_path, "looking_down", 9)
     cur = focus.current(tmp_path)
     assert cur["distractions"] == {"glance": 1, "looking_down": 1} and cur["distracted_s"] == 9
+
+
+def test_trace_keeps_numbers_only_for_the_session_in_progress(tmp_path):
+    assert focus.trace(tmp_path, [[1.0, "screen", 0, 0, 0.1, 0.1]]) == 0          # no session: nothing kept
+    cur = focus.start(tmp_path, {"type": "duration", "minutes": 5}, "p1", camera=True)
+    kept = focus.trace(tmp_path, [[1.0, "screen", 0, 0, 0.1, 0.1], [1.5, "phone", "", "", 0.6, 0.7],
+                                  {"image": "x"}, [2.0, "x" * 500], [3.0, ["nested"]], "text"])
+    assert kept == 2
+    f = tmp_path / ".hub" / "focus" / "traces" / f"{cur['id']}.jsonl"
+    assert f.read_text(encoding="utf-8").splitlines() == ['[1.0, "screen", 0, 0, 0.1, 0.1]', '[1.5, "phone", "", "", 0.6, 0.7]']
+
+
+def test_only_the_last_few_traces_are_kept(tmp_path):
+    d = tmp_path / ".hub" / "focus" / "traces"
+    d.mkdir(parents=True)
+    import os
+    for i in range(focus.TRACES_KEPT + 4):
+        p = d / f"old{i}.jsonl"
+        p.write_text("[]\n", encoding="utf-8")
+        os.utime(p, (1000 + i, 1000 + i))
+    focus.start(tmp_path, {"type": "duration", "minutes": 5}, "p1")
+    focus.trace(tmp_path, [[0.5, "screen", 0, 0, 0, 0]])
+    assert len(list(d.glob("*.jsonl"))) == focus.TRACES_KEPT and not (d / "old0.jsonl").exists()
+
+
+def test_edge_setting_has_a_default_and_limits(tmp_path):
+    assert focus.settings(tmp_path)["edge_deg"] == 6
+    assert focus.save_settings(tmp_path, {"edge_deg": 99})["edge_deg"] == 30

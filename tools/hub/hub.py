@@ -2340,6 +2340,12 @@ def api_focus_distraction():
     return jsonify({"current": focus_mode.distraction(VAULT, str(b.get("kind", "")), float(b.get("seconds") or 0))})
 
 
+@app.post("/api/focus/trace")
+def api_focus_trace():
+    """What the camera check read (numbers only), kept for the last few sessions so the check can be tuned."""
+    return jsonify({"kept": focus_mode.trace(VAULT, (request.get_json(force=True) or {}).get("rows") or [])})
+
+
 @app.post("/api/focus/tick")
 def api_focus_tick():
     b = request.get_json(force=True) or {}
