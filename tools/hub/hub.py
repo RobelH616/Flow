@@ -49,6 +49,7 @@ import topic_history  # noqa: E402  (what they've already done on a topic: answe
 import coursework_guard  # noqa: E402  (never help with assessed coursework)
 import mock  # noqa: E402  (instant marking of multiple-choice mocks)
 import readiness  # noqa: E402  (predicted mark, coverage and weak spots per assessment)
+import cram  # noqa: E402  (the cram plan: learn every lecture in parallel, then practise until each exam)
 import timelog  # noqa: E402  (study time vs time spent building the hub)
 import projects  # noqa: E402  (the student's own projects in Projects/)
 import roadmap  # noqa: E402  (the master's roadmap checklist in Progress/Roadmap.md)
@@ -1326,6 +1327,61 @@ def api_schedule():
               "reading": w == schedule.READING_WEEK} for w in range(1, schedule.TB1_WEEKS + 1)]
     return jsonify({"week": wk, "reading_week": wk == schedule.READING_WEEK, "today": str(dt.date.today()),
                     "weeks": weeks, "modules": out})
+
+
+def cram_plan() -> dict:
+    """The cram plan (tools/cram.py) from the vault as it is now: unstudied lectures, settings, and topics from
+    already-studied lectures that the learner model says went badly (re-learn first). Also keeps
+    Progress/Cram plan.md current (rewritten only when the plan itself changed)."""
+    cfg = cram.load_settings(VAULT)
+    mods = {m: lectures(m) for m, c in cfg["modules"].items() if c.get("enabled", True) and (VAULT / "Modules" / m).exists()}
+    studied = {l["name"] for ls in mods.values() for l in ls if l["studied"]}
+    fixes = []
+    try:
+        recent = str(dt.date.today() - dt.timedelta(days=4))
+        for name, t in learner_model()["topics"].items():
+            if t.get("module") in mods and t.get("lecture") in studied and t.get("now") is not None \
+                    and t["now"] < 0.5 and str(t.get("last") or "") >= recent:
+                fixes.append({"module": t["module"], "topic": name, "path": t.get("path", ""), "now": t["now"]})
+        fixes.sort(key=lambda f: f["now"])
+    except Exception as e:   # noqa: BLE001  (the plan must still load without the learner model)
+        print("cram fixes:", e)
+    p = cram.plan(mods, cfg, dt.date.today(), fixes=fixes, now=dt.datetime.now())
+    p["settings"] = {k: cfg[k] for k in ("hours", "days_off", "hours_by_date", "weights")} | {
+        "modules": {m: {k: c.get(k) for k in ("exam", "real_exam", "learn_by", "enabled")} for m, c in cfg["modules"].items()}}
+    p["mock_modules"] = list(MOCK_MODULES)
+    p["banks"] = {m: len(question_bank.load(VAULT, m)) for m in mods}
+    md, f = cram.note(p), VAULT / cram.NOTE
+    old = f.read_text(encoding="utf-8") if f.exists() else ""
+    if re.sub(r"^updated:.*$", "", old, flags=re.M) != re.sub(r"^updated:.*$", "", md, flags=re.M):
+        f.write_text(md, encoding="utf-8")
+    p["note"] = cram.NOTE
+    return p
+
+
+@app.get("/api/cram")
+def api_cram():
+    return jsonify(cram_plan())
+
+
+@app.post("/api/cram/settings")
+def api_cram_settings():
+    """Hours per day, days off, hours for one date, or a module's dates; saved in Progress/cram.json."""
+    b = request.get_json(force=True) or {}
+    ch = {}
+    if "hours" in b:
+        ch["hours"] = max(1.0, min(14.0, float(b["hours"])))
+    if "days_off" in b:
+        ch["days_off"] = [str(dt.date.fromisoformat(str(x)[:10])) for x in b["days_off"]]
+    if "hours_by_date" in b:
+        ch["hours_by_date"] = {str(dt.date.fromisoformat(k)): max(0.0, min(14.0, float(v))) for k, v in b["hours_by_date"].items()}
+    if "modules" in b:
+        ch["modules"] = {str(m): {k: (str(dt.date.fromisoformat(str(v)[:10])) if v and k != "enabled" else v)
+                                  for k, v in mv.items() if k in ("exam", "real_exam", "learn_by", "enabled")}
+                         for m, mv in b["modules"].items()}
+    cram.save_settings(ch, VAULT)
+    record("plan", "Changed the cram plan settings: " + ", ".join(ch), cram.NOTE, key=f"cram-settings-{dt.date.today()}")
+    return jsonify(cram_plan())
 
 
 @app.post("/api/lecture/studied")
@@ -3304,7 +3360,13 @@ def api_drill_start():
     if not items:
         abort(404, "No verified questions for that module yet.")
     hist = question_bank.history(results.load(VAULT), module)
-    if b.get("topic"):   # a topic's gate on the learn path: fresh questions on that topic only
+    if b.get("topics"):   # a lecture's quick check (cram plan): fresh questions spread over its topics
+        chosen, ids = [], set()
+        for t in [str(x) for x in b["topics"]][:20]:
+            for q in learn_path.gate_questions(items, t, hist, 2):
+                if q["id"] not in ids and len(chosen) < n:
+                    ids.add(q["id"]); chosen.append(q)
+    elif b.get("topic"):   # a topic's gate on the learn path: fresh questions on that topic only
         chosen = learn_path.gate_questions(items, str(b["topic"]), hist, n)
     elif b.get("mode") == "diagnostic":
         chosen = question_bank.diagnostic(items, learner_model(), hist, n)

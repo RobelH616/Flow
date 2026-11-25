@@ -959,3 +959,7 @@ body.senku-on .mic:not(.mic-big) { display: none; }
 details.inline-expl { margin-bottom: 14px; }
 details.inline-expl > summary { cursor: pointer; }
 details.inline-expl .ie-body .job { border: none; padding: 0; background: transparent; }
+details.inline-expl .ie-body { margin-top: 8px; }
+.list.cram li { gap: 10px; align-items: flex-start; }
+.list.cram li.cram-exam { color: var(--accent); }
+.list.cram .cram-check:not(:empty) { margin-top: 8px; }

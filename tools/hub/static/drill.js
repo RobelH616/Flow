@@ -32,7 +32,7 @@ async function drillRun(module, mode, opts = {}) {
   const box = $("#dr-q");
   box.innerHTML = `<div class="card"><p class="small faint">Choosing questions…</p></div>`;
   let qs;
-  try { qs = (await api("/api/drill/start", { module, mode, n: opts.n || 10, topic: opts.topic || "" })).questions; } catch (e) { box.innerHTML = `<div class="card"><p class="small" style="color:var(--weak)">${esc(e.message)}</p></div>`; return; }
+  try { qs = (await api("/api/drill/start", { module, mode, n: opts.n || 10, topic: opts.topic || "", topics: opts.topics || null })).questions; } catch (e) { box.innerHTML = `<div class="card"><p class="small" style="color:var(--weak)">${esc(e.message)}</p></div>`; return; }
   if (!qs.length) { box.innerHTML = `<div class="card"><p>${opts.topic ? "You've answered every question on this topic today. Come back tomorrow: an answer on a different day is what shows it has stuck." : mode === "diagnostic" ? "Every topic that has questions has been tested at least once: use Drill from here." : "Nothing useful to ask right now: you've answered these recently. Come back tomorrow, or add questions to the bank."}</p></div>`; return; }
   let i = 0, got = 0;
   const wrong = [];

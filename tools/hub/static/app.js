@@ -519,6 +519,7 @@ async function pageHome() {
   ${o.sync_notes.length ? `<div class="notice">${o.sync_notes.map((n) => `<div class="row">${icon("alert", 15)} <span>${esc(n.replace(/,? ?(so )?double-click 'Download Uni Files\.bat'[^.]*\.?/i, "."))}</span>${/sign-in|sign in/i.test(n) && ON_PC ? `<button class="small" data-signin>Sign in again</button>` : ""}${/sign-in|sign in/i.test(n) && "Notification" in window && Notification.permission === "default" ? `<button class="ghost small" data-notify>Notify me when it expires</button>` : ""}</div>`).join("")}</div>` : ""}
   <div id="home-world"></div>
   <div class="home-grid">
+      <div class="card" id="cram-today"><h2>Cram plan</h2><div class="small faint">Working out today's part…</div></div>
       <div class="card" id="plan"><h2>Today's plan</h2><div class="small faint">Working out what to do…</div></div>
       <div class="card" id="upto"><h2>Lectures</h2><div class="small faint">Checking the schedule…</div></div>
       <div class="card"><h2>Coming up</h2>${o.deadlines.map((d) => readinessRow(d)).join("") || '<div class="empty">None recorded.</div>'}
@@ -536,6 +537,7 @@ async function pageHome() {
   restoreJob("home", $("#home-job"), { compact: true, dismiss: true, maxAge: 600 });   // Home: only a recent one, and closable
   loadGame().then((g) => { if (g && $("#home-world")) $("#home-world").innerHTML = homeWorld(g); });
   drawMocks();
+  drawCramToday($("#cram-today"));
   drawPlan();
   drawUpTo($("#upto"));
   drawReading($("#reading"));
@@ -2672,15 +2674,113 @@ async function pageUsage() {
 loadUsage(); setInterval(loadUsage, 60000);
 
 
-const routes = { drill: pageDrill, path: async () => { store.set("topics-view", "path"); location.replace("#/topics"); }, careers: pageCareers, teachback: pageTeachback, schedule: pageSchedule, read: pageRead, practice: pageCodingPractice, library: pageLibrary, rmtask: pageRmTask, project: pageProject, "notes-sheet": pageNotesSheet, health: pageHealth, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, roadmap: pageRoadmap, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
+const routes = { cram: pageCram, drill: pageDrill, path: async () => { store.set("topics-view", "path"); location.replace("#/topics"); }, careers: pageCareers, teachback: pageTeachback, schedule: pageSchedule, read: pageRead, practice: pageCodingPractice, library: pageLibrary, rmtask: pageRmTask, project: pageProject, "notes-sheet": pageNotesSheet, health: pageHealth, session: pageSession, worksheet: pageWorksheet, skills: pageSkills, roadmap: pageRoadmap, usage: pageUsage, board: pageBoard, home: pageHome, topics: pageTopics, slides: pageSlides, topic: pageTopic, note: pageNote, mistakes: pageMistakes, progress: pageProgress, papers: pagePapers, paper: pagePaper,
   code: pageCode, problem: pageProblem, tutor: pageTutor, cards: pageCards, activity: pageActivity };
 const tabOf = { teachback: "tutor", read: "library", practice: "code", library: "library", rmtask: "roadmap", project: "roadmap", worksheet: "topics", topic: "topics", paper: "papers", problem: "code", note: "home", activity: "" };
+// ---------------------------------------------------------------- Cram plan (tools/cram.py; Progress/Cram plan.md)
+// Learn every lecture of the exam modules in parallel, then practice only. Rebuilt from the vault on every load, so a
+// missed day or a lecture that went badly reshuffles what's left. Today's part is on Home; the whole plan on #/cram.
+const cramMin = (n) => { const h = Math.floor(n / 60), m = Math.round(n % 60); return h ? `${h} h${m ? " " + String(m).padStart(2, "0") : ""}` : `${m} min`; };
+const cramShort = (m) => ({ "Software Tools": "ST", "Mathematics A": "Maths A", "Imperative and Functional Programming": "IFP", "Computer Architecture": "CA" }[m] || m);
+const cramDay = (d) => new Date(d + "T12:00").toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+function cramItem(i, p, k) {
+  const mod = `<span class="pill">${esc(cramShort(i.module))}</span>`;
+  if (i.kind === "exam") return `<li class="cram-exam"><b>🎯 ${esc(i.what)}</b></li>`;
+  if (i.kind === "learn") return `<li data-k="${k}"><div style="flex:1">${mod} <a href="#/note?path=${encodeURIComponent(i.path)}"><b>${esc(i.lecture)}</b></a>
+      <span class="small faint"> ${i.topics.length} topics · ~${cramMin(i.minutes)}${i.late ? " · ⚠️ past its learn-by date" : ""}</span>
+      <div class="cram-check"></div></div>
+    <span class="row" style="gap:6px"><a class="btn small primary" href="#/note?path=${encodeURIComponent(i.path)}" title="Read the lecture, then its topics with Next (Explain it opens inline on each topic)">Learn</a>
+      <button class="small" data-check="${k}" title="A few questions on this lecture's topics">Quick check</button>
+      <button class="small ghost" data-done="${k}" title="Tick it Studied (saved in its Obsidian note)">Done ✓</button></span></li>`;
+  if (i.kind === "fix") return `<li><div style="flex:1">${mod} Re-learn <a href="#/topic?path=${encodeURIComponent(i.path)}"><b>${esc(i.topic)}</b></a> <span class="small faint">went badly · ~15 min</span></div>
+    <a class="btn small" href="#/topic?path=${encodeURIComponent(i.path)}">Open</a></li>`;
+  const bank = (p.banks || {})[i.module] > 0, mockOk = (p.mock_modules || []).includes(i.module);
+  const how = i.action === "mistakes" ? `<a class="btn small" href="#/mistakes">Open mistakes</a>`
+    : i.action === "mock" && mockOk ? `<button class="small" data-mock="${esc(i.module)}">Start mock</button>`
+    : bank ? `<button class="small" data-drill="${esc(i.module)}">Drill</button>`
+    : `<button class="small" data-exam="${k}">Exam questions</button>`;
+  return `<li data-k="${k}"><div style="flex:1">${mod} ${esc(i.what)} <span class="small faint">~${cramMin(i.minutes)}</span><div class="cram-check"></div></div>${how}</li>`;
+}
+function wireCram(el, p, items, redraw) {
+  $$("[data-done]", el).forEach((b) => (b.onclick = async () => {
+    const i = items[b.dataset.done]; b.disabled = true;
+    await api("/api/lecture/studied", { path: i.path, done: true });
+    toast(`${i.lecture} ticked Studied: the plan has moved on`); redraw();
+  }));
+  $$("[data-check]", el).forEach((b) => (b.onclick = () => {
+    const i = items[b.dataset.check], box = $(".cram-check", b.closest("li"));
+    if ((p.banks || {})[i.module] > 0) {   // verified bank questions, marked instantly
+      $$("#dr-q").forEach((x) => x.removeAttribute("id"));
+      box.innerHTML = '<div id="dr-q"></div>';
+      drillRun(i.module, "drill", { n: 5, topics: i.topics, onDone: (got, n) => { box.insertAdjacentHTML("beforeend", `<div class="small">${got} of ${n}${got / n >= .6 ? " · tick it Done" : " · it'll come back as a re-learn tomorrow"}</div>`); } });
+    } else {   // no bank yet (IFP): the tutor asks, right here, and logs the results
+      chatPanel(box, { key: `cram-check:${i.lecture}`, mode: "exam", module: i.module, fold: true,
+        about: async () => `Quick check after the student first learnt the lecture "${i.lecture}" (topics: ${i.topics.join(", ")}). Ask 4 short exam-style questions, ONE at a time, spread over those topics, checking expected answers with ask_course.py. Mark each, log it with results.py (--check check --recall unprompted), record mistakes. Keep it fast: this is cramming.`,
+        starters: ["Start the quick check"], placeholder: "Your answer…", empty: "4 quick questions on this lecture, one at a time." });
+    }
+  }));
+  $$("[data-exam]", el).forEach((b) => (b.onclick = () => {
+    const i = items[b.dataset.exam], box = $(".cram-check", b.closest("li"));
+    chatPanel(box, { key: `cram-exam:${i.module}:${p.today}`, mode: "exam", module: i.module, fold: true,
+      about: async () => `Exam practice for ${i.module} (${i.what}). Exam-style questions in the real exam's style and command words, one at a time, on lectures already studied, weighted to weak topics and open mistakes. Mark each like an examiner (marks lost by reason), log with results.py, record mistakes.`,
+      starters: ["Start"], placeholder: "Your answer…", empty: "Exam-style questions, one at a time, marked as you go." });
+  }));
+  $$("[data-drill]", el).forEach((b) => (b.onclick = () => { store.set("drill-mod", b.dataset.drill); location.hash = "#/drill"; }));
+  $$("[data-mock]", el).forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    const r = await api("/api/mock/start", { module: b.dataset.mock }).catch((e) => ({ error: e.message }));
+    if (r.path) { location.hash = `#/paper?path=${encodeURIComponent(r.path)}`; return; }
+    if (r.error) { toast(r.error.slice(0, 140)); b.disabled = false; return; }
+    toast("Writing your first mock from the exam blueprint (~10 min). Its Start button will be ready here and on Today."); b.textContent = "preparing…";
+  }));
+}
+async function drawCramToday(el) {
+  const p = await api("/api/cram").catch(() => null);
+  if (!p || !el.isConnected) return;
+  const d = p.days[0], items = d.items;
+  const learnt = Object.values(p.modules).reduce((a, s) => a + s.studied, 0), all = Object.values(p.modules).reduce((a, s) => a + s.lectures, 0);
+  el.innerHTML = `<div class="head"><h2>Cram plan · today</h2><a class="small" href="#/cram">Whole plan ${icon("arrow", 11)}</a></div>
+    <div class="small faint" style="margin-bottom:8px">${learnt} of ${all} lectures learnt · ${cramMin(d.planned)} planned of ${cramMin(d.cap)} left today
+      ${Object.entries(p.modules).filter(([, s]) => !s.on_track).map(([m]) => ` · <span style="color:var(--weak)">${esc(cramShort(m))} behind</span>`).join("")}</div>
+    <ul class="list cram">${items.map((i, k) => cramItem(i, p, k)).join("") || '<li class="small faint">Nothing scheduled today.</li>'}</ul>`;
+  wireCram(el, p, items, () => drawCramToday(el));
+}
+async function pageCram() {
+  const p = await api("/api/cram");
+  const s = p.settings, all = [];
+  view.innerHTML = `<div class="head"><div><h1>Cram plan</h1><div class="small faint">Learn every lecture in parallel, then practice only. Rebuilt from your vault every time; also in Obsidian as <a href="${hubLink(p.note)}">${esc(p.note)}</a>.</div></div></div>
+    <div class="card"><table class="small" style="width:100%"><tr><th align="left">Module</th><th align="left">Exam</th><th align="left">Learn by</th><th align="left">Learnt</th><th align="left">Left to learn</th><th align="left"></th></tr>
+      ${Object.entries(p.modules).map(([m, x]) => `<tr><td><b>${esc(m)}</b><div class="faint">${esc(x.format)}</div></td>
+        <td>${x.exam ? cramDay(x.exam) : "TB2"}${x.plan_exam && x.plan_exam !== x.exam ? `<div class="faint">planned as ${cramDay(x.plan_exam)}</div>` : ""}${x.days_to_exam != null ? `<div class="faint">${x.days_to_exam} days</div>` : ""}</td>
+        <td>${cramDay(x.learn_by)}</td><td>${x.studied}/${x.lectures}</td><td>${cramMin(x.left_minutes)}</td>
+        <td>${x.on_track ? '<span class="tag strong">on track</span>' : `<span class="tag weak">behind: ends ${x.finish ? cramDay(x.finish) : "after the plan"}</span>`}</td></tr>`).join("")}</table>
+      ${p.left_out.length ? `<p class="small faint">Left out: ${p.left_out.map(esc).join(", ")} (exam after December).</p>` : ""}
+      ${Object.entries(p.modules).filter(([, x]) => x.unsure).map(([m, x]) => `<p class="small" style="color:var(--shaky)">⚠️ ${esc(m)}: ${esc(x.unsure)}</p>`).join("")}
+      <div class="row small" style="gap:14px;flex-wrap:wrap;margin-top:10px">
+        <label>Hours a day <input id="cr-h" type="number" min="1" max="14" step="0.5" value="${s.hours}" style="width:60px"></label>
+        <label>Day off <input id="cr-off" type="date"></label><button class="ghost small" id="cr-off-add">Add</button>
+        ${s.days_off.map((x) => `<span class="chip">${cramDay(x)} <button class="ghost small" data-unoff="${x}" aria-label="Remove">×</button></span>`).join("")}</div></div>
+    ${p.days.map((d) => `<div class="card cram-day" data-date="${d.date}"><div class="head"><h2>${cramDay(d.date)}${d.date === p.today ? " · today" : ""}</h2>
+        <span class="small faint">${cramMin(d.planned)} of ${cramMin(d.cap)} <button class="ghost small" data-hrs="${d.date}" title="Change the hours for this day only">hours…</button></span></div>
+      <ul class="list cram">${d.items.map((i) => { all.push(i); return cramItem(i, p, all.length - 1); }).join("") || `<li class="small faint">${d.cap ? "Nothing left to schedule" : "Rest"}</li>`}</ul></div>`).join("")}`;
+  wireCram(view, p, all, pageCram);
+  const save = async (body) => { await api("/api/cram/settings", body); pageCram(); };
+  $("#cr-h").onchange = (e) => save({ hours: +e.target.value });
+  $("#cr-off-add").onclick = () => { const v = $("#cr-off").value; if (v) save({ days_off: [...new Set([...s.days_off, v])] }); };
+  $$("[data-unoff]").forEach((b) => (b.onclick = () => save({ days_off: s.days_off.filter((x) => x !== b.dataset.unoff) })));
+  $$("[data-hrs]").forEach((b) => (b.onclick = () => {
+    const span = b.parentElement, cur = s.hours_by_date[b.dataset.hrs] ?? s.hours;
+    span.innerHTML = `<input type="number" min="0" max="14" step="0.5" value="${cur}" style="width:60px"> h <button class="small">Save</button>`;
+    $("button", span).onclick = () => save({ hours_by_date: { ...s.hours_by_date, [b.dataset.hrs]: +$("input", span).value } });
+  }));
+}
+
 // The side menu has seven entries; the pages that belong together share one entry and a strip of tabs at the top.
 const GROUPS = {
   learn: [["topics", "Topics"], ["slides", "Slides"]],
   practise: [["drill", "Drill"], ["cards", "Flashcards"], ["papers", "Papers"], ["code", "Code"], ["mistakes", "Mistakes"]],
   progress: [["progress", "Progress"], ["skills", "Skills"]],
-  plan: [["schedule", "Schedule"], ["roadmap", "Roadmap"]],
+  plan: [["cram", "Cram"], ["schedule", "Schedule"], ["roadmap", "Roadmap"]],
   more: [["library", "Library"], ["careers", "Careers"], ["health", "Vault health"]],
 };
 const groupOf = (page) => Object.keys(GROUPS).find((g) => GROUPS[g].some(([k]) => k === page)) || "";
