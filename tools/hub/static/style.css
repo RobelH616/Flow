@@ -954,3 +954,8 @@ body.home-page main { max-width: none; }
 /* Senku listens for a double clap, so the small mic buttons beside text boxes are hidden while it is on
    (the big record buttons for teach-backs and interviews stay) */
 body.senku-on .mic:not(.mic-big) { display: none; }
+
+/* inline Explain it (stays on the page) */
+details.inline-expl { margin-bottom: 14px; }
+details.inline-expl > summary { cursor: pointer; }
+details.inline-expl .ie-body .job { border: none; padding: 0; background: transparent; }

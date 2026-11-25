@@ -785,6 +785,7 @@ async function pageTopic() {
       <button id="a-paper">Make a quick quiz paper</button><button id="a-code">Coding problem</button><button id="a-vid">Find video explainers</button><a class="btn" href="${boardHref(`topic:${n.path}`, n.name)}">${icon("pencil", 14)} Whiteboard</a>
       <button class="ghost" id="a-side" title="Show or hide the tutor beside this topic">${icon("tutor", 14)} Tutor panel</button></div>
     <div class="topic-layout ${store.get("topic-side", true) ? "side-on" : ""}" id="topic-layout"><div class="topic-main">
+    <div id="topic-inline"></div>
     <div id="topic-job"></div>
     <div class="card flat hidden" id="topic-expl" style="margin-bottom:14px"></div>
     ${c.gaps.length ? `<div class="card flat" style="margin-bottom:14px;border-left:3px solid var(--weak)"><h2>Your mistakes on this</h2><ul class="list">${c.gaps.map((g) => `<li class="small">${esc(g)}</li>`).join("")}</ul></div>` : ""}
@@ -847,7 +848,11 @@ async function pageTopic() {
   loadExpl();
   const toTutor = (msg, mode, topic = "") => { sessionStorage.setItem("tutor-prefill", msg); sessionStorage.setItem("tutor-module", c.module || ""); if (topic) sessionStorage.setItem("tutor-topic", topic); if (mode) store.set("tutor-mode", mode); store.set("chat-id", null); location.hash = "#/tutor"; };
   $("#a-tutor").onclick = () => toTutor(`Quiz me on ${n.name}, one question at a time, focusing on my past mistakes.`, "exam");
-  $("#a-explain").onclick = () => toTutor(`Explain ${n.name} step by step using my course's notation, then check I understood.`, "teach", n.path);
+  // Explain it: streams in right here (never leaves the page), so the scroll position, the tutor panel and any half-typed
+  // answer stay put. It's still a normal tutor chat (kept in the Tutor tab's history, Chats/ and Saved/Explanations/).
+  $("#a-explain").onclick = () => inlineExplain($("#topic-inline"), {
+    title: n.name, module: c.module || "", topic: n.path, onDone: loadExpl,
+    message: `Explain ${n.name} step by step using my course's notation, then check I understood.` });
   $("#a-paper").onclick = () => startAction({ ...base, action: "paper_quick" }, $("#topic-job"));
   $("#a-code").onclick = () => startAction({ ...base, action: "problem" }, $("#topic-job"));
   $("#a-vid").onclick = () => startAction({ ...base, action: "explainers" }, $("#topic-job"));
@@ -2055,6 +2060,34 @@ async function pageSkills() {
 const deepSwitch = (id) => `<label class="deep-sw" title="Deeper answer: the most capable model (Opus) answers and checks the lecture facts. Slower (roughly twice as long); best for hard questions, proofs and stubborn misconceptions">
   <input type="checkbox" class="deep-in" ${id ? `id="${id}"` : ""} ${store.get("deep-answer", false) ? "checked" : ""} onchange="store.set('deep-answer', this.checked)"><span>Deeper</span></label>`;
 const deepOn = (id, scope) => !!(id ? document.getElementById(id) : $(".deep-in", scope))?.checked;
+
+// An explanation streamed in place: a collapsible card inside `host`, so the page, its scroll position and anything
+// typed elsewhere on it stay exactly where they were. It's an ordinary tutor chat (mode teach) underneath, so it
+// is saved to Chats/, the topic's Saved/Explanations note and the Tutor tab's history like any other.
+async function inlineExplain(host, { title, message, module = "", topic = "", mode = "teach", onDone } = {}) {
+  if (!host) return;
+  const y = window.scrollY;
+  $$("details.inline-expl[open]", host).forEach((d) => (d.open = false));   // earlier ones fold away, newest on top
+  const box = document.createElement("details");
+  box.className = "card flat inline-expl"; box.open = true;
+  box.innerHTML = `<summary><b>Explanation</b>: ${esc(title || "")} <span class="small faint ie-state">streaming…</span></summary>
+    <div class="ie-body"></div><div class="row small ie-actions hidden" style="margin-top:8px">
+    <button class="ghost small ie-again">Explain it differently</button><button class="ghost small ie-fold">Collapse and carry on</button></div>`;
+  host.prepend(box);
+  window.scrollTo({ top: y });   // never jump: the student keeps their place
+  let r;
+  try { r = await api("/api/chat", { message, chat_id: null, module, mode, topic }); }
+  catch (e) { $(".ie-body", box).textContent = "Couldn't start the explanation: " + e.message; return; }
+  box.dataset.chat = r.chat_id;
+  const j = await jobCard($(".ie-body", box), r.job, { onCancel: () => box.remove() });
+  $(".ie-state", box).textContent = j.status === "done" ? "· saved to this topic" : `· ${j.status}`;
+  $(".ie-actions", box).classList.remove("hidden");
+  $(".ie-fold", box).onclick = () => { box.open = false; };
+  $(".ie-again", box).onclick = () => inlineExplain(host, { title, module, topic, mode, onDone,
+    message: `Explain ${title} again from a different angle (new example, simpler words) than your last explanation, then check I understood.` });
+  onDone && onDone(j);
+  return j;
+}
 
 async function chatPanel(el, opts) {
   const threads = store.get("threads", {});
