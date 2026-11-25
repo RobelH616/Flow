@@ -50,6 +50,7 @@ import coursework_guard  # noqa: E402  (never help with assessed coursework)
 import mock  # noqa: E402  (instant marking of multiple-choice mocks)
 import readiness  # noqa: E402  (predicted mark, coverage and weak spots per assessment)
 import cram  # noqa: E402  (the cram plan: learn every lecture in parallel, then practise until each exam)
+import mock_design  # noqa: E402  (personal mocks: designed from strengths and weaknesses, on Generate only)
 import timelog  # noqa: E402  (study time vs time spent building the hub)
 import projects  # noqa: E402  (the student's own projects in Projects/)
 import roadmap  # noqa: E402  (the master's roadmap checklist in Progress/Roadmap.md)
@@ -1346,7 +1347,7 @@ def cram_plan() -> dict:
         fixes.sort(key=lambda f: f["now"])
     except Exception as e:   # noqa: BLE001  (the plan must still load without the learner model)
         print("cram fixes:", e)
-    p = cram.plan(mods, cfg, dt.date.today(), fixes=fixes, now=dt.datetime.now())
+    p = cram.plan(mods, cfg, dt.date.today(), fixes=fixes, now=dt.datetime.now(), covered=cram.covered(VAULT))
     p["settings"] = {k: cfg[k] for k in ("hours", "days_off", "hours_by_date", "weights")} | {
         "modules": {m: {k: c.get(k) for k in ("exam", "real_exam", "learn_by", "enabled")} for m, c in cfg["modules"].items()}}
     p["mock_modules"] = list(MOCK_MODULES)
@@ -1362,6 +1363,15 @@ def cram_plan() -> dict:
 @app.get("/api/cram")
 def api_cram():
     return jsonify(cram_plan())
+
+
+@app.post("/api/topic/seen")
+def api_topic_seen():
+    """A topic page was opened: counts as covered in the cram plan (its lecture shows as in progress)."""
+    name = str((request.get_json(force=True) or {}).get("name", "")).strip()
+    if not name or len(name) > 200:
+        abort(400, "name required")
+    return jsonify(cram.mark_seen(name, VAULT))
 
 
 @app.post("/api/cram/settings")
@@ -2325,7 +2335,7 @@ def api_plan():
                          set(day["done"]), set(day["skipped"]), dt.date.today(), results.load(VAULT),
                          skill_map.summary(VAULT), catchup_lectures(),
                          paths=[f for f in forecasts() if f["pace"] and f["with_questions"]],
-                         sheet_modules=(Path(NOTES_SHEET).parts[1],))
+                         sheet_modules=tuple(SHEET_SIDES))
     return jsonify(plan)
 
 
@@ -2737,7 +2747,7 @@ def api_papers():
 
 
 # ---------------------------------------------------------------- Mock exams (real format, instant marking for MCQ)
-MOCK_MODULES = ("Computer Architecture", "Software Tools", "Mathematics A")   # IFP: exam format not confirmed yet
+MOCK_MODULES = ("Computer Architecture", "Software Tools", "Mathematics A", "Imperative and Functional Programming")   # IFP: 25 MCQs (16 Haskell + 9 C), confirmed 2026-12-04
 MOCK_PROMPT = ("Use the make-paper skill to make a MOCK exam for {m}. Follow `Modules/{m}/Exam blueprint.md` exactly: "
                "question count, multiple-choice options (including any 'I do not want any marks' option), marks, time, "
                "topic shares (only topics this year's lectures have covered so far), question styles and traps. Frontmatter: "
@@ -2766,15 +2776,28 @@ def ensure_mock(module: str) -> str | None:
                      extra={"module": module})
 
 
-# ---------------------------------------------------------------- Maths A notes sheet (the student writes it; the hub advises)
-NOTES_SHEET = "Modules/Mathematics A/Notes sheet.md"
+# ---------------------------------------------------------------- Exam notes sheets (the student writes theirs; the hub advises)
+# Maths A: one double-sided A4 sheet; IFP: one A4 sheet (the student, 2026-12-04). Software Tools is open book (later).
+SHEET_SIDES = {"Mathematics A": "one double-sided A4 sheet", "Imperative and Functional Programming": "one A4 sheet"}
+NOTES_SHEET = "Modules/Mathematics A/Notes sheet.md"   # kept for older callers: the Maths A sheet
+
+
+def sheet_path(module: str) -> str:
+    return f"Modules/{module}/Notes sheet.md"
+
+
+def sheet_draft_path(module: str) -> str:
+    return f"Modules/{module}/Notes sheet (draft).md"
 
 
 @app.get("/api/notes-sheet")
 def api_notes_sheet():
     """What earns a place on the one double-sided A4 sheet, from the student's own evidence: repeated and open
     mistakes, flashcards they keep missing, weakest topics. Plus the sheet's version history (git)."""
-    module = "Mathematics A"
+    module = request.args.get("module") or "Mathematics A"
+    if module not in SHEET_SIDES:
+        abort(400, "no notes sheet is allowed for that exam")
+    NOTES_SHEET = sheet_path(module)   # noqa: N806  (this module's sheet, same name as before)
     ms = [m for m in mistake_log.load(VAULT) if m.get("module") == module and m["status"] != "fixed"]
     ms.sort(key=lambda m: (-m.get("repeats", 0), m["date"]))
     weak = sorted((c for c in concepts() if c["module"] == module and c["mastery"] is not None and c["mastery"] < 80),
@@ -2805,7 +2828,9 @@ def api_notes_sheet():
                     "mistakes": [{k: m.get(k) for k in ("concept", "question", "mine", "expected", "why", "repeats")} for m in ms[:10]],
                     "weak": [{"name": c["name"], "path": c["path"], "mastery": c["mastery"]} for c in weak],
                     "misses": sorted(([q, n] for q, n in misses.items() if q), key=lambda x: -x[1])[:8],
-                    "sheet": {"path": NOTES_SHEET, "exists": sheet.exists(), "words": len(text.split())}, "versions": versions})
+                    "sheet": {"path": NOTES_SHEET, "exists": sheet.exists(), "words": len(text.split())}, "versions": versions,
+                    "module": module, "sides": SHEET_SIDES[module], "modules": list(SHEET_SIDES),
+                    "draft": {"path": sheet_draft_path(module), "exists": (VAULT / sheet_draft_path(module)).exists()}})
 
 
 # ---------------------------------------------------------------- Vault health (read-only; tools/vault_lint.py)
@@ -2875,25 +2900,72 @@ def api_session():
                               "topics": sorted({c for r in rows for c in r.get("concepts", [])})}})
 
 
+# Personal mocks (tools/mock_design.py): written ONLY when the student presses Generate, and only once every lecture
+# of that module is learnt (student, 2026-12-04). Nothing is written in the background any more.
+def mock_state(module: str) -> dict:
+    g = mock_design.learnt(VAULT, module)
+    st = mock_design.read_state(VAULT, module)
+    return {"module": module, "ready": ready_mock(module), "learnt": g, "can_generate": g["ok"],
+            "building": mock_design.running(VAULT, module), "build": {k: st.get(k) for k in ("state", "steps", "error", "paper", "questions", "short", "started", "finished")}}
+
+
 @app.get("/api/mocks")
 def api_mocks():
-    return jsonify([{"module": m, "ready": ready_mock(m), "generating": mock_generating(m)} for m in MOCK_MODULES])
+    return jsonify([mock_state(m) for m in MOCK_MODULES])
+
+
+@app.post("/api/mockgen")
+def api_mockgen():
+    """Generate one personal mock for a module (a subprocess: imports the uni's papers into the bank if needed, designs
+    the mock from the learner model, fills it from verified questions and writes/verifies any missing ones)."""
+    module = str((request.get_json(force=True) or {}).get("module", ""))
+    if module not in MOCK_MODULES:
+        abort(400, "no confirmed exam format for this module yet")
+    g = mock_design.learnt(VAULT, module)
+    if not g["ok"]:
+        abort(409, f"Learn every {module} lecture first: {g['studied']}/{g['total']} ticked Studied.")
+    if mock_design.running(VAULT, module):
+        return jsonify(mock_state(module))
+    log = STATE / "mockgen"
+    log.mkdir(parents=True, exist_ok=True)
+    # the state file is written by the subprocess too; marking it running here stops a double click starting two
+    mock_design.state_file(VAULT, module).parent.mkdir(parents=True, exist_ok=True)
+    mock_design.state_file(VAULT, module).write_text(json.dumps({"module": module, "state": "running", "started": time.time(),
+                                                                 "heartbeat": time.time(), "steps": ["starting…"]}), encoding="utf-8")
+
+    def work():
+        try:
+            with (log / f"{mock_design._slug(module)}.log").open("a", encoding="utf-8") as out:
+                subprocess.run([sys.executable, str(VAULT / "tools" / "mock_design.py"), "build", "--module", module],
+                               stdout=out, stderr=subprocess.STDOUT, cwd=VAULT, timeout=3 * 3600)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            print("mockgen:", e)
+        finally:
+            s = mock_design.read_state(VAULT, module)
+            if s.get("state") == "running":   # the subprocess died without saying why
+                s.update(state="failed", error=s.get("error") or "the build stopped unexpectedly (see .hub/mockgen/*.log)", finished=time.time())
+                mock_design.state_file(VAULT, module).write_text(json.dumps(s), encoding="utf-8")
+            if s.get("state") == "done":
+                record("paper", f"Generated a personal {module} mock ({s.get('questions')} questions)", s.get("paper", ""),
+                       key=f"mockgen-{s.get('paper', '')}")
+
+    threading.Thread(target=work, daemon=True).start()
+    return jsonify(mock_state(module))
 
 
 @app.post("/api/mock/start")
 def api_mock_start():
-    """Open the ready mock (status → in progress, start time recorded) and prepare the next one in the background."""
+    """Open the ready mock (status → in progress, start time recorded). The next one is only written on Generate."""
     module = request.get_json()["module"]
     if module not in MOCK_MODULES:
         abort(400, "no confirmed exam format for this module yet")
     p = ready_mock(module)
     if not p:
-        return jsonify({"job": ensure_mock(module)})
+        abort(409, "No mock ready: press Generate (once every lecture of this module is learnt).")
     f = VAULT / p["path"]
     t = f.read_text(encoding="utf-8")
     write_same_eol(f, re.sub(r"^status:.*$", "status: in progress", t, count=1, flags=re.M)
                    .replace("\n---", f"\nstarted: {dt.datetime.now():%Y-%m-%d %H:%M}\n---", 1))
-    threading.Thread(target=ensure_mock, args=(module,), daemon=True).start()
     return jsonify({"path": p["path"]})
 
 
@@ -3359,7 +3431,7 @@ def api_drill_start():
     items = question_bank.load(VAULT, module)
     if not items:
         abort(404, "No verified questions for that module yet.")
-    hist = question_bank.history(results.load(VAULT), module)
+    hist = mock_design.bank_history(VAULT, results.load(VAULT), module)
     if b.get("topics"):   # a lecture's quick check (cram plan): fresh questions spread over its topics
         chosen, ids = [], set()
         for t in [str(x) for x in b["topics"]][:20]:
@@ -3383,7 +3455,7 @@ def mixed_drill(n: int) -> list[dict]:
     today, scored = dt.date.today(), []
     for module in m["modules"]:
         items = question_bank.load(VAULT, module)
-        hist = question_bank.history(rows, module)
+        hist = mock_design.bank_history(VAULT, rows, module)
         for i in question_bank.pick(items, m, alive, hist, n):
             scored.append((question_bank.want(i, m, alive, hist.get(i["id"], []), today), i))
     scored.sort(key=lambda x: -x[0])
@@ -3840,14 +3912,26 @@ def api_action():
                   "(Mastery rules) and save the feedback; slides: notes as the skill says."),
         "explainers": ("Find explainers", f"Use the topic-explainers skill for '{topic}' ({module_or_all(m)})."),
         "weekly": ("Weekly review", "Run the weekly-review skill."),
-        "notes_sheet": ("Notes sheet advice", "The Maths A exam allows ONE double-sided A4 sheet of notes, which the student writes "
-                        "themselves. Advise what earns a place on it; do NOT write the sheet. Use their evidence first: "
-                        "`python tools/mistakes.py list --open`, Maths A results and weak topics (`python tools/snapshot.py "
-                        "--module \"Mathematics A\"`), and their current sheet if `Modules/Mathematics A/Notes sheet.md` exists. "
-                        "Then for each suggestion (rules they misapply, e.g. natural-deduction rule names and scope notation; "
-                        "definitions they confuse; notation conventions) check the lecture wording with ONE "
-                        "`python tools/ask_course.py --module \"Mathematics A\" --many ...` call and cite file + page. Rank by "
-                        "marks at stake, say what to leave OFF (things they reliably know), and keep it to what fits on two sides."),
+        "notes_sheet": ("Notes sheet advice", f"The {m or 'Mathematics A'} exam allows {SHEET_SIDES.get(m or 'Mathematics A', 'one A4 sheet')} of "
+                        "notes, which the student writes themselves. Advise what earns a place on it; do NOT write the sheet. Use "
+                        "their evidence first: `python tools/mistakes.py list --open`, the module's results and weak topics "
+                        f"(`python tools/snapshot.py --module \"{m or 'Mathematics A'}\"`), its `Exam blueprint.md`, and their "
+                        f"current sheet if `{sheet_path(m or 'Mathematics A')}` exists. Then for each suggestion (rules they misapply, "
+                        "definitions they confuse, notation conventions, syntax and type signatures easy to mix up) check the lecture "
+                        f"wording with ONE `python tools/ask_course.py --module \"{m or 'Mathematics A'}\" --many ...` call and cite "
+                        "file + page. Rank by marks at stake, say what to leave OFF (things they reliably know), and keep it to "
+                        "what fits."),
+        "notes_sheet_draft": ("Notes sheet draft", f"Write a ready-to-print DRAFT exam notes sheet for {m or 'Mathematics A'} "
+                        f"({SHEET_SIDES.get(m or 'Mathematics A', 'one A4 sheet')} allowed) to `{sheet_draft_path(m or 'Mathematics A')}`, "
+                        "replacing any earlier draft. It is a starting point the student edits into their own sheet "
+                        f"(`{sheet_path(m or 'Mathematics A')}`, never touch that one). Pick the highest-yield content for a "
+                        "MULTIPLE-CHOICE exam, using `Exam blueprint.md` for the question split and style: definitions and rules "
+                        "that decide between options, syntax and type signatures, worked patterns, classic traps; then add the "
+                        "student's own weak spots and open mistakes (`python tools/snapshot.py`, `python tools/mistakes.py list "
+                        "--open`). Check every fact with `ask_course.py --many` (batches of 4) and put a short citation (file p.N) "
+                        "after each line. Dense Markdown: headings per area, tables and code blocks, no prose; at most ~900 "
+                        "words per A4 side. Frontmatter: `tags: [notes-sheet, draft]`, `module:`, `updated:` today. End with "
+                        "`## Left off` (what they reliably know, so it doesn't need space). Reply with a 3-line summary."),
     }
     if a not in prompts:
         abort(400, "unknown action")

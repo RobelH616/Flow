@@ -134,7 +134,7 @@ def test_the_last_two_days_before_an_exam_go_to_the_mistake_log_and_the_sheet():
     p = planner.build(cs, d, 0, [], set(), 240, set(), set(), TODAY, sheet_modules=("Maths",))
     last = {s["module"]: s for s in p["sessions"] if s["id"].startswith(f"{TODAY}-lastday-")}
     assert set(last) == {"Maths", "ST"}                       # an exam or test, never coursework
-    assert last["Maths"]["href"] == "#/notes-sheet" and "notes sheet" in last["Maths"]["title"]
+    assert last["Maths"]["href"] == "#/notes-sheet?module=Maths" and "notes sheet" in last["Maths"]["title"]
     assert last["ST"]["href"] == "#/mistakes" and "sheet" not in last["ST"]["title"]
     far = planner.build(cs, [{"module": "Maths", "name": "Maths exam", "days": 9, "weight": "100%"}], 0, [], set(), 240, set(), set(), TODAY)
     assert not [s for s in far["sessions"] if "lastday" in s["id"]]

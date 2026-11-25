@@ -39,4 +39,4 @@ def test_mock_start_submit_and_lock(tmp_path, monkeypatch):
     out = client.post("/api/mock/submit", json={"path": r["path"]}).get_json()
     assert (out["got"], out["total"], out["pct"]) == (1, 1, 100)
     assert client.post("/api/mock/submit", json={"path": r["path"]}).status_code == 409
-    assert client.post("/api/mock/start", json={"module": "Imperative and Functional Programming"}).status_code == 400
+    assert client.post("/api/mock/start", json={"module": "Not A Module"}).status_code == 400

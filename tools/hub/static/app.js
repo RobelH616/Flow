@@ -151,8 +151,11 @@ function drawDiagrams(el) {
   mermaidLoading = mermaidLoading || new Promise((ok, fail) => {
     const s = document.createElement("script");
     s.src = "https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js";
-    s.onload = () => { window.mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "neutral" }); ok(); };
-    s.onerror = fail;
+    // an AMD loader on the page (Monaco's `define`) would swallow the library instead of it setting window.mermaid
+    const amd = window.define; window.define = undefined;
+    s.onload = () => { window.define = amd; if (!window.mermaid) return fail(new Error("mermaid did not load"));
+      window.mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "neutral" }); ok(); };
+    s.onerror = (e) => { window.define = amd; fail(e); };
     document.head.appendChild(s);
   });
   mermaidLoading.then(async () => {
@@ -432,13 +435,16 @@ async function pageHealth() {
   load();
 }
 
-// ---------------------------------------------------------------- Maths A notes sheet: advice from evidence; the student writes it
+// ---------------------------------------------------------------- Exam notes sheets (Maths A, IFP): advice from evidence; the student writes it
 async function pageNotesSheet() {
-  const s = await api("/api/notes-sheet");
+  const mod = qs().get("module") || store.get("sheet-mod", "Mathematics A");
+  const s = await api(`/api/notes-sheet?module=${encodeURIComponent(mod)}`);
+  store.set("sheet-mod", s.module);
   const sheetLink = s.sheet.exists ? `<a class="btn" href="#/note?path=${encodeURIComponent(s.sheet.path)}">Open my sheet (${s.sheet.words} words)</a>` : "";
-  view.innerHTML = `<div class="head"><div><div class="eyebrow">Mathematics A exam</div><h1>Notes sheet</h1></div><div class="row">${sheetLink}
+  view.innerHTML = `<div class="seg" style="margin-bottom:14px">${s.modules.map((m) => `<button data-sm="${esc(m)}" class="${m === s.module ? "on" : ""}">${esc(cramShort(m))}</button>`).join("")}</div>
+    <div class="head"><div><div class="eyebrow">${esc(s.module)} exam</div><h1>Notes sheet</h1></div><div class="row">${sheetLink}
       ${ON_PC ? `<a class="btn ghost" href="${obsidianLink(s.sheet.path)}">${s.sheet.exists ? "Edit" : "Start it"} in Obsidian</a>` : ""}</div></div>
-    <p class="small muted" style="margin-top:-12px">The exam allows one double-sided A4 sheet. <b>You write it</b>: deciding what goes on it is revision in itself. This page shows what your own results say deserves the space. Write it in Obsidian at <code>${esc(s.sheet.path)}</code> (then copy it by hand or print it); every saved version is kept.</p>
+    <p class="small muted" style="margin-top:-12px">The exam allows ${esc(s.sides)}. <b>You write it</b>: deciding what goes on it is revision in itself. This page shows what your own results say deserves the space. Write it in Obsidian at <code>${esc(s.sheet.path)}</code> (then copy it by hand or print it); every saved version is kept.</p>
     <div class="cols"><div class="stack">
       <div class="card"><h2>Mistakes you're still making</h2>${s.mistakes.length ? `<ul class="list small">${s.mistakes.map((m) => `<li><div><b>${esc(m.concept)}</b>${m.repeats ? ` <span class="tag weak">repeated</span>` : ""}<div class="faint">${esc(m.question)}: you put ${esc(m.mine)}, answer ${esc(m.expected)}${m.why ? ` · ${esc(m.why)}` : ""}</div></div></li>`).join("")}</ul>` : '<p class="small muted">None recorded yet. Do Maths A mocks and worksheets: the mistakes they reveal are the best candidates for the sheet.</p>'}</div>
       <div class="card"><h2>Flashcards you keep missing</h2>${s.misses.length ? `<ul class="list small">${s.misses.map(([q, n]) => `<li><span>${esc(q)}</span><b>${n}×</b></li>`).join("")}</ul>` : '<p class="small muted">None yet.</p>'}</div>
@@ -446,11 +452,16 @@ async function pageNotesSheet() {
       ${(s.fading || []).length ? `<div class="card"><h2>Fading</h2><p class="small muted" style="margin-top:-4px">You knew these, and haven't been tested on them since: a line on the sheet is cheap insurance.</p><ul class="list small">${s.fading.map((c) => `<li><a href="#/topic?path=${encodeURIComponent(c.path)}">${esc(c.name)}</a><span class="faint">${c.was}% on ${esc(c.last)}, about ${c.now}% now</span></li>`).join("")}</ul></div>` : ""}
       ${(s.patterns || []).length ? `<div class="card"><h2>Mistakes you repeat across topics</h2><ul class="list small">${s.patterns.map((p) => `<li><div><b>${esc(p.name)}</b> ×${p.count}${p.open ? ` <span class="tag weak">${p.open} open</span>` : ""}<div class="faint">${esc(p.what)} · ${p.topics.map(esc).join(", ")}</div></div></li>`).join("")}</ul></div>` : ""}
       <div class="card"><h2>Weakest topics</h2>${s.weak.length ? `<ul class="list small">${s.weak.map((c) => `<li><a href="#/topic?path=${encodeURIComponent(c.path)}">${esc(c.name)}</a><b>${Math.round(c.mastery)}%</b></li>`).join("")}</ul>` : '<p class="small muted">No Maths A topic tested yet.</p>'}</div>
+      <div class="card"><h2>Draft to start from</h2><p class="small muted">Short on time? Claude writes a dense, cited draft of the highest-yield facts for this multiple-choice exam plus your own weak spots, in <code>${esc(s.draft.path)}</code>. Edit it into your own sheet; run it again as your weak spots change (it replaces the old draft, never your sheet).</p>
+        <div class="row">${s.draft.exists ? `<a class="btn" href="#/note?path=${encodeURIComponent(s.draft.path)}">Open the draft</a>` : ""}<button id="ns-draft">${s.draft.exists ? "Redo the draft" : "Write a draft"}</button></div><div id="ns-djob" style="margin-top:10px"></div></div>
       <div class="card"><h2>Cited advice</h2><p class="small muted">Claude ranks what to include by marks at stake, checks the wording against the lecture notes (file + page), and says what to leave off. It doesn't write the sheet.</p><button id="ns-ask">Get advice</button><div id="ns-job" style="margin-top:10px"></div></div>
       <div class="card"><h2>Versions</h2>${s.versions.length ? `<ul class="list small">${s.versions.map((v) => `<li><span>${esc(v.date)}</span><span class="faint">${esc(v.msg)}</span></li>`).join("")}</ul>` : '<p class="small muted">No versions yet: they appear as you edit the sheet.</p>'}</div>
     </div></div>`;
-  restoreJob("notes-sheet", $("#ns-job"));
-  $("#ns-ask").onclick = () => startAction({ action: "notes_sheet", module: "Mathematics A", context: "notes-sheet" }, $("#ns-job"));
+  restoreJob(`notes-sheet:${s.module}`, $("#ns-job"));
+  restoreJob(`notes-sheet-draft:${s.module}`, $("#ns-djob"));
+  $$("[data-sm]").forEach((b) => (b.onclick = () => { location.hash = `#/notes-sheet?module=${encodeURIComponent(b.dataset.sm)}`; }));
+  $("#ns-ask").onclick = () => startAction({ action: "notes_sheet", module: s.module, context: `notes-sheet:${s.module}` }, $("#ns-job"));
+  $("#ns-draft").onclick = () => startAction({ action: "notes_sheet_draft", module: s.module, context: `notes-sheet-draft:${s.module}` }, $("#ns-djob"), { onDone: () => pageNotesSheet() });
 }
 
 // One assessment: days left, then readiness from unseen first attempts only (never fake precision)
@@ -463,20 +474,47 @@ function readinessRow(d) {
 }
 
 // Mock exams: one tap per module; a fresh unseen mock is kept ready in the background
-async function drawMocks() {
-  const el = $("#mocks"); if (!el) return;
-  const ms = await api("/api/mocks").catch(() => []);
-  el.innerHTML = `<div class="head"><h2>Mock exam</h2><span class="small muted">real format, timed, marked instantly</span></div>
-    <div class="mock-row">${ms.map((m) => `<button data-mock="${esc(m.module)}" ${m.ready ? 'class="primary"' : ""}>${esc(m.module)}<span class="small">${m.ready ? "Start" : m.generating ? "preparing…" : "prepare"}</span></button>`).join("")}</div>
-    <div id="mock-job" class="small muted" style="margin-top:8px"></div>`;
+// Personal mocks (tools/mock_design.py): only written when you press Generate, once every lecture of the module is
+// learnt; designed from your results (fix weak spots, probe untested topics, maintain fading ones, sharpen strong ones).
+function mockBtn(m, small = false) {
+  if (!m) return "";
+  const name = esc(small ? "" : cramShort(m.module)), cls = small ? "small " : "";
+  if (m.ready) return `<button class="${cls}primary" data-mock="${esc(m.module)}" title="${esc(m.ready.name)}">${name}<span class="small">Start mock</span></button>`;
+  if (m.building) return `<button class="${cls}" disabled title="${esc((m.build.steps || []).slice(-1)[0] || "")}">${name}<span class="small">building…</span></button>`;
+  if (m.can_generate) return `<button class="${cls}" data-mockgen="${esc(m.module)}" title="Write a mock designed from your strengths and weaknesses (uses Claude for any questions the verified bank doesn't have yet)">${name}<span class="small">Generate mock</span></button>`;
+  return `<button class="${cls}" disabled title="Mocks are written after you've learnt every lecture of this module (cram plan)">${name}<span class="small">${m.learnt.studied}/${m.learnt.total} learnt</span></button>`;
+}
+let mockPoll = null;
+function wireMocks(el, redraw) {
   $$("[data-mock]", el).forEach((b) => (b.onclick = async () => {
     b.disabled = true;
     const r = await api("/api/mock/start", { module: b.dataset.mock }).catch((e) => ({ error: e.message }));
     if (r.path) { location.hash = `#/paper?path=${encodeURIComponent(r.path)}`; return; }
-    if (r.error) { toast(r.error.slice(0, 140)); b.disabled = false; return; }
-    $("#mock-job").textContent = `Writing your first ${b.dataset.mock} mock from the exam blueprint: about 10 minutes. It'll say Start here when it's ready.`;
-    jobCard($("#mock-job"), r.job, { compact: true, onDone: () => drawMocks() });
+    toast((r.error || "Couldn't start it").replace(/^\d+ /, "").slice(0, 160)); b.disabled = false;
   }));
+  $$("[data-mockgen]", el).forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    try { await api("/api/mockgen", { module: b.dataset.mockgen }); toast("Building your mock: it takes a few minutes, longer if new questions have to be written and checked"); }
+    catch (e) { toast(e.message.replace(/^\d+ /, "").slice(0, 160)); }
+    redraw();
+  }));
+}
+function pollMocks(ms, redraw) {   // while a mock is being built, refresh every few seconds (stops when you leave)
+  clearTimeout(mockPoll);
+  if (ms.some((m) => m.building)) mockPoll = setTimeout(() => { if (document.body.contains($("#mocks")) || location.hash.startsWith("#/cram")) redraw(); }, 6000);
+}
+async function drawMocks() {
+  const el = $("#mocks"); if (!el) return;
+  const ms = await api("/api/mocks").catch(() => []);
+  if (!el.isConnected) return;
+  const info = ms.map((m) => m.building ? `<div><b>${esc(cramShort(m.module))}</b>: ${esc((m.build.steps || []).slice(-1)[0] || "starting…")}</div>`
+    : m.build && m.build.state === "failed" ? `<div style="color:var(--weak)"><b>${esc(cramShort(m.module))}</b>: the last build failed (${esc((m.build.error || "").slice(0, 140))}). Press Generate to try again.</div>`
+    : m.build && m.build.state === "done" && m.ready && m.build.short ? `<div><b>${esc(cramShort(m.module))}</b>: ready, ${m.build.short} question${m.build.short > 1 ? "s" : ""} short of the real length.</div>` : "").join("");
+  el.innerHTML = `<div class="head"><h2>Mock exam</h2><span class="small muted">built for you, real format, marked instantly</span></div>
+    <div class="mock-row">${ms.map((m) => mockBtn(m)).join("")}</div>
+    <div class="small muted" style="margin-top:8px">${info || "Each mock is written when you press Generate, after you've learnt every lecture of that module: it aims at your weak spots and open mistakes, checks topics you've never been tested on, and keeps your strong topics sharp."}</div>`;
+  wireMocks(el, drawMocks);
+  pollMocks(ms, drawMocks);
 }
 async function drawPlan() {
   const el = $("#plan"); if (!el) return;
@@ -523,7 +561,7 @@ async function pageHome() {
       <div class="card" id="plan"><h2>Today's plan</h2><div class="small faint">Working out what to do…</div></div>
       <div class="card" id="upto"><h2>Lectures</h2><div class="small faint">Checking the schedule…</div></div>
       <div class="card"><h2>Coming up</h2>${o.deadlines.map((d) => readinessRow(d)).join("") || '<div class="empty">None recorded.</div>'}
-        ${o.deadlines.some((d) => d.module === "Mathematics A") ? `<a class="small" href="#/notes-sheet">Maths A notes sheet ${icon("arrow", 11)}</a>` : ""}</div>
+        ${["Mathematics A", "Imperative and Functional Programming"].filter((m) => o.deadlines.some((d) => d.module === m)).map((m) => `<a class="small" href="#/notes-sheet?module=${encodeURIComponent(m)}">${cramShort(m)} notes sheet ${icon("arrow", 11)}</a>`).join(" · ")}</div>
       <div class="card" id="mocks"><h2>Mock exam</h2><div class="small faint">Checking…</div></div>
       ${o.papers.length || o.problems.length ? `<div class="card"><h2>Open work</h2><ul class="list">
         ${o.papers.map((p) => `<li><a href="#/paper?path=${encodeURIComponent(p.path)}">${icon("papers", 15)} ${esc(p.name)}</a><span class="small faint">${esc(p.module)}</span></li>`).join("")}
@@ -777,6 +815,7 @@ function drawGraph(body, cs) {
 const sheetChips = (l) => (l?.sheets || []).map((w) => `<a class="chip sheet" href="#/worksheet?path=${encodeURIComponent(w.path)}" title="Do this after the topics before it${w.solutions ? " (solutions held back until you've tried it)" : ""}">${icon("papers", 13)} ${esc(w.name)}</a>`).join("");
 async function pageTopic() {
   const n = await api(`/api/note?path=${encodeURIComponent(qs().get("path"))}`);
+  api("/api/topic/seen", { name: n.name }).catch(() => {});   // the cram plan counts opened topics as in progress
   const c = CONCEPTS.find((x) => x.path === n.path) || { gaps: [] };
   view.innerHTML = `<div class="head"><div><div class="small faint">${esc(c.module)}${c.lecture ? " · " + esc(c.lecture) : ""}</div><h1>${esc(n.name)}</h1></div>
       <div class="row"><button class="ghost" data-push="${esc(n.path)}">Send to NotebookLM</button>${ON_PC ? `<a class="btn ghost" href="${obsidianLink(n.path)}">Edit in Obsidian</a>` : ""}</div></div>
@@ -2686,20 +2725,27 @@ const cramDay = (d) => new Date(d + "T12:00").toLocaleDateString([], { weekday: 
 function cramItem(i, p, k) {
   const mod = `<span class="pill">${esc(cramShort(i.module))}</span>`;
   if (i.kind === "exam") return `<li class="cram-exam"><b>🎯 ${esc(i.what)}</b></li>`;
-  if (i.kind === "learn") return `<li data-k="${k}"><div style="flex:1">${mod} <a href="#/note?path=${encodeURIComponent(i.path)}"><b>${esc(i.lecture)}</b></a>
-      <span class="small faint"> ${i.topics.length} topics · ~${cramMin(i.minutes)}${i.late ? " · ⚠️ past its learn-by date" : ""}</span>
-      <div class="cram-check"></div></div>
-    <span class="row" style="gap:6px"><a class="btn small primary" href="#/note?path=${encodeURIComponent(i.path)}" title="Read the lecture, then its topics with Next (Explain it opens inline on each topic)">Learn</a>
+  if (i.kind === "learn") {
+    const done = (i.done || []).length, next = (i.todo || [])[0], nc = next && CONCEPTS.find((x) => x.name === next);
+    const go = i.status === "in progress" && nc ? `#/topic?path=${encodeURIComponent(nc.path)}` : `#/note?path=${encodeURIComponent(i.path)}`;
+    const label = i.status === "finish" ? "Review" : i.status === "in progress" ? "Carry on" : "Learn";
+    const state = i.status === "finish" ? `<span class="tag strong">all ${i.topics.length} topics covered: check, then Done</span>`
+      : i.status === "in progress" ? `<span class="tag shaky">in progress ${done}/${i.topics.length}</span>` : "";
+    return `<li data-k="${k}"><div style="flex:1">${mod} <a href="#/note?path=${encodeURIComponent(i.path)}"><b>${esc(i.lecture)}</b></a> ${state}
+      <span class="small faint"> ${i.status === "new" || !i.status ? `${i.topics.length} topics · ` : ""}~${cramMin(i.minutes)}${i.late ? " · ⚠️ past its learn-by date" : ""}${next && i.status === "in progress" ? ` · next: ${esc(next)}` : ""}</span>
+      ${done ? `<div class="cram-bar"><span style="width:${Math.round(100 * done / i.topics.length)}%"></span></div>` : ""}</div>
+    <span class="row" style="gap:6px"><a class="btn small primary" href="${go}" title="${i.status === "in progress" ? "Pick up at the first topic you haven't covered yet" : "Read the lecture, then its topics with Next (Explain it opens inline on each topic)"}">${label}</a>
       <button class="small" data-check="${k}" title="A few questions on this lecture's topics">Quick check</button>
-      <button class="small ghost" data-done="${k}" title="Tick it Studied (saved in its Obsidian note)">Done ✓</button></span></li>`;
+      <button class="small ghost" data-done="${k}" title="Tick it Studied (saved in its Obsidian note)">Done ✓</button></span><div class="cram-check"></div></li>`;
+  }
   if (i.kind === "fix") return `<li><div style="flex:1">${mod} Re-learn <a href="#/topic?path=${encodeURIComponent(i.path)}"><b>${esc(i.topic)}</b></a> <span class="small faint">went badly · ~15 min</span></div>
     <a class="btn small" href="#/topic?path=${encodeURIComponent(i.path)}">Open</a></li>`;
   const bank = (p.banks || {})[i.module] > 0, mockOk = (p.mock_modules || []).includes(i.module);
   const how = i.action === "mistakes" ? `<a class="btn small" href="#/mistakes">Open mistakes</a>`
-    : i.action === "mock" && mockOk ? `<button class="small" data-mock="${esc(i.module)}">Start mock</button>`
+    : i.action === "mock" && mockOk ? mockBtn((p.mocks || {})[i.module], true)
     : bank ? `<button class="small" data-drill="${esc(i.module)}">Drill</button>`
     : `<button class="small" data-exam="${k}">Exam questions</button>`;
-  return `<li data-k="${k}"><div style="flex:1">${mod} ${esc(i.what)} <span class="small faint">~${cramMin(i.minutes)}</span><div class="cram-check"></div></div>${how}</li>`;
+  return `<li data-k="${k}"><div style="flex:1">${mod} ${esc(i.what)} <span class="small faint">~${cramMin(i.minutes)}</span></div>${how}<div class="cram-check"></div></li>`;
 }
 function wireCram(el, p, items, redraw) {
   $$("[data-done]", el).forEach((b) => (b.onclick = async () => {
@@ -2715,46 +2761,46 @@ function wireCram(el, p, items, redraw) {
       drillRun(i.module, "drill", { n: 5, topics: i.topics, onDone: (got, n) => { box.insertAdjacentHTML("beforeend", `<div class="small">${got} of ${n}${got / n >= .6 ? " · tick it Done" : " · it'll come back as a re-learn tomorrow"}</div>`); } });
     } else {   // no bank yet (IFP): the tutor asks, right here, and logs the results
       chatPanel(box, { key: `cram-check:${i.lecture}`, mode: "exam", module: i.module, fold: true,
-        about: async () => `Quick check after the student first learnt the lecture "${i.lecture}" (topics: ${i.topics.join(", ")}). Ask 4 short exam-style questions, ONE at a time, spread over those topics, checking expected answers with ask_course.py. Mark each, log it with results.py (--check check --recall unprompted), record mistakes. Keep it fast: this is cramming.`,
+        about: async () => `Quick check after the student first learnt the lecture "${i.lecture}" (topics: ${i.topics.join(", ")}). Ask 4 exam-style MULTIPLE-CHOICE questions (options a-e, in the style of Modules/${i.module}/Exam blueprint.md), ONE at a time, spread over those topics, checking expected answers with ask_course.py. Mark each, log it with results.py (--check check --recall unprompted), record mistakes. Keep it fast: this is cramming.`,
         starters: ["Start the quick check"], placeholder: "Your answer…", empty: "4 quick questions on this lecture, one at a time." });
     }
   }));
   $$("[data-exam]", el).forEach((b) => (b.onclick = () => {
     const i = items[b.dataset.exam], box = $(".cram-check", b.closest("li"));
     chatPanel(box, { key: `cram-exam:${i.module}:${p.today}`, mode: "exam", module: i.module, fold: true,
-      about: async () => `Exam practice for ${i.module} (${i.what}). Exam-style questions in the real exam's style and command words, one at a time, on lectures already studied, weighted to weak topics and open mistakes. Mark each like an examiner (marks lost by reason), log with results.py, record mistakes.`,
+      about: async () => `Exam practice for ${i.module} (${i.what}). Exam-style MULTIPLE-CHOICE questions in the real exam's style and split (read Modules/${i.module}/Exam blueprint.md first), one at a time, on lectures already studied, weighted to weak topics and open mistakes. Mark each like an examiner (marks lost by reason), log with results.py, record mistakes.`,
       starters: ["Start"], placeholder: "Your answer…", empty: "Exam-style questions, one at a time, marked as you go." });
   }));
   $$("[data-drill]", el).forEach((b) => (b.onclick = () => { store.set("drill-mod", b.dataset.drill); location.hash = "#/drill"; }));
-  $$("[data-mock]", el).forEach((b) => (b.onclick = async () => {
-    b.disabled = true;
-    const r = await api("/api/mock/start", { module: b.dataset.mock }).catch((e) => ({ error: e.message }));
-    if (r.path) { location.hash = `#/paper?path=${encodeURIComponent(r.path)}`; return; }
-    if (r.error) { toast(r.error.slice(0, 140)); b.disabled = false; return; }
-    toast("Writing your first mock from the exam blueprint (~10 min). Its Start button will be ready here and on Today."); b.textContent = "preparing…";
-  }));
+  wireMocks(el, redraw);
+}
+async function cramWithMocks() {
+  const [p, ms] = await Promise.all([api("/api/cram"), api("/api/mocks").catch(() => [])]);
+  p.mocks = Object.fromEntries(ms.map((m) => [m.module, m]));
+  return p;
 }
 async function drawCramToday(el) {
-  const p = await api("/api/cram").catch(() => null);
+  const p = await cramWithMocks().catch(() => null);
   if (!p || !el.isConnected) return;
   const d = p.days[0], items = d.items;
   const learnt = Object.values(p.modules).reduce((a, s) => a + s.studied, 0), all = Object.values(p.modules).reduce((a, s) => a + s.lectures, 0);
   el.innerHTML = `<div class="head"><h2>Cram plan · today</h2><a class="small" href="#/cram">Whole plan ${icon("arrow", 11)}</a></div>
-    <div class="small faint" style="margin-bottom:8px">${learnt} of ${all} lectures learnt · ${cramMin(d.planned)} planned of ${cramMin(d.cap)} left today
+    <div class="small faint" style="margin-bottom:8px">${learnt} of ${all} lectures learnt · ${Object.values(p.modules).reduce((a, s) => a + (s.in_progress || 0), 0)} in progress · ${cramMin(d.planned)} planned of ${cramMin(d.cap)} left today
       ${Object.entries(p.modules).filter(([, s]) => !s.on_track).map(([m]) => ` · <span style="color:var(--weak)">${esc(cramShort(m))} behind</span>`).join("")}</div>
     <ul class="list cram">${items.map((i, k) => cramItem(i, p, k)).join("") || '<li class="small faint">Nothing scheduled today.</li>'}</ul>`;
   wireCram(el, p, items, () => drawCramToday(el));
 }
 async function pageCram() {
-  const p = await api("/api/cram");
+  const p = await cramWithMocks();
   const s = p.settings, all = [];
   view.innerHTML = `<div class="head"><div><h1>Cram plan</h1><div class="small faint">Learn every lecture in parallel, then practice only. Rebuilt from your vault every time; also in Obsidian as <a href="${hubLink(p.note)}">${esc(p.note)}</a>.</div></div></div>
-    <div class="card"><table class="small" style="width:100%"><tr><th align="left">Module</th><th align="left">Exam</th><th align="left">Learn by</th><th align="left">Learnt</th><th align="left">Left to learn</th><th align="left"></th></tr>
+    <div class="card"><table class="small" style="width:100%"><tr><th align="left">Module</th><th align="left">Exam</th><th align="left">Learn by</th><th align="left">Learnt</th><th align="left">Topics covered</th><th align="left">Left to learn</th><th align="left"></th></tr>
       ${Object.entries(p.modules).map(([m, x]) => `<tr><td><b>${esc(m)}</b><div class="faint">${esc(x.format)}</div></td>
         <td>${x.exam ? cramDay(x.exam) : "TB2"}${x.plan_exam && x.plan_exam !== x.exam ? `<div class="faint">planned as ${cramDay(x.plan_exam)}</div>` : ""}${x.days_to_exam != null ? `<div class="faint">${x.days_to_exam} days</div>` : ""}</td>
-        <td>${cramDay(x.learn_by)}</td><td>${x.studied}/${x.lectures}</td><td>${cramMin(x.left_minutes)}</td>
+        <td>${cramDay(x.learn_by)}</td><td>${x.studied}/${x.lectures}${x.in_progress ? `<div class="faint">${x.in_progress} in progress</div>` : ""}</td><td>${x.topics_covered || 0}/${x.topics_left || 0}</td><td>${cramMin(x.left_minutes)}</td>
         <td>${x.on_track ? '<span class="tag strong">on track</span>' : `<span class="tag weak">behind: ends ${x.finish ? cramDay(x.finish) : "after the plan"}</span>`}</td></tr>`).join("")}</table>
       ${p.left_out.length ? `<p class="small faint">Left out: ${p.left_out.map(esc).join(", ")} (exam after December).</p>` : ""}
+      <p class="small">Notes sheets: <a href="#/notes-sheet?module=Mathematics%20A">Maths A</a> (double-sided A4) · <a href="#/notes-sheet?module=Imperative%20and%20Functional%20Programming">IFP</a> (one A4)</p>
       ${Object.entries(p.modules).filter(([, x]) => x.unsure).map(([m, x]) => `<p class="small" style="color:var(--shaky)">⚠️ ${esc(m)}: ${esc(x.unsure)}</p>`).join("")}
       <div class="row small" style="gap:14px;flex-wrap:wrap;margin-top:10px">
         <label>Hours a day <input id="cr-h" type="number" min="1" max="14" step="0.5" value="${s.hours}" style="width:60px"></label>

@@ -38,3 +38,17 @@ def test_cram_endpoints(tmp_path, monkeypatch):
 
     p = client.post("/api/cram/settings", json={"hours": 6, "days_off": ["2026-12-20"]}).get_json()
     assert p["settings"]["hours"] == 6 and (tmp_path / "Progress" / "cram.json").exists()
+
+
+def test_mock_generate_is_gated_and_nothing_builds_in_the_background(tmp_path, monkeypatch):
+    monkeypatch.setattr(hub, "VAULT", tmp_path)
+    hub._model_cache.clear()
+    lecture(tmp_path, "Software Tools", "W01 Lecture", "01", ["Shells"])
+    ms = {m["module"]: m for m in client.get("/api/mocks").get_json()}
+    st = ms["Software Tools"]
+    assert st["can_generate"] is False and st["learnt"] == {"ok": False, "studied": 0, "total": 1, "missing": ["W01 Lecture"]}
+    r = client.post("/api/mockgen", json={"module": "Software Tools"})
+    assert r.status_code == 409 and "Learn every" in r.get_data(as_text=True)
+    r = client.post("/api/mock/start", json={"module": "Software Tools"})
+    assert r.status_code == 409                       # no ready mock, and starting never writes one
+    assert not any(j.get("kind") == "mock" and j["status"] == "running" for j in hub.JOBS.values())

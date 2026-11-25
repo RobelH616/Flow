@@ -149,7 +149,7 @@ def build(concepts: list[dict], deadlines: list[dict], due_cards: int, open_mist
             sheet = d["module"] in sheet_modules
             sessions.append({"id": f"{today}-lastday-{d['module']}", "kind": "mistakes",
                              "title": f"{d['module']}: your mistake log" + (" and notes sheet" if sheet else ""), "minutes": 40,
-                             "module": d["module"], "href": "#/notes-sheet" if sheet else "#/mistakes",
+                             "module": d["module"], "href": f"#/notes-sheet?module={d['module'].replace(' ', '%20')}" if sheet else "#/mistakes",
                              "why": f"{d['name']} is in {d['days']} day{'s' if d['days'] != 1 else ''}: the marks left to win are in the "
                                     "mistakes you have already made, so retest each open one"
                                     + (" and check the rule behind it is on your sheet" if sheet else "") + " rather than starting anything new"})

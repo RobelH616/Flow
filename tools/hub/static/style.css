@@ -960,6 +960,9 @@ details.inline-expl { margin-bottom: 14px; }
 details.inline-expl > summary { cursor: pointer; }
 details.inline-expl .ie-body .job { border: none; padding: 0; background: transparent; }
 details.inline-expl .ie-body { margin-top: 8px; }
-.list.cram li { gap: 10px; align-items: flex-start; }
+.list.cram li { gap: 10px; align-items: flex-start; flex-wrap: wrap; }
+.list.cram .cram-check { flex-basis: 100%; }
 .list.cram li.cram-exam { color: var(--accent); }
 .list.cram .cram-check:not(:empty) { margin-top: 8px; }
+.cram-bar{height:4px;border-radius:2px;background:var(--line,#8883);margin-top:5px;max-width:220px;overflow:hidden}
+.cram-bar span{display:block;height:100%;background:var(--accent,#5b8)}

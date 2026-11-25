@@ -93,6 +93,11 @@ def mark(vault: Path, paper: Path, today: dt.date | None = None) -> dict:
            "penalised": got - wrong * sc["penalty_if_confirmed"] if sc["penalty_if_confirmed"] else None,
            "coaching": coaching(rows, sc), "rows": rows, "mastery": changes}
     write_marked(paper, out, sc)
+    try:   # a personal mock (tools/mock_design.py): what each question was for, and how that went
+        import mock_design
+        mock_design.append_report(paper, out, key)
+    except Exception as e:  # noqa: BLE001  (the marks are already saved)
+        print("mock report:", e)
     set_status(paper, out["pct"])
     return out
 

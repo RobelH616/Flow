@@ -3,7 +3,8 @@
 The student (2026-12-04): "I know nothing, I want to cram it all this week and just do practice questions next week",
 then: "Learn ST, Maths A and IFP in parallel, weighted by exam date (about 45/30/25 until Wed 9), ST test Thu 10,
 finish learning by Sun 13, practice 14-18 Dec, CA after December so ignore. IFP and Maths A exams 17/18 Dec,
-treat them both as the 16th for safety."
+treat them both as the 16th for safety." Dates confirmed the same day: Maths A 17 Dec, IFP 18 Dec
+(the 16th stays as the be-exam-ready date).
 
 How a day is filled (`plan`):
   - Each module gets a share of the day: the configured weights while a weights period covers the date (45/30/25
@@ -14,6 +15,14 @@ How a day is filled (`plan`):
     furthest behind its `learn_by` date.
   - `exam` is the date planned for (the safe one); `real_exam` the actual sitting. Practice continues until the
     real exam; the safe date is marked as "be exam-ready".
+2026-12-05, the student: "you didn't do it based on what I've already done; be more ambitious: realistically finish
+Software Tools in 3 days and the rest in a week; [what I've done] only needs to be in progress". So:
+  - learn_by is Mon 7 Dec for Software Tools and Fri 11 Dec for Maths A and IFP, and a day's time is shared by how
+    much each module still has to learn per day left before its learn_by (no fixed percentages any more);
+  - work already done counts (`covered`): a topic you've had explained (Saved/Explanations), been tested on
+    (results.jsonl) or opened in the hub (Progress/Topics seen.json) is covered. A lecture with some topics covered is
+    "in progress": it comes first in its module and only its uncovered topics are timed. It is never ticked Studied
+    for you: once all its topics are covered it shows as "finish: quick check, then Done".
 It is rebuilt from the vault every time (lectures ticked Studied, weak topics from the learner model), so a missed day
 or a lecture that went badly just reshuffles what's left. Settings: Progress/cram.json. Plan: Progress/Cram plan.md.
 
@@ -34,20 +43,21 @@ NOTE = "Progress/Cram plan.md"
 ST, MA, IFP, CA = "Software Tools", "Mathematics A", "Imperative and Functional Programming", "Computer Architecture"
 
 DEFAULTS = {
-    "hours": 8,                 # study hours per day
+    "hours": 9,                 # study hours per day (9 from 2026-12-05: "be more ambitious"; ~56 h left to learn by Fri 11)
     "end_of_day": 23.5,         # today only gets the hours left before this (24 h clock)
     "min_per_concept": 8,       # first pass on one topic: read the note, Explain it inline if stuck
     "check_min": 10,            # quick check at the end of each lecture
     "days_off": [],             # ISO dates with no study
     "hours_by_date": {},        # ISO date -> hours, overriding `hours`
-    "weights": [{"until": "2026-12-09", ST: 45, MA: 30, IFP: 25}],
+    "weights": [],              # [{"until": date, module: pct}] to force a split; empty = by learning left per day
     "modules": {
-        ST: {"exam": "2026-12-10", "learn_by": "2026-12-09", "format": "TB1 in-class test: 1 h open-book MCQ, 50% of the unit"},
-        MA: {"exam": "2026-12-16", "real_exam": "2026-12-17", "learn_by": "2026-12-13",
-             "format": "2 h MCQ, no calculator, one double-sided A4 notes sheet",
-             "unsure": "planned as 16 Dec for safety; you believe it's 17 Dec (vault also lists 14 Dec): check your exam timetable"},
-        IFP: {"exam": "2026-12-16", "real_exam": "2026-12-18", "learn_by": "2026-12-13", "format": "exam (format to confirm)",
-              "unsure": "planned as 16 Dec for safety; you believe it's 18 Dec"},
+        ST: {"exam": "2026-12-10", "learn_by": "2026-12-07", "format": "TB1 in-class test: 1 h open-book MCQ, 50% of the unit"},
+        MA: {"exam": "2026-12-16", "real_exam": "2026-12-17", "learn_by": "2026-12-11",
+             "format": "2 h MCQ, no calculator, one double-sided A4 notes sheet"},   # 17 Dec confirmed by the student
+        # 18 Dec confirmed; 25 MCQs, 16 Haskell + 9 C (student, 2026-12-04). "Do Haskell and C in parallel, everything
+        # in parallel": the two halves are interleaved so both progress at the same rate and finish together
+        IFP: {"exam": "2026-12-16", "real_exam": "2026-12-18", "learn_by": "2026-12-11", "parallel": ["^F", "^C"],
+              "format": "MCQ: 25 questions (16 Haskell, 9 C), one A4 notes sheet"},
         CA: {"enabled": False, "exam": None, "learn_by": None, "format": "exam in TB2: left out of the December plan"},
     },
 }
@@ -86,8 +96,9 @@ def _d(s) -> dt.date | None:
     return dt.date.fromisoformat(str(s)[:10]) if s else None
 
 
-def lecture_items(module: str, lectures: list[dict], cfg: dict) -> list[dict]:
-    """The module's lectures still to learn, in order, each with an estimate: new topics × min_per_concept + check."""
+def lecture_items(module: str, lectures: list[dict], cfg: dict, covered: set[str] | frozenset = frozenset()) -> list[dict]:
+    """The module's lectures still to learn, in order, each with an estimate: uncovered topics × min_per_concept +
+    check. Lectures with some topics already covered are marked in progress and timed on what's left."""
     seen, out = set(), []
     for l in lectures:
         if l.get("term") == "TB2":
@@ -96,8 +107,89 @@ def lecture_items(module: str, lectures: list[dict], cfg: dict) -> list[dict]:
         seen.update(new)
         if l.get("studied"):
             continue
+        done = [c for c in new if c in covered]
+        todo = [c for c in new if c not in covered]
+        mins = len(todo) * cfg["min_per_concept"] + cfg["check_min"]
         out.append({"kind": "learn", "module": module, "lecture": l["name"], "path": l["path"], "topics": new,
-                    "minutes": max(20, len(new) * cfg["min_per_concept"] + cfg["check_min"])})
+                    "todo": todo, "done": done, "progress": round(len(done) / len(new), 2) if new else 0,
+                    "status": "finish" if new and not todo else "in progress" if done else "new",
+                    "minutes": max(15 if done else 20, mins)})
+    return out
+
+
+def _in_progress_first(items: list[dict]) -> list[dict]:
+    """Lectures with every topic already covered (only the check and Done left) go first; everything else keeps
+    teaching order, so a topic opened early in a later lecture doesn't pull that lecture ahead of what it needs."""
+    return [i for i in items if i.get("status") == "finish"] + [i for i in items if i.get("status") != "finish"]
+
+
+def covered(vault: Path = VAULT) -> dict[str, dict]:
+    """Topics the student has already worked on, from what the vault records: {topic: {how: [...], last: date}}.
+    explained = a saved explanation (Saved/Explanations/<Topic>.md); tested = a marked answer in results.jsonl;
+    opened = the topic page was opened in the hub (Progress/Topics seen.json)."""
+    out: dict[str, dict] = {}
+
+    def add(t, how, when):
+        e = out.setdefault(t, {"how": [], "last": ""})
+        if how not in e["how"]:
+            e["how"].append(how)
+        e["last"] = max(e["last"], str(when or "")[:10])
+    for f in (vault / "Saved" / "Explanations").glob("*.md"):
+        add(f.stem, "explained", dt.date.fromtimestamp(f.stat().st_mtime))
+    rf = vault / "Progress" / "results.jsonl"
+    if rf.exists():
+        for line in rf.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            for c in r.get("concepts") or []:
+                add(c, "tested", r.get("date"))
+    try:
+        for t, v in json.loads((vault / SEEN).read_text(encoding="utf-8")).items():
+            add(t, "opened", v.get("last"))
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+SEEN = "Progress/Topics seen.json"
+
+
+def mark_seen(topic: str, vault: Path = VAULT, when: dt.datetime | None = None) -> dict:
+    """Record that a topic page was opened (first/last time, how many times)."""
+    f = vault / SEEN
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    now = f"{(when or dt.datetime.now()):%Y-%m-%d %H:%M}"
+    e = data.setdefault(topic, {"first": now, "views": 0})
+    e["last"], e["views"] = now, e.get("views", 0) + 1
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+    tmp.replace(f)
+    return e
+
+
+def interleave(items: list[dict], patterns: list[str] | None) -> list[dict]:
+    """Learn a module's strands in parallel (e.g. Haskell `^F` and C `^C`): each step takes the next lecture from the
+    strand that is least far through (by minutes), so all strands advance at the same rate and finish together.
+    Lectures matching no pattern form one more strand. Teaching order is kept within each strand."""
+    if not patterns:
+        return items
+    strands = [[i for i in items if re.match(p, i["lecture"])] for p in patterns]
+    strands.append([i for i in items if not any(re.match(p, i["lecture"]) for p in patterns)])
+    strands = [x for x in strands if x]
+    total = [sum(i["minutes"] for i in x) for x in strands]
+    done, pos, out = [0] * len(strands), [0] * len(strands), []
+    while any(pos[k] < len(strands[k]) for k in range(len(strands))):
+        k = min((k for k in range(len(strands)) if pos[k] < len(strands[k])), key=lambda k: done[k] / total[k])
+        it = strands[k][pos[k]]
+        out.append(it)
+        done[k] += it["minutes"]
+        pos[k] += 1
     return out
 
 
@@ -126,11 +218,12 @@ def day_cap(cfg: dict, d: dt.date, today: dt.date, now: dt.datetime | None) -> i
 
 
 def plan(mods: dict[str, list[dict]], cfg: dict, today: dt.date, fixes: list[dict] | None = None,
-         now: dt.datetime | None = None) -> dict:
+         now: dt.datetime | None = None, covered: set[str] | frozenset | dict = frozenset()) -> dict:
     """mods: module -> lectures (hub.lectures shape). fixes: [{module, topic, path}] weak topics already studied.
     Returns {days: [{date, cap, planned, items, exams}], modules: {summary}, total_left}."""
     mcfg = {m: c for m, c in cfg["modules"].items() if m in mods and c.get("enabled", True)}
-    queues = {m: lecture_items(m, mods[m], cfg) for m in mcfg}
+    covered = set(covered)
+    queues = {m: _in_progress_first(interleave(lecture_items(m, mods[m], cfg, covered), mcfg[m].get("parallel"))) for m in mcfg}
     learn_by = {m: _d(c.get("learn_by")) or today for m, c in mcfg.items()}
     exam = {m: _d(c.get("exam")) for m, c in mcfg.items()}
     real = {m: _d(mcfg[m].get("real_exam")) or exam[m] for m in mcfg}
@@ -162,8 +255,8 @@ def plan(mods: dict[str, list[dict]], cfg: dict, today: dt.date, fixes: list[dic
         wcfg = next((w for w in cfg.get("weights", []) if d <= _d(w["until"])), None)
         if wcfg and any(m in wcfg for m in active):
             weights = {m: float(wcfg.get(m, 0)) for m in active}
-        elif learning:
-            weights = {m: float(left[m]) for m in learning}
+        elif learning:   # what each still has to learn per day left before its learn-by date
+            weights = {m: float(left[m]) / max(1, (learn_by[m] - d).days + 1) for m in learning}
         else:   # all learnt: practice, the nearest (planned) exam weighted most, equal when they share a date
             dates = sorted({exam[m] or real[m] for m in active if real[m]})
             weights = {m: float(len(dates) - dates.index(exam[m] or real[m])) for m in active if real[m]}
@@ -211,11 +304,14 @@ def plan(mods: dict[str, list[dict]], cfg: dict, today: dt.date, fixes: list[dic
         d += dt.timedelta(days=1)
     summary = {}
     for m in mcfg:
-        todo = lecture_items(m, mods[m], cfg)
+        todo = lecture_items(m, mods[m], cfg, covered)
         total = sum(1 for l in mods[m] if l.get("term") != "TB2")
+        topics_all = [t for i in lecture_items(m, mods[m], cfg) for t in i["topics"]]
         summary[m] = {"exam": str(real[m]) if real[m] else None, "plan_exam": str(exam[m]) if exam[m] else None,
                       "learn_by": str(learn_by[m]), "days_to_exam": (exam[m] - today).days if exam[m] else None,
                       "lectures": total, "studied": total - len(todo), "left_minutes": sum(i["minutes"] for i in todo),
+                      "in_progress": sum(1 for i in todo if i.get("done")),
+                      "topics_covered": sum(1 for t in topics_all if t in covered), "topics_left": len(topics_all),
                       "finish": finished.get(m) if todo else "done", "unscheduled_minutes": left[m],
                       "on_track": not todo or (m in finished and _d(finished[m]) <= learn_by[m]),
                       "format": mcfg[m].get("format", ""), "unsure": mcfg[m].get("unsure", "")}
@@ -233,12 +329,14 @@ def note(p: dict) -> str:
     out = ["---", "tags: [cram]", f"updated: {dt.datetime.now():%Y-%m-%d %H:%M}", "---", "# Cram plan", "",
            "> [!info] Rebuilt by the Study Hub (`tools/cram.py`) whenever you open the Cram page or tick a lecture Studied.",
            "> Learn everything first (in parallel), then practice only. Hours, days off and dates: the hub's Cram page (`Progress/cram.json`).", "",
-           "## Where each module stands", "", "| Module | Exam | Learn by | Studied | Left to learn | On track |", "|---|---|---|---|---|---|"]
+           "## Where each module stands", "", "| Module | Exam | Learn by | Studied | In progress | Topics covered | Left to learn | On track |",
+           "|---|---|---|---|---|---|---|---|"]
     for m, s in p["modules"].items():
         ex = s["exam"] or "TB2"
         if s["plan_exam"] and s["plan_exam"] != s["exam"]:
             ex += f" (planned as {s['plan_exam']})"
-        out.append(f"| {m} | {ex} | {s['learn_by']} | {s['studied']}/{s['lectures']} | {fmt_min(s['left_minutes'])} | "
+        out.append(f"| {m} | {ex} | {s['learn_by']} | {s['studied']}/{s['lectures']} | {s.get('in_progress', 0)} | "
+                   f"{s.get('topics_covered', 0)}/{s.get('topics_left', 0)} | {fmt_min(s['left_minutes'])} | "
                    f"{'✅' if s['on_track'] else '❌ learning ends ' + str(s['finish'] or 'after the plan')} |")
     if p.get("left_out"):
         out += ["", f"Left out of this plan: {', '.join(p['left_out'])} (exam after December)."]
@@ -252,7 +350,9 @@ def note(p: dict) -> str:
             if i["kind"] == "exam":
                 out.append(f"- 🎯 **{i['what']}**")
             elif i["kind"] == "learn":
-                out.append(f"- [ ] Learn [[{i['lecture']}]] ({i['module']}, {len(i['topics'])} topics, ~{fmt_min(i['minutes'])})"
+                verb = {"finish": "Finish", "in progress": "Carry on with"}.get(i.get("status"), "Learn")
+                extra = f", {len(i.get('done', []))}/{len(i['topics'])} topics done" if i.get("done") else f", {len(i['topics'])} topics"
+                out.append(f"- [ ] {verb} [[{i['lecture']}]] ({i['module']}{extra}, ~{fmt_min(i['minutes'])})"
                            + (" ⚠️ past its learn-by date" if i.get("late") else ""))
             elif i["kind"] == "fix":
                 out.append(f"- [ ] Re-learn [[{i['topic']}]] ({i['module']}): it went badly, ~15 min")
@@ -281,7 +381,7 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     cfg = load_settings()
     p = plan({m: read_lectures(m) for m in cfg["modules"] if (VAULT / "Modules" / m).exists()}, cfg,
-             dt.date.today(), now=dt.datetime.now())
+             dt.date.today(), now=dt.datetime.now(), covered=covered())
     print(note(p))
     if "--write" in sys.argv:
         (VAULT / NOTE).write_text(note(p), encoding="utf-8")
