@@ -123,19 +123,30 @@ def _in_progress_first(items: list[dict]) -> list[dict]:
     return [i for i in items if i.get("status") == "finish"] + [i for i in items if i.get("status") != "finish"]
 
 
+DONE = "Progress/Topics done.json"
+
+
 def covered(vault: Path = VAULT) -> dict[str, dict]:
-    """Topics the student has already worked on, from what the vault records: {topic: {how: [...], last: date}}.
-    explained = a saved explanation (Saved/Explanations/<Topic>.md); tested = a marked answer in results.jsonl;
-    opened = the topic page was opened in the hub (Progress/Topics seen.json)."""
+    """Topics the student has finished: {topic: {how: [...], last: date}}.
+    2026-12-06, the student: "whenever I press continue it goes onto the next one when I haven't even finished the
+    last one; I still haven't done anything, start from the beginning of Software Tools". So opening a topic or asking
+    about it (an explanation) no longer counts. A topic is done when it is ticked Done on its page (Progress/Topics
+    done.json: done) or it has a marked answer (results.jsonl: tested), and only after `fresh_start` in Progress/cram.json."""
     out: dict[str, dict] = {}
+    since = str(load_settings(vault).get("fresh_start") or "")
 
     def add(t, how, when):
+        if since and str(when or "") < since:
+            return
         e = out.setdefault(t, {"how": [], "last": ""})
         if how not in e["how"]:
             e["how"].append(how)
         e["last"] = max(e["last"], str(when or "")[:10])
-    for f in (vault / "Saved" / "Explanations").glob("*.md"):
-        add(f.stem, "explained", dt.date.fromtimestamp(f.stat().st_mtime))
+    try:
+        for t, v in json.loads((vault / DONE).read_text(encoding="utf-8")).items():
+            add(t, "done", v)
+    except (OSError, ValueError):
+        pass
     rf = vault / "Progress" / "results.jsonl"
     if rf.exists():
         for line in rf.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -145,19 +156,31 @@ def covered(vault: Path = VAULT) -> dict[str, dict]:
                 continue
             for c in r.get("concepts") or []:
                 add(c, "tested", r.get("date"))
-    try:
-        for t, v in json.loads((vault / SEEN).read_text(encoding="utf-8")).items():
-            add(t, "opened", v.get("last"))
-    except (OSError, ValueError):
-        pass
     return out
+
+
+def mark_done(topic: str, done: bool = True, vault: Path = VAULT, when: dt.datetime | None = None) -> dict:
+    """Tick (or untick) a topic Done for the cram plan."""
+    f = vault / DONE
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    if done:
+        data[topic] = f"{(when or dt.datetime.now()):%Y-%m-%d %H:%M}"
+    else:
+        data.pop(topic, None)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(data, indent=1, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+    return data
 
 
 SEEN = "Progress/Topics seen.json"
 
 
 def mark_seen(topic: str, vault: Path = VAULT, when: dt.datetime | None = None) -> dict:
-    """Record that a topic page was opened (first/last time, how many times)."""
+    """Record that a topic page was opened (first/last time, how many times). Kept as a record only: since 2026-12-06
+    opening a topic no longer counts as covering it."""
     f = vault / SEEN
     try:
         data = json.loads(f.read_text(encoding="utf-8"))

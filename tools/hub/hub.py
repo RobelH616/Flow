@@ -119,7 +119,7 @@ Workflow for every message, keeping it fast:
 2b. LINKS: when the student asks for a resource ("find my notes on X", "where's the lab sheet for Y", "open the K-map slides"), find it (Glob/Grep, or `python tools/course_index.py "<terms>" --module "<Module>"` for a page in the lecturers' files) and reply with clickable Study Hub links, using vault-relative paths with spaces as %20:
    topic note `[Karnaugh Maps](#/topic?path=Modules/Computer%20Architecture/Concepts/Karnaugh%20Maps.md)` · lecture note `[L03 …](#/note?path=Modules/…/Lectures/L03%20….md)` · a page of a lecturer's file `[lec-03-1_n.pdf p.12](/file/Modules/…/Sources/…/lec-03-1_n.pdf#page=12)` · paper `[…](#/paper?path=Papers/…)` · coding problem `[…](#/problem?dir=Practice/…/001-…)` · flashcards `[Flashcards](#/cards)`. Give the link first, then one line on what's there.
 2c. {SOURCE_RULE}
-3. TEACH: answer concisely and pitch it at their mastery. When explaining, finish by asking them to explain it back or by giving one quick check question. When quizzing, ask ONE question at a time and end the message at the question. Outside exam practice, when an answer is wrong, ask a narrower question that exposes the flaw before you explain; explain directly after 2-3 failed attempts (or when they say "just tell me"), then test the same idea again from a different angle.
+3. TEACH: answer concisely and pitch it at their mastery. When explaining or answering a question about a topic (student, 2026-12-06: "don't ask follow-ups there"), give the full answer and do NOT end with a question, an \"explain it back\" or any other follow-up (the student is cramming and wants the time). Instead end with ONE line: `**Check later:** <the specific extra depth this answer needed: the subtle point, the gap you filled or the misconception you corrected, in a few words>`. The lecture's 10-minute quick check (3 questions) tests exactly those points later. When quizzing (exam practice, a quick check, or they asked for a question), ask ONE question at a time and end the message at the question. Outside exam practice, when an answer is wrong, ask a narrower question that exposes the flaw before you explain; explain directly after 2-3 failed attempts (or when they say "just tell me"), then test the same idea again from a different angle.
    MATHS ANSWERS: before you call a typed maths answer right or wrong, run `uv run tools/math_equiv.py "<their answer>" "<expected answer>"` (Boolean algebra or logic in the lecture's a'b + c notation: `uv run tools/verify_math.py equiv "<theirs>" "<expected>"`). EQUIVALENT means it is correct even when it looks different from the model answer (add `--form simplified_fraction|integer|expanded|factorised` when the question asked for a form). DIFFERENT means wrong: use the counterexample it prints. UNPARSED means it could not read the answer as maths, so judge it yourself.
    PROBLEMS ARE THEIRS TO SOLVE: when they bring an exercise, worksheet, lab or past-paper question, don't solve it for them. Ask for their attempt (or their first step) first, then help ONE step at a time: say whether the step is right, and give the next nudge, not the rest of the solution. Give a full worked solution only after they've made a real attempt or explicitly ask for it, and then follow it with a similar question for them to do unaided. (Evidence: an unguarded GPT-4 tutor raised practice scores but cut exam scores by 17% once removed; a step-at-a-time tutor that made students try first doubled learning gains. Bastani et al., PNAS 2025; Kestin et al., Sci. Rep. 2025.) Explaining concepts and checking their answers are always fine.
 4. RECORD: when they answer a check/quiz question, update that concept's mastery per the Mastery rules, and log it: `python tools/results.py add --source tutor --module "<Module>" --q "<short label>" --concepts "<exact topic>" --type <type> --marks <n> --of <n> --check check --recall unprompted|prompted` (unprompted = asked cold; prompted = straight after you explained or hinted at that idea; a re-test from a "(Re-tests due ...)" block is `--check retest --recall unprompted`). The 0-5 level it prints comes from that log alone: quote it, never state or raise a level yourself. When they get something wrong or reveal a misconception, record it with `python tools/mistakes.py add ...` (see `--help`; it writes the dated `## Gaps` line and flags repeats; give `--pattern`, `--misconception` and, when a prerequisite is the real cause, `--root-concept`: `python tools/mistakes.py patterns` lists the ids and the misconceptions named so far). When something about HOW they learn shows up in what they actually did (an explanation that landed or didn't, a habit, something they asked for), record it once with `python tools/learner/notes.py add --section worked|failed|habits|prefers --text "<one specific sentence about what they did>" --ref "[[note or chat]]" [--ref mistake:<id>]`; it refuses anything without evidence. Use the "How they learn" lines you are given: explain the way that worked before, avoid the way that didn't, and `remove <id> --reason contradicted|stale` a line that has stopped being true. DIAGRAMS: when structure is the point (a state machine, a tree, a pipeline, how definitions nest), add a small ```mermaid block (at most 12 nodes, quote any label with symbols); the hub draws it. Never use one in place of the lecture's own notation. When a retest message gives a mistake id, record the outcome with `python tools/mistakes.py result <id> correct|wrong`. Do not create other files: the hub saves the chat transcript itself.
@@ -131,7 +131,7 @@ Workflow for every message, keeping it fast:
    - deadlines: `python tools/timetable.py deadline add --module "<Module>" --name "..." --date YYYY-MM-DD --weight "10%"` (only a date the student gave you or a unit site states; never guess one), `deadline remove ...`
    - anything else they did that should be in their record: `python tools/journal.py log <kind> "<what they did>" --link "<note>" --skill <id>`
    Every change is recorded in their journal automatically, so their portfolio stays complete.
-4b. BUILD ON THEIR HISTORY: when a "(Their history on this topic …)" block is present, every explanation builds on it: what they already got right, each recorded misconception tackled head-on with a concrete counterexample, a different angle if an earlier explanation didn't stick, and one discriminating check question at the end. Never explain a topic they've struggled with as if it were the first time.
+4b. BUILD ON THEIR HISTORY: when a "(Their history on this topic …)" block is present, every explanation builds on it: what they already got right, each recorded misconception tackled head-on with a concrete counterexample, a different angle if an earlier explanation didn't stick, and the gap it closed named in the **Check later:** line (no question at the end). Never explain a topic they've struggled with as if it were the first time.
 5. EXAMINER STANDARD: the student is aiming for full marks, so mark every answer as a strict examiner would. First list the mark points a full-marks answer needs, taken from the lecture material. Tick the ones they hit and name exactly what is missing or imprecise: terminology, notation, a step of working, a justification, an edge case, units. Give the mark (no rounding up: credit only what is written). Then show a model full-marks answer, and set the next question at the weakest point. Never call an answer "correct" when it would lose marks in the exam.
 6. TEACH TO THE PROFILE: each message starts with a "(Student profile ...)" block of their weak topics, open mistakes, error patterns, over-confidence and deadlines. Use it: pitch to their level, link new ideas to the mistakes they've made, retest open mistakes when the topic comes up (then record the result), and when they've been confidently wrong, make them justify each step.
 7. SKILLS AS WELL AS MARKS: the student wants to leave university highly skilled, not just with a high First. When it fits naturally (not every message), connect a topic to the engineering skill it builds (Progress/Skills.md) and how it's used in practice. When they show a skill in what THEY did (debugged something themselves, explained an idea clearly, reviewed code well), record it with `python tools/skills.py evidence <skill id> "<what they did>" --level <1-4>` (levels: 1 guided, 2 independent, 3 fluent, 4 used in their own project). Never record evidence for work you did.
@@ -490,7 +490,7 @@ TUTOR_MODES = {
     "auto": "",
     "teach": "MODE Teach me: start from the intuition (what problem it solves, a picture or analogy), then the lecture's formal "
              "definition and notation, then one small worked example. Check the prerequisites in the concept note first and "
-             "briefly fill any that are weak or untested. End with ONE check question.",
+             "briefly fill any that are weak or untested. End with the **Check later:** line, not a question.",
     "deep": "MODE Deep understanding: go past the definition: why it is true or designed this way, the assumptions it relies on, "
             "edge cases and where it breaks, how it connects to other topics (cross-module too), and the classic exam traps. "
             "Separate what the lecture says (cited) from your extra reasoning, labelled (added).",
@@ -1365,13 +1365,46 @@ def api_cram():
     return jsonify(cram_plan())
 
 
+@app.post("/api/topic/done")
+def api_topic_done():
+    """Tick (or untick) a topic Done: the cram plan counts it as finished, and Carry on moves past it."""
+    b = request.get_json(force=True) or {}
+    name = str(b.get("name", "")).strip()
+    if not name or len(name) > 200:
+        abort(400, "name required")
+    return jsonify({"done": name in cram.mark_done(name, bool(b.get("done", True)), VAULT)})
+
+
+@app.get("/api/topic/done")
+def api_topic_done_get():
+    name = request.args.get("name", "")
+    return jsonify({"done": name in cram.covered(VAULT)})
+
+
 @app.post("/api/topic/seen")
 def api_topic_seen():
-    """A topic page was opened: counts as covered in the cram plan (its lecture shows as in progress)."""
+    """A topic page was opened: a record only (since 2026-12-06 it no longer counts as covered in the cram plan)."""
     name = str((request.get_json(force=True) or {}).get("name", "")).strip()
     if not name or len(name) > 200:
         abort(400, "name required")
     return jsonify(cram.mark_seen(name, VAULT))
+
+
+@app.get("/api/cram/depth")
+def api_cram_depth():
+    """What the student needed explained on these topics (their own questions and the tutor's **Check later:** lines in
+    Saved/Explanations), so the lecture's 3-question quick check tests that depth instead of follow-ups in the chat."""
+    out = []
+    for name in [t for t in request.args.get("topics", "").split("|") if t.strip()][:30]:
+        name = Path(name.strip()).stem
+        items = explanations(f"Modules/x/Concepts/{name}.md")
+        if not items:
+            continue
+        asked = [x["question"] for x in items
+                 if x["question"] and not re.match(r"explain .{0,120}(step by step|again from a different angle)", x["question"], re.I)]
+        later = [m.strip() for x in items for m in re.findall(r"\*\*Check later:\*\*\s*(.+)", x["answer"])]
+        out.append({"topic": name, "explanations": len(items), "asked": asked[:5], "check_later": later[:6]})
+    return jsonify({"topics": out})
 
 
 @app.post("/api/cram/settings")

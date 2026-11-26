@@ -815,14 +815,16 @@ function drawGraph(body, cs) {
 const sheetChips = (l) => (l?.sheets || []).map((w) => `<a class="chip sheet" href="#/worksheet?path=${encodeURIComponent(w.path)}" title="Do this after the topics before it${w.solutions ? " (solutions held back until you've tried it)" : ""}">${icon("papers", 13)} ${esc(w.name)}</a>`).join("");
 async function pageTopic() {
   const n = await api(`/api/note?path=${encodeURIComponent(qs().get("path"))}`);
-  api("/api/topic/seen", { name: n.name }).catch(() => {});   // the cram plan counts opened topics as in progress
+  api("/api/topic/seen", { name: n.name }).catch(() => {});   // a record only: the cram plan counts a topic once it's ticked Done or tested
+  const drawTopicDone = (on) => { const b = $("#a-done"); if (b) { b.textContent = on ? "Done ✓" : "Mark topic done"; b.classList.toggle("primary", !on); b.dataset.on = on ? 1 : ""; } };
+  api(`/api/topic/done?name=${encodeURIComponent(n.name)}`).then((r) => drawTopicDone(r.done)).catch(() => {});
   const c = CONCEPTS.find((x) => x.path === n.path) || { gaps: [] };
   view.innerHTML = `<div class="head"><div><div class="small faint">${esc(c.module)}${c.lecture ? " · " + esc(c.lecture) : ""}</div><h1>${esc(n.name)}</h1></div>
       <div class="row"><button class="ghost" data-push="${esc(n.path)}">Send to NotebookLM</button>${ON_PC ? `<a class="btn ghost" href="${obsidianLink(n.path)}">Edit in Obsidian</a>` : ""}</div></div>
     <div class="row" style="margin-bottom:16px"><span class="tag ${c.band}">${esc(c.band)}</span><span class="pill">theory ${pct(c.mastery)}</span><span class="pill">code ${pct(c.code)}</span>
       <span class="pill">tested ${c.tested || 0}×</span>${c.last_tested ? `<span class="pill">last ${esc(c.last_tested)}</span>` : ""}</div>
     <div class="row" style="margin-bottom:16px">
-      <button class="primary" id="a-tutor">Quiz me in the tutor</button><button id="a-explain">Explain it</button>
+      <button class="primary" id="a-tutor">Quiz me in the tutor</button><button id="a-explain">Explain it</button><button id="a-test3" title="When you've finished asking: 3 robust questions (~10 min) covering the whole topic and everything you needed explained, answered in one go in the tutor panel">Test me: 3 questions</button><button id="a-done" title="Finished this topic: the Cram plan counts it, and Carry on moves to the next one">Mark topic done</button>
       <button id="a-paper">Make a quick quiz paper</button><button id="a-code">Coding problem</button><button id="a-vid">Find video explainers</button><a class="btn" href="${boardHref(`topic:${n.path}`, n.name)}">${icon("pencil", 14)} Whiteboard</a>
       <button class="ghost" id="a-side" title="Show or hide the tutor beside this topic">${icon("tutor", 14)} Tutor panel</button></div>
     <div class="topic-layout ${store.get("topic-side", true) ? "side-on" : ""}" id="topic-layout"><div class="topic-main">
@@ -836,18 +838,46 @@ async function pageTopic() {
     <div id="seq-bottom"></div>`;
   view.insertAdjacentHTML("afterbegin", '<div id="seq-top"></div>');
   // the tutor beside the topic: one remembered thread per topic; explanations it gives are saved to this topic
-  chatPanel($("#topic-chat"), {
+  // "Test me: 3 questions" (student, 2026-12-06): no follow-ups while they ask; once they're done they press it and get 3
+  // robust questions on the whole topic plus the depth their questions needed (this thread, saved explanations, Check later lines)
+  const TEST3 = "Test me: 3 questions on this";
+  const test3 = async () => {
+    const d = await api(`/api/cram/depth?topics=${encodeURIComponent(n.name)}`).catch(() => ({ topics: [] }));
+    const t3 = d.topics[0];
+    const depth = t3 ? [...t3.asked.map((q) => `they asked "${q.slice(0, 200)}"`), ...t3.check_later.map((x) => `check later: ${x}`)].join("; ") : "";
+    return `\nTHIS MESSAGE IS THE END-OF-TOPIC TEST they asked for. Exactly 3 ROBUST exam-style MULTIPLE-CHOICE questions on "${n.name}" `
+      + `(options a-e, the real exam's style: Modules/${c.module}/Exam blueprint.md), about 10 minutes in total. Between them they cover EVERYTHING `
+      + `in the concept note; each needs real understanding (apply it, predict, spot the flaw), not recall of one line. Build in the extra depth `
+      + `they needed: every question they asked in this thread and below, and every **Check later:** line; at least one question targets it `
+      + `directly and distractors use the misconceptions they showed. Check the expected answers with ask_course.py (one --many call). Send ALL 3 `
+      + `in ONE message and stop; they answer all three in one reply (e.g. "1b 2d 3a"). When they do, mark all three at once (right/wrong, why, `
+      + `the idea behind it), log each with results.py (--check check --recall unprompted), record mistakes, give the score and, if any were `
+      + `wrong, the exact point to re-read. No other questions.${depth ? `\nFrom their saved explanations: ${depth}` : ""}`;
+  };
+  let sendTest3 = false;
+  const sidePanel = chatPanel($("#topic-chat"), {
     key: "topic:" + n.path, mode: "auto", module: c.module || "", topic: n.path, fold: true,
-    about: async () => `The student is on the hub page for the topic "${n.name}" (${n.path}, ${c.module || ""}) and asks from the tutor beside it. `
-      + `Read that concept note first. Answer follow-ups briefly and in the lecture's notation (check course facts with ask_course.py, citing file and page). `
+    about: async () => (sendTest3 ? (sendTest3 = false, await test3()) : "") + `The student is on the hub page for the topic "${n.name}" (${n.path}, ${c.module || ""}) and asks from the tutor beside it. `
+      + `Read that concept note first. Answer their questions briefly and in the lecture's notation (check course facts with ask_course.py, citing file and page). `
       + `If they are answering a check or consolidation question (from the note, an explanation or your last message), mark it: what's right, `
-      + `what's missing or wrong, and the full answer; record a mistake and log the result as the Mastery rules say. End with one new check question.`,
+      + `what's missing or wrong, and the full answer; record a mistake and log the result as the Mastery rules say. Don't end with a question or follow-up unless they ask for one: after an explanation, end with the **Check later:** line (the lecture's quick check tests it).`,
     starters: ["Give me a check question on this", "I don't get this part:", "Explain it with a different example", "Here's my answer to the check question:"],
     placeholder: "Ask about this topic, or type your answer to a check question…",
     empty: `Ask anything about ${n.name}, or answer a check question here. Explanations are saved to this topic.`,
     onReply: () => loadExpl(),
   });
   $("#a-side").onclick = () => store.set("topic-side", $("#topic-layout").classList.toggle("side-on"));
+  $("#a-done").onclick = async () => {
+    const on = !$("#a-done").dataset.on;
+    const r = await api("/api/topic/done", { name: n.name, done: on });
+    drawTopicDone(r.done); toast(r.done ? `${n.name} done: Carry on in the Cram plan goes to the next topic` : `${n.name} no longer marked done`);
+  };
+  $("#a-test3").onclick = async () => {
+    if (!$("#topic-layout").classList.contains("side-on")) { $("#topic-layout").classList.add("side-on"); store.set("topic-side", true); }
+    sendTest3 = true;
+    (await sidePanel).send(TEST3);
+    $("#topic-side").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  };
   // Gaps are shown above; flashcards live on the Flashcards page, not as raw Q::A lines here
   renderMd(n.content.replace(/## Gaps[\s\S]*?(?=\n## )/, "").replace(/## Explanations\n[\s\S]*?(?=\n## |$)/, "").replace(/\n## Flashcards[\s\S]*$/, ""), $("#note"));
   seqNav(n.path);
@@ -893,7 +923,7 @@ async function pageTopic() {
   // answer stay put. It's still a normal tutor chat (kept in the Tutor tab's history, Chats/ and Saved/Explanations/).
   $("#a-explain").onclick = () => inlineExplain($("#topic-inline"), {
     title: n.name, module: c.module || "", topic: n.path, onDone: loadExpl,
-    message: `Explain ${n.name} step by step using my course's notation, then check I understood.` });
+    message: `Explain ${n.name} step by step using my course's notation.` });
   $("#a-paper").onclick = () => startAction({ ...base, action: "paper_quick" }, $("#topic-job"));
   $("#a-code").onclick = () => startAction({ ...base, action: "problem" }, $("#topic-job"));
   $("#a-vid").onclick = () => startAction({ ...base, action: "explainers" }, $("#topic-job"));
@@ -2125,7 +2155,7 @@ async function inlineExplain(host, { title, message, module = "", topic = "", mo
   $(".ie-actions", box).classList.remove("hidden");
   $(".ie-fold", box).onclick = () => { box.open = false; };
   $(".ie-again", box).onclick = () => inlineExplain(host, { title, module, topic, mode, onDone,
-    message: `Explain ${title} again from a different angle (new example, simpler words) than your last explanation, then check I understood.` });
+    message: `Explain ${title} again from a different angle (new example, simpler words) than your last explanation.` });
   onDone && onDone(j);
   return j;
 }
@@ -2734,8 +2764,8 @@ function cramItem(i, p, k) {
     return `<li data-k="${k}"><div style="flex:1">${mod} <a href="#/note?path=${encodeURIComponent(i.path)}"><b>${esc(i.lecture)}</b></a> ${state}
       <span class="small faint"> ${i.status === "new" || !i.status ? `${i.topics.length} topics · ` : ""}~${cramMin(i.minutes)}${i.late ? " · ⚠️ past its learn-by date" : ""}${next && i.status === "in progress" ? ` · next: ${esc(next)}` : ""}</span>
       ${done ? `<div class="cram-bar"><span style="width:${Math.round(100 * done / i.topics.length)}%"></span></div>` : ""}</div>
-    <span class="row" style="gap:6px"><a class="btn small primary" href="${go}" title="${i.status === "in progress" ? "Pick up at the first topic you haven't covered yet" : "Read the lecture, then its topics with Next (Explain it opens inline on each topic)"}">${label}</a>
-      <button class="small" data-check="${k}" title="A few questions on this lecture's topics">Quick check</button>
+    <span class="row" style="gap:6px"><a class="btn small primary" href="${go}" title="${i.status === "in progress" ? "Pick up at the first topic you haven't marked done yet" : "Read the lecture, then its topics with Next (Explain it opens inline on each topic)"}">${label}</a>
+      <button class="small" data-check="${k}" title="3 robust questions (~10 min) covering the whole lecture and what you needed explained">Quick check</button>
       <button class="small ghost" data-done="${k}" title="Tick it Studied (saved in its Obsidian note)">Done ✓</button></span><div class="cram-check"></div></li>`;
   }
   if (i.kind === "fix") return `<li><div style="flex:1">${mod} Re-learn <a href="#/topic?path=${encodeURIComponent(i.path)}"><b>${esc(i.topic)}</b></a> <span class="small faint">went badly · ~15 min</span></div>
@@ -2753,17 +2783,25 @@ function wireCram(el, p, items, redraw) {
     await api("/api/lecture/studied", { path: i.path, done: true });
     toast(`${i.lecture} ticked Studied: the plan has moved on`); redraw();
   }));
+  // Quick check (student, 2026-12-06): 3 robust questions, ~10 min, covering the whole lecture AND the extra depth its
+  // explanations needed (their questions + the tutor's "Check later" lines), instead of follow-ups during explanations
   $$("[data-check]", el).forEach((b) => (b.onclick = () => {
     const i = items[b.dataset.check], box = $(".cram-check", b.closest("li"));
-    if ((p.banks || {})[i.module] > 0) {   // verified bank questions, marked instantly
-      $$("#dr-q").forEach((x) => x.removeAttribute("id"));
-      box.innerHTML = '<div id="dr-q"></div>';
-      drillRun(i.module, "drill", { n: 5, topics: i.topics, onDone: (got, n) => { box.insertAdjacentHTML("beforeend", `<div class="small">${got} of ${n}${got / n >= .6 ? " · tick it Done" : " · it'll come back as a re-learn tomorrow"}</div>`); } });
-    } else {   // no bank yet (IFP): the tutor asks, right here, and logs the results
-      chatPanel(box, { key: `cram-check:${i.lecture}`, mode: "exam", module: i.module, fold: true,
-        about: async () => `Quick check after the student first learnt the lecture "${i.lecture}" (topics: ${i.topics.join(", ")}). Ask 4 exam-style MULTIPLE-CHOICE questions (options a-e, in the style of Modules/${i.module}/Exam blueprint.md), ONE at a time, spread over those topics, checking expected answers with ask_course.py. Mark each, log it with results.py (--check check --recall unprompted), record mistakes. Keep it fast: this is cramming.`,
-        starters: ["Start the quick check"], placeholder: "Your answer…", empty: "4 quick questions on this lecture, one at a time." });
-    }
+    chatPanel(box, { key: `cram-check3:${i.lecture}`, mode: "exam", module: i.module, fold: true,
+      about: async () => {
+        const d = await api(`/api/cram/depth?topics=${encodeURIComponent(i.topics.join("|"))}`).catch(() => ({ topics: [] }));
+        const depth = d.topics.map((t) => `- ${t.topic}: ${[...t.asked.map((q) => `they asked "${q.slice(0, 200)}"`), ...t.check_later.map((c) => `check later: ${c}`)].join("; ") || `explained ${t.explanations}×`}`).join("\n");
+        return `Quick check after the student learnt the lecture "${i.lecture}" (topics: ${i.topics.join(", ")}). Exactly 3 ROBUST exam-style `
+          + `MULTIPLE-CHOICE questions (options a-e, the real exam's style: read Modules/${i.module}/Exam blueprint.md), about 10 minutes in total. `
+          + `Between them they must cover EVERY topic of the lecture: each question combines several topics or makes them apply an idea, so a `
+          + `correct answer needs real understanding, not recall of one line. Build in the extra depth they needed while learning (below): at least `
+          + `one question targets it directly, and distractors use the misconceptions they showed. Check every expected answer with ask_course.py `
+          + `(one --many call). Send ALL 3 questions in ONE message; they answer all three in one reply (e.g. "1b 2d 3a"). Then mark all three at once: `
+          + `for each, right/wrong, why, and the one-line idea behind it; log each with results.py (--check check --recall unprompted) and record `
+          + `mistakes. Finish with the score and: 3/3 or 2/3 = "tick it Done", otherwise name the topics to re-learn. No other questions or follow-ups.\n`
+          + (depth ? `Extra depth they needed while learning these topics (from Saved/Explanations):\n${depth}` : "No saved explanations for these topics: spread the 3 questions over all of them.");
+      },
+      starters: ["Start the quick check"], placeholder: "Your answers, e.g. 1b 2d 3a…", empty: "3 robust questions covering the whole lecture and what you needed explained, about 10 minutes." });
   }));
   $$("[data-exam]", el).forEach((b) => (b.onclick = () => {
     const i = items[b.dataset.exam], box = $(".cram-check", b.closest("li"));

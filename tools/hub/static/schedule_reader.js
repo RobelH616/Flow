@@ -548,7 +548,7 @@ async function pageRead() {
             + `explain it in the course's own notation and check any course fact with ask_course.py --module "${module}", citing file and page. `
           : `Reading the book "${title}" (${file ? "Library/" + file : path}), page ${page} of ${total}${c ? `, in "${c.title}"` : ""}. `
           + `This is the student's own reading (not lecture material: if it touches their course, check the course's version with ask_course.py and say where they differ). `)
-          + `Explain at their level, link their course notes as [[Note]] where relevant, and end with one check question. Text on this page:\n${pageText.slice(0, 5000)}`,
+          + `Explain at their level, link their course notes as [[Note]] where relevant, and don't end with a question: end with the **Check later:** line (the depth this needed). Text on this page:\n${pageText.slice(0, 5000)}`,
         starters: ["Explain this page simply", "What are the key ideas here?", "Give me a question to check I understood this", "How does this connect to my course?"],
         empty: `Ask about the page you're on: it sees the page's text. Chats are saved in this ${kind}'s Obsidian note.`,
       });

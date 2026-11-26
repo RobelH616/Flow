@@ -104,13 +104,20 @@ def test_work_already_done_counts_as_in_progress(tmp_path):
     assert [i["status"] for i in items] == ["finish", "in progress", "new"]
     assert items[1]["todo"] == ["P", "R", "S"] and items[1]["done"] == ["Q"]
     assert items[1]["minutes"] == 3 * cfg["min_per_concept"] + cfg["check_min"]
+    # 2026-12-06: only ticked Done or tested counts; opened or explained doesn't; nothing before fresh_start counts
     (tmp_path / "Saved" / "Explanations").mkdir(parents=True)
     (tmp_path / "Saved" / "Explanations" / "X.md").write_text("x", encoding="utf-8")
     (tmp_path / "Progress").mkdir()
-    (tmp_path / "Progress" / "results.jsonl").write_text('{"date": "2026-12-04 20:00", "concepts": ["Y"]}\n', encoding="utf-8")
+    (tmp_path / "Progress" / "results.jsonl").write_text('{"date": "2026-12-04 20:00", "concepts": ["Y"]}\n'
+                                                       '{"date": "2026-12-06 09:00", "concepts": ["R"]}\n', encoding="utf-8")
     cram.mark_seen("Q", tmp_path)
+    cram.mark_done("S", vault=tmp_path, when=cram.dt.datetime(2026, 12, 6, 10, 0))
     cov = cram.covered(tmp_path)
-    assert cov["X"]["how"] == ["explained"] and cov["Y"]["how"] == ["tested"] and cov["Q"]["how"] == ["opened"]
+    assert set(cov) == {"Y", "R", "S"} and cov["Y"]["how"] == ["tested"] and cov["S"]["how"] == ["done"]
+    cram.save_settings({"fresh_start": "2026-12-06 02:30"}, tmp_path)
+    assert set(cram.covered(tmp_path)) == {"R", "S"}
+    cram.mark_done("S", False, tmp_path)
+    assert set(cram.covered(tmp_path)) == {"R"}
 
 
 def test_deadline_driven_split_finishes_st_in_three_days(tmp_path):
