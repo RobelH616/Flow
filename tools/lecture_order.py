@@ -151,6 +151,23 @@ def main():
     imp = schedule(fetch("imperative.js"))
     fun = schedule(fetch("functional.js"))
     registered = modules.load(VAULT)
+    # The imperative timetable sometimes repeats a slot by mistake (2026: C19 "Input & Output" dated Fri 06/11, the
+    # same slot as C17 Sorting, though it comes after C18 on Mon 09/11). Lecture numbers are the teaching order, so a
+    # C lecture is never dated before a lower-numbered one: it takes the latest earlier date instead.
+    c_dates: dict[int, str] = {}
+    ifp = VAULT / "Modules" / "Imperative and Functional Programming" / "Lectures"
+    for p in sorted(ifp.glob("C*.md")):
+        n = re.match(r"C(\d+)", p.stem)
+        if n:
+            fm, _ = frontmatter(p.read_text(encoding="utf-8"))
+            src = (re.search(r"^source:\s*(.*)$", fm, re.M) or [None, ""])[1]
+            c_dates[int(n.group(1))] = week_ifp(p.stem, src, imp)[1] or ""
+    latest = ""
+    for n in sorted(c_dates):
+        if c_dates[n] and c_dates[n] < latest:
+            print(f"  C{n:02d}: unit site date {c_dates[n]} is before an earlier lecture's ({latest}); using {latest}")
+            c_dates[n] = latest
+        latest = max(latest, c_dates[n])
     for ov in sorted(VAULT.glob("Modules/*/_Overview.md")):
         module = ov.parent.name
         notes = sorted((ov.parent / "Lectures").glob("*.md"))
@@ -160,6 +177,9 @@ def main():
             date, term = "", "TB1"
             if module == "Imperative and Functional Programming":
                 week, date = week_ifp(p.stem, src, imp if p.stem.startswith("C") else fun)
+                cn = re.match(r"C(\d+)", p.stem)
+                if cn and date and c_dates.get(int(cn.group(1))):
+                    date = c_dates[int(cn.group(1))]
             elif module == "Software Tools":
                 week, term = week_st(p.stem)
             elif module == "Mathematics A":

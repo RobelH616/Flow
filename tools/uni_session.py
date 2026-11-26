@@ -86,7 +86,9 @@ def answer(ctx, url: str, timeout: int = 30000) -> dict:
     if not r.ok:
         return {"ok": False, "status": r.status, "type": ctype, "final": final, "reason": f"HTTP {r.status}", "body": None}
     if "html" in ctype:
-        return {"ok": False, "status": r.status, "type": ctype, "final": final, "reason": "the server sent a web page, not the file", "body": None}
+        # SharePoint sometimes answers a fresh session with an HTML interstitial before the file: worth a retry
+        return {"ok": False, "status": r.status, "type": ctype, "final": final, "reason": "the server sent a web page, not the file",
+                "body": None, "retry": service_of(final) == "SharePoint"}
     return {"ok": True, "status": r.status, "type": ctype, "final": final, "reason": "", "body": r.body()}
 
 
@@ -156,6 +158,34 @@ def check(ctx, probes: list[str], service: str, try_renew: bool = True) -> tuple
             break
         last = f"{unquote(u.rsplit('/', 1)[-1])}: {r['reason']}"
     return False, last
+
+
+def staff_only(url: str) -> bool:
+    """A link into the lecturers' own SharePoint team site (e.g. .../MathematicsforComputerScienceA2026-Staff/...):
+    students can't open it, so SharePoint answers with an access-denied web page. Not a sign-in problem."""
+    return "-staff/" in urlparse(url).path.lower()
+
+
+def duplicate_of(module: str, url: str, urls: list[str]) -> str | None:
+    """Another link to a file with the same name that we already downloaded (e.g. the same worksheet linked from
+    Class Materials and from the staff site): returns that link."""
+    name = unquote(url.split("?")[0].rsplit("/", 1)[-1])
+    for other in urls:
+        if other != url and unquote(other.split("?")[0].rsplit("/", 1)[-1]) == name and dest_for(module, other).exists():
+            return other
+    return None
+
+
+def skip_reason(module: str, url: str, urls: list[str]) -> str | None:
+    """Why a linked URL is not a file to download (or None): web pages, files we already have under another link,
+    and the staff-only site."""
+    if is_web_page(url):
+        return "a web page on the unit site, not a file"
+    if not dest_for(module, url).exists() and duplicate_of(module, url, urls):
+        return "same file already downloaded from another link"
+    if staff_only(url):
+        return "on the lecturers' staff-only SharePoint site (students can't open it)"
+    return None
 
 
 def subfolder(module: str, url: str) -> str:

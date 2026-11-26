@@ -317,52 +317,63 @@ def module_changed(ctx, url: str, have: Path) -> bool:
 
 
 def sync_uni():
+    """Blackboard (IFP) and SharePoint (Maths A) files, with the sign-in saved by 'Download Uni Files.bat'.
+    The session handling is tools/uni_session.py (shared with the downloader): SharePoint's session cookie is renewed
+    silently from Microsoft's 'stay signed in' cookie, and a module is only reported signed out when a file we
+    already have from that service is refused too, naming the service and the reason."""
     urls = refresh_uni_urls()
-    if not PROFILE.exists():
+    sys.path.insert(0, str(VAULT / "tools"))
+    import uni_session as us
+    from uni_session import subfolder  # same folder layout as the downloader
+    if not us.PROFILE.exists():
         state["notes"].append("Imperative & Functional Programming and Maths A need a one-time Bristol sign-in: double-click 'Download Uni Files.bat'.")
         return
     from playwright.sync_api import sync_playwright
-    sys.path.insert(0, str(VAULT / "tools"))
-    from fetch_uni import subfolder  # same folder layout as the first download
+    probes = us.known_good(urls, us.dest_for)
     with sync_playwright() as p:
-        ctx = p.chromium.launch_persistent_context(str(PROFILE), headless=True)
+        ctx = us.open_context(p, headless=True)
+        signed: dict[str, tuple[bool, str]] = {}
         for module, lst in urls.items():
+            svc = us.MODULE_SERVICE.get(module) or next((us.service_of(u) for u in lst if us.service_of(u)), None)
+            if svc and svc not in signed:
+                signed[svc] = us.check(ctx, probes.get(svc, []), svc)
+                say(f"  {svc}: {signed[svc][1]}" if signed[svc][0] else f"  {svc}: NOT signed in ({signed[svc][1]})")
+            ok, why = signed.get(svc, (True, ""))
+            if not ok:
+                state["notes"].append(f"{module}: Bristol sign-in for {svc} has expired ({why}), so double-click "
+                                      "'Download Uni Files.bat' to sign in again.")
+                continue
             src = VAULT / "Modules" / module / "Sources"
-            authed = None
-            have = [u for u in lst if (src / subfolder(module, u) / unquote(u.rsplit("/", 1)[-1])).exists()]
+            refused = []
             for u in lst:
+                if us.skip_reason(module, u, lst):
+                    continue   # a web page, a staff-only link, or a file we already have from another link
                 name = unquote(u.rsplit("/", 1)[-1])
                 dest = src / subfolder(module, u) / name
                 if RULES.file_future(module, name):
                     continue   # the unit site hasn't released that week yet (tools/release.py)
                 if dest.exists():
                     if dest.suffix == ".pdf" and module_changed(ctx, u, dest):
-                        r = ctx.request.get(u, timeout=60000)
-                        if r.ok and "html" not in r.headers.get("content-type", ""):
-                            dest.write_bytes(r.body())
+                        r = us.get(ctx, u)
+                        if r["ok"]:
+                            dest.write_bytes(r["body"])
                             record(module, f"{subfolder(module, u)}/{name} (updated)", False)
                     continue
-                r = ctx.request.get(u, timeout=60000)
-                if not r.ok or "html" in r.headers.get("content-type", ""):
-                    # Blackboard also answers 401 for files linked from the unit site but not released to students yet,
-                    # so only call the sign-in expired if a file we already downloaded is refused too
-                    if authed is None and have:
-                        probe = ctx.request.get(have[0], timeout=60000)
-                        authed = probe.ok and "html" not in probe.headers.get("content-type", "")
-                    elif authed is None:
-                        authed = False
+                r = us.get(ctx, u)
+                if not r["ok"]:
+                    refused.append(f"{name}: " + ("not released to students yet (401 while signed in)" if r.get("status") in (401, 403) else r["reason"]))
                     continue
-                authed = True
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(r.body())
+                dest.write_bytes(r["body"])
                 if "Dyslexic" in name:  # same content in a different layout: keep the file, don't duplicate it in NotebookLM
                     continue
                 ok = nlm_add(module, str(dest)) if dest.suffix == ".pdf" else False
                 record(module, f"{subfolder(module, u)}/{name}", ok)
                 if dest.suffix == ".pdf" and not baseline and re.search(r"(COMS10016_\d+|^\d\d-)", name) and "_slides" not in name:
                     queue_unit(module, f"{dest.stem[:20]} {{auto}}", f"the source named '{dest.name}'", [dest])
-            if authed is False:
-                state["notes"].append(f"{module}: Bristol sign-in expired, so double-click 'Download Uni Files.bat' to sign in again.")
+            if refused:   # signed in, so these are unreleased (401) or moved files: listed, not a sign-in problem
+                say(f"  {module}: {len(refused)} linked file(s) not available yet: " + "; ".join(refused[:12]))
+        us.save(ctx)   # keep the renewed session for next time
         ctx.close()
 
 
@@ -440,6 +451,29 @@ def sync_registered(only: str | None = None):
 
 
 # ---------------------------------------------------------------- notes for new material
+# Lecture PDFs per module (main notes file, not the slide copy). Files that arrive any other way than through this
+# sync (e.g. 'Download Uni Files.bat') never got notes queued: Maths A 11-19 had PDFs but no lecture notes until
+# 2026-12-05 (student: "it still goes from 11 to 20"). queue_missing_notes catches every such lecture up.
+LECTURE_PDFS = {"Mathematics A": r"^\d\d-[^_]*\.pdf$", "Imperative and Functional Programming": r"^COMS10016_\d+\.pdf$"}
+
+
+def queue_missing_notes() -> int:
+    n = 0
+    for module, pat in LECTURE_PDFS.items():
+        mdir = VAULT / "Modules" / module
+        named = " ".join(f.read_text(encoding="utf-8", errors="replace")[:2000] for f in (mdir / "Lectures").glob("*.md"))
+        for pdf in sorted((mdir / "Sources").rglob("*.pdf")):
+            if not re.match(pat, pdf.name) or "slides" in pdf.name or pdf.name in named or RULES.file_future(module, pdf.name):
+                continue
+            num = pdf.name.split("-")[0] + "-" if module == "Mathematics A" else None
+            files = [pdf] + ([s for s in pdf.parent.glob(f"{num}*slides*.pdf")] if num else [])
+            scope = f"the source{'s' if len(files) > 1 else ''} named " + " and ".join(f"'{f.name}'" for f in files)
+            queue_unit(module, f"{pdf.stem[:20]} {{auto}}", scope, files)
+            say(f"  {module}: {pdf.name} has no lecture notes yet: queued")
+            n += 1
+    return n
+
+
 def run_pending_units():
     still = []
     for u in state["pending_units"]:
@@ -533,6 +567,7 @@ def main():
         state["notes"].append("Couldn't read " + u)
     if s["indexed"]:   # meaning-based search vectors for the new pages (keyword search works without them)
         subprocess.run(["uv", "run", "-q", str(VAULT / "tools" / "embed.py"), "build"], capture_output=True, cwd=VAULT)
+    queue_missing_notes()
     if state["pending_units"]:
         say(f"Writing notes for {len(state['pending_units'])} new teaching unit(s)…")
         run_pending_units()

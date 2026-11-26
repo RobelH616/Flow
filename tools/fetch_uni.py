@@ -25,7 +25,7 @@ import uni_session as us  # noqa: E402
 from uni_session import PROFILE, subfolder  # noqa: E402,F401  (subfolder: the sync imports it from here too)
 
 VAULT = Path(__file__).resolve().parents[1]
-URLS = json.loads((VAULT / "tools" / "uni_urls.json").read_text(encoding="utf-8"))
+URLS = {m: list(dict.fromkeys(v)) for m, v in json.loads((VAULT / "tools" / "uni_urls.json").read_text(encoding="utf-8")).items()}   # deduplicated
 NLM = str(Path.home() / ".local" / "bin" / "notebooklm")
 SIGN_IN_PAGES = {"Blackboard": "https://www.ole.bris.ac.uk/", "SharePoint": None}   # SharePoint: a file we have
 WAIT_S = 1800
@@ -122,8 +122,9 @@ def main():
             c_files = []
             for url in urls:
                 dest = us.dest_for(module, url)
-                if us.is_web_page(url):
-                    skipped.append((module, url, "a web page on the unit site, not a file"))
+                why = us.skip_reason(module, url, urls)
+                if why:
+                    skipped.append((module, url, why))
                     continue
                 files += 1
                 if dest.exists():
@@ -131,7 +132,10 @@ def main():
                     continue
                 r = us.get(ctx, url, tries=3)
                 if not r["ok"]:
-                    failures.append((module, url, r["reason"]))
+                    why = r["reason"]
+                    if r.get("status") in (401, 403) and state.get(us.service_of(url) or "", (False,))[0]:
+                        why = f"{r['status']}: not released to students yet (you ARE signed in to {us.service_of(url)})"
+                    failures.append((module, url, why))
                     continue
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(r["body"])
@@ -157,7 +161,12 @@ def main():
         print("  (Blackboard answers 401 for files linked from the unit site but not released to students yet;"
               " they download by themselves once released.)")
     if skipped:
-        print(f"\nNot files, skipped ({len(skipped)}): " + ", ".join(sorted({unquote(u.rstrip('/').rsplit('/', 2)[-2]) + '/' + u.rsplit('/', 1)[-1] for _, u, _ in skipped})))
+        print(f"\nSkipped, not files to download ({len(skipped)}):")
+        by: dict[str, list[str]] = {}
+        for module, u, why in skipped:
+            by.setdefault(f"{module}: {why}", []).append(unquote(u.rstrip("/").rsplit("/", 2)[-2]) + "/" + unquote(u.rsplit("/", 1)[-1]))
+        for k, v in by.items():
+            print(f"  - {k}: {', '.join(sorted(v))}")
 
     # NotebookLM is off unless .hub/notebooklm-on exists (the same switch the sync uses): the local page index
     # is what fact checks and notes read, and the sync that runs after this adds the new files to it.
