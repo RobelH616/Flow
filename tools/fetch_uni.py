@@ -4,110 +4,160 @@
 # ///
 """Download login-only course files (Blackboard + SharePoint) into the vault (and to NotebookLM only if .hub/notebooklm-on exists).
 
-Opens a browser window. YOU sign in to Bristol there (the script never sees or types your password);
-once both Blackboard and SharePoint files are reachable it downloads everything in tools/uni_urls.json.
+Opens a browser window. YOU sign in to Bristol there (the script never sees or types your password). It waits until
+EVERY service it needs is confirmed signed in (a file we already have from it downloads), saves the session straight
+away, then downloads everything in tools/uni_urls.json: each failure is retried and then listed with its reason.
+Sign-in handling (one profile, silent renewal, honest checks) is in tools/uni_session.py.
 
     uv run tools/fetch_uni.py
+    uv run tools/fetch_uni.py --check     # no window, no downloads: is the saved sign-in still good?
 """
 import json
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 from urllib.parse import unquote
 
-from playwright.sync_api import sync_playwright
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import uni_session as us  # noqa: E402
+from uni_session import PROFILE, subfolder  # noqa: E402,F401  (subfolder: the sync imports it from here too)
 
 VAULT = Path(__file__).resolve().parents[1]
-PROFILE = Path.home() / ".uni-browser-profile"
 URLS = json.loads((VAULT / "tools" / "uni_urls.json").read_text(encoding="utf-8"))
 NLM = str(Path.home() / ".local" / "bin" / "notebooklm")
-CHECKS = {
-    "Blackboard": "https://www.ole.bris.ac.uk/bbcswebdav/courses/COMS10016_2026_TB-1/content/imperative/COMS10016_01.pdf",
-    "SharePoint": URLS["Mathematics A"][0],
-}
+SIGN_IN_PAGES = {"Blackboard": "https://www.ole.bris.ac.uk/", "SharePoint": None}   # SharePoint: a file we have
+WAIT_S = 1800
 
 
-def subfolder(module: str, url: str) -> str:
-    if module == "Mathematics A":
-        return "Worksheets" if "/Worksheets/" in url else "Notes"
-    if "/functional/coursework/" in url:
-        return "Functional/Coursework"
-    if "/functional/" in url:
-        return "Functional/Code"
-    return "Imperative/Code" if url.endswith(".c") else "Imperative"
+def needed() -> dict[str, list[str]]:
+    """Per service: files we already have from it (the probe). Only services that some module downloads from."""
+    probes = us.known_good(URLS, us.dest_for)
+    used = {us.service_of(u) for lst in URLS.values() for u in lst} - {None}
+    return {s: probes[s] for s in used}
 
 
-def reachable(ctx, url: str) -> bool:
-    try:
-        r = ctx.request.get(url, max_redirects=5, timeout=20000)
-        return r.ok and "html" not in r.headers.get("content-type", "")
-    except Exception:
-        return False
+def wait_for_sign_in(ctx, probes: dict[str, list[str]]) -> dict[str, tuple[bool, str]]:
+    """Poll every needed service until each is ✓ (or WAIT_S passes). Returns {service: (ok, reason)}."""
+    state: dict[str, tuple[bool, str]] = {s: (False, "not checked yet") for s in probes}
+    deadline, last_line = time.time() + WAIT_S, ""
+    while time.time() < deadline:
+        for s in probes:
+            if not state[s][0]:
+                # the window's own tabs do the interactive sign-in; don't open extra headless pages while waiting
+                state[s] = us.check(ctx, probes[s], s, try_renew=False)
+                if not state[s][0] and probes[s]:
+                    r = us.answer(ctx, probes[s][0])
+                    state[s] = (False, r["reason"])
+        line = "   waiting for sign-in… " + "  ".join(f"{s} {'✓' if ok else '…'}" for s, (ok, _) in state.items())
+        if all(ok for ok, _ in state.values()):
+            print(line, flush=True)
+            break
+        if line != last_line:
+            print(line, flush=True)
+            last_line = line
+        time.sleep(6)
+    return state
+
+
+def check_only():
+    from playwright.sync_api import sync_playwright
+    probes = needed()
+    with sync_playwright() as p:
+        ctx = us.open_context(p, headless=True)
+        for s, lst in probes.items():
+            ok, why = us.check(ctx, lst, s)
+            print(f"  {s}: {'✓' if ok else '✗'} {why}")
+        us.save(ctx)
+        ctx.close()
 
 
 def main():
-    import sys
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"], check=False)
+    if "--check" in sys.argv:
+        return check_only()
+    subprocess.run([sys.executable, "-m", "playwright", "install", "chromium", "chromium-headless-shell"], check=False)
+    from playwright.sync_api import sync_playwright
+    probes = needed()
+    failures: list[tuple[str, str, str]] = []
+    skipped: list[tuple[str, str, str]] = []
     with sync_playwright() as p:
-        ctx = p.chromium.launch_persistent_context(str(PROFILE), headless=False, accept_downloads=True)
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        page.goto("https://www.ole.bris.ac.uk/")
-        sp = ctx.new_page()
-        sp.goto(CHECKS["SharePoint"])
-        print("👉 Sign in to Bristol in BOTH tabs of the window that just opened (Blackboard and SharePoint).")
+        ctx = us.open_context(p, headless=False, accept_downloads=True)
+        first = ctx.pages[0] if ctx.pages else ctx.new_page()
+        tabs = []
+        for k, s in enumerate(probes):
+            url = SIGN_IN_PAGES.get(s) or (probes[s][0] if probes[s] else None)
+            if not url:
+                continue
+            pg = first if k == 0 else ctx.new_page()
+            try:
+                pg.goto(url)
+            except Exception:   # noqa: BLE001  (a PDF opens as a download/viewer: the sign-in still happens)
+                pass
+            tabs.append(s)
+        print(f"👉 Sign in to Bristol in the window that just opened ({' and '.join(tabs)} tab{'s' if len(tabs) > 1 else ''}).")
         print("   When Microsoft asks 'Stay signed in?', tick 'Don't show this again' and press YES:")
-        print("   that keeps the sign-in working for longer, so the hub can keep downloading new lectures.")
-        print("   This window waits up to 30 minutes.")
-        deadline = time.time() + 1800
-        ok = {}
-        while time.time() < deadline:
-            ok = {k: reachable(ctx, u) for k, u in CHECKS.items()}
-            if all(ok.values()):
-                break
-            print("   waiting for sign-in…", {k: "✓" if v else "…" for k, v in ok.items()}, flush=True)
-            time.sleep(8)
-        if not any(ok.values()):
-            print("Timed out waiting for sign-in. Run again when ready.")
-            return
-        if not all(ok.values()):
-            missing = [k for k, v in ok.items() if not v]
-            print(f"Not signed in to {', '.join(missing)}: downloading the rest now. Run again later for those.")
-            skip = {"Blackboard": "Imperative and Functional Programming", "SharePoint": "Mathematics A"}
-            for k in missing:
-                URLS.pop(skip[k], None)
+        print("   that lets the hub renew the sign-in by itself for about 90 days.")
+        print(f"   Waiting until every service shows ✓ (up to {WAIT_S // 60} minutes).")
+        state = wait_for_sign_in(ctx, probes)
+        n = us.save(ctx)   # straight after sign-in, before anything else can close the browser
+        bad = {s: why for s, (ok, why) in state.items() if not ok}
+        if bad:
+            print("✗ Not signed in to: " + "; ".join(f"{s} ({why})" for s, why in bad.items()))
+            skip = {v: k for k, v in us.MODULE_SERVICE.items()}
+            for s in bad:
+                if skip.get(s):
+                    URLS.pop(skip[s], None)
+            if not URLS:
+                print("Nothing can be downloaded. Run 'Download Uni Files.bat' again when you're ready to sign in.")
+                ctx.close()
+                return
+            print(f"Downloading what is signed in ({', '.join(URLS)}); run again later for the rest.")
+        else:
+            print(f"✓ Signed in to {' and '.join(state)} (session saved, {n} cookies). Downloading…")
 
-        print("✓ Signed in. Downloading…")
         for module, urls in URLS.items():
-            got = 0
+            got = files = 0
             c_files = []
             for url in urls:
-                name = unquote(url.split("?")[0].rsplit("/", 1)[-1])
-                dest = VAULT / "Modules" / module / "Sources" / subfolder(module, url) / name
+                dest = us.dest_for(module, url)
+                if us.is_web_page(url):
+                    skipped.append((module, url, "a web page on the unit site, not a file"))
+                    continue
+                files += 1
                 if dest.exists():
                     got += 1
                     continue
-                try:
-                    r = ctx.request.get(url, timeout=60000)
-                except Exception:
-                    continue
-                if not r.ok or "html" in r.headers.get("content-type", ""):
+                r = us.get(ctx, url, tries=3)
+                if not r["ok"]:
+                    failures.append((module, url, r["reason"]))
                     continue
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(r.body())
+                dest.write_bytes(r["body"])
                 got += 1
                 if dest.suffix in (".c", ".hs"):
                     c_files.append(dest)
-            print(f"  {module}: {got}/{len(urls)} files")
+            print(f"  {module}: {got}/{files} files")
             # NotebookLM won't take .c/.hs files: bundle code examples into one markdown source per folder
             for folder in {f.parent for f in (VAULT / "Modules" / module / "Sources").rglob("*") if f.suffix in (".c", ".hs")}:
-                files = sorted(f for f in folder.iterdir() if f.suffix in (".c", ".hs"))
-                lang = "c" if files[0].suffix == ".c" else "haskell"
+                fs = sorted(f for f in folder.iterdir() if f.suffix in (".c", ".hs"))
+                lang = "c" if fs[0].suffix == ".c" else "haskell"
                 md = [f"# {module}: lecture code examples ({folder.name})\n"]
-                md += [f"\n## {f.name}\n\n```{lang}\n{f.read_text(encoding='utf-8', errors='replace')}\n```\n" for f in files]
+                md += [f"\n## {f.name}\n\n```{lang}\n{f.read_text(encoding='utf-8', errors='replace')}\n```\n" for f in fs]
                 (folder.parent / f"{folder.parent.name} code examples.md").write_text("".join(md), encoding="utf-8")
+        us.save(ctx)
         ctx.close()
+
+    if failures:
+        print(f"\nStill missing after 3 tries ({len(failures)}):")
+        for module, url, why in failures:
+            print(f"  - {module}: {unquote(url.rsplit('/', 1)[-1])}  →  {why}")
+            print(f"      {url}")
+        print("  (Blackboard answers 401 for files linked from the unit site but not released to students yet;"
+              " they download by themselves once released.)")
+    if skipped:
+        print(f"\nNot files, skipped ({len(skipped)}): " + ", ".join(sorted({unquote(u.rstrip('/').rsplit('/', 2)[-2]) + '/' + u.rsplit('/', 1)[-1] for _, u, _ in skipped})))
 
     # NotebookLM is off unless .hub/notebooklm-on exists (the same switch the sync uses): the local page index
     # is what fact checks and notes read, and the sync that runs after this adds the new files to it.
