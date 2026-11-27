@@ -108,8 +108,12 @@ def test_work_already_done_counts_as_in_progress(tmp_path):
     (tmp_path / "Saved" / "Explanations").mkdir(parents=True)
     (tmp_path / "Saved" / "Explanations" / "X.md").write_text("x", encoding="utf-8")
     (tmp_path / "Progress").mkdir()
-    (tmp_path / "Progress" / "results.jsonl").write_text('{"date": "2026-12-04 20:00", "concepts": ["Y"]}\n'
-                                                       '{"date": "2026-12-06 09:00", "concepts": ["R"]}\n', encoding="utf-8")
+    (tmp_path / "Progress" / "results.jsonl").write_text('{"date": "2026-12-04 20:00", "concepts": ["Y"], "marks": 1, "of": 1}\n'
+                                                       '{"date": "2026-12-06 09:00", "concepts": ["R"], "marks": 2, "of": 3}\n'
+                                                       # 2026-12-07: a failed test (1/3) doesn't count as done
+                                                       '{"date": "2026-12-06 09:00", "concepts": ["P"], "marks": 1, "of": 1}\n'
+                                                       '{"date": "2026-12-06 09:01", "concepts": ["P"], "marks": 0, "of": 1}\n'
+                                                       '{"date": "2026-12-06 09:02", "concepts": ["P"], "marks": 0, "of": 1}\n', encoding="utf-8")
     cram.mark_seen("Q", tmp_path)
     cram.mark_done("S", vault=tmp_path, when=cram.dt.datetime(2026, 12, 6, 10, 0))
     cov = cram.covered(tmp_path)

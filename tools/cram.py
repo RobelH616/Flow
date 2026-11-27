@@ -148,14 +148,23 @@ def covered(vault: Path = VAULT) -> dict[str, dict]:
     except (OSError, ValueError):
         pass
     rf = vault / "Progress" / "results.jsonl"
-    if rf.exists():
+    if rf.exists():   # 2026-12-07, the student: only a pass counts (2/3 right on its last 3 marked answers), not any answer
+        marked: dict[str, list] = {}
         for line in rf.read_text(encoding="utf-8", errors="replace").splitlines():
             try:
                 r = json.loads(line)
             except ValueError:
                 continue
+            if since and str(r.get("date") or "") < since:
+                continue
             for c in r.get("concepts") or []:
-                add(c, "tested", r.get("date"))
+                marked.setdefault(c, []).append(r)
+        for c, rs in marked.items():
+            last = sorted(rs, key=lambda r: str(r.get("date") or ""))[-3:]
+            got = sum(float(r.get("marks") or 0) for r in last)
+            of = sum(float(r.get("of") or 1) for r in last)
+            if of and got / of >= 2 / 3 - 1e-9:
+                add(c, "tested", last[-1].get("date"))
     return out
 
 
