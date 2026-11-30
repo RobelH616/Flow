@@ -42,6 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import proposals  # noqa: E402  (AI-proposed cards waiting for approval)
 import mistakes as mistake_log  # noqa: E402  (structured mistake records + retests)
 import results  # noqa: E402  (per-question results for analytics)
+import note_items  # noqa: E402  (a concept note's checklist and what its explanations have covered)
 import learner_profile  # noqa: E402  (where the student stands, sent to the tutor with each message)
 import skills as skill_map  # noqa: E402  (skills beyond the marks, levelled by evidence)
 import vault_index  # noqa: E402  (search over the Obsidian vault itself, put in front of every job)
@@ -966,7 +967,11 @@ def api_topic_explanations():
     path = request.args.get("path", "")
     hidden = set(hidden_explanations().get(Path(path).stem, []))
     items = [{**x, "hidden": x["id"] in hidden} for x in explanations(path)]
-    return jsonify({"items": items, "note": f"{EXPLAIN_DIR}/{Path(path).stem}.md"})
+    try:
+        missing = note_items.coverage(Path(path).stem, VAULT)["not_explained"] if items else []
+    except Exception:
+        missing = []
+    return jsonify({"items": items, "note": f"{EXPLAIN_DIR}/{Path(path).stem}.md", "not_explained": missing})
 
 
 @app.post("/api/topic/explanations/hide")
@@ -1399,11 +1404,17 @@ def api_cram_depth():
         name = Path(name.strip()).stem
         items = explanations(f"Modules/x/Concepts/{name}.md")
         if not items:
+            cov = note_items.coverage(name, VAULT)
+            if cov["items"]:
+                out.append({"topic": name, "explanations": 0, "asked": [], "check_later": [], "explained": [],
+                            "not_explained": cov["not_explained"]})
             continue
         asked = [x["question"] for x in items
                  if x["question"] and not re.match(r"explain .{0,120}(step by step|again from a different angle)", x["question"], re.I)]
         later = [m.strip() for x in items for m in re.findall(r"\*\*Check later:\*\*\s*(.+)", x["answer"])]
-        out.append({"topic": name, "explanations": len(items), "asked": asked[:5], "check_later": later[:6]})
+        cov = note_items.coverage(name, VAULT)
+        out.append({"topic": name, "explanations": len(items), "asked": asked[:5], "check_later": later[:6],
+                    "explained": cov["explained"], "not_explained": cov["not_explained"]})
     return jsonify({"topics": out})
 
 
@@ -4037,6 +4048,19 @@ def vault_context_for(d: dict, action: str, topic: str, module: str | None) -> s
     return vault_index.context(q, module or "") + hist
 
 
+def checklist_for(d: dict) -> str:
+    """Teach me / Deep understanding on a topic must cover every item of its concept note (student, 2026-12-07: an
+    explanation skipped sort/uniq/wc -l, then Test me asked about them)."""
+    topic = str(d.get("topic") or "")
+    if (d.get("mode") or "") not in ("teach", "deep") or not topic.endswith(".md"):
+        return ""
+    try:
+        c = note_items.checklist_prompt(Path(topic).stem, VAULT)
+    except Exception:
+        return ""
+    return f"({c})\n" if c else ""
+
+
 @app.post("/api/chat")
 def api_chat():
     d = request.get_json()
@@ -4061,7 +4085,7 @@ def api_chat():
         + vault_index.context(msg, focus or "") + topic_history_for(msg, focus or "") \
         + level_context(msg, focus or "", str(d.get("topic") or ""), d.get("mode") or "auto") \
         + (f"({mode})\n" if mode else "") + (f"(Module in focus: {focus}.) " if focus else "") \
-        + (f"({str(d['about'])[:6000]})\n" if d.get("about") else "") + msg
+        + (f"({str(d['about'])[:6000]})\n" if d.get("about") else "") + checklist_for(d) + msg
     note = None
     if d.get("note_task"):    # a roadmap task's chat: kept in its note (created on the first message)
         note = rel(roadmap_note(str(d["note_task"]), create=True))

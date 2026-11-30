@@ -830,6 +830,7 @@ async function pageTopic() {
     <div class="topic-layout ${store.get("topic-side", true) ? "side-on" : ""}" id="topic-layout"><div class="topic-main">
     <div id="topic-inline"></div>
     <div id="topic-job"></div>
+    <div class="card flat hidden" id="topic-gaps" style="margin-bottom:14px;border-left:3px solid var(--shaky, #c90)"></div>
     <div class="card flat hidden" id="topic-expl" style="margin-bottom:14px"></div>
     ${c.gaps.length ? `<div class="card flat" style="margin-bottom:14px;border-left:3px solid var(--weak)"><h2>Your mistakes on this</h2><ul class="list">${c.gaps.map((g) => `<li class="small">${esc(g)}</li>`).join("")}</ul></div>` : ""}
     <div class="card flat hidden" id="topic-slides" style="margin-bottom:14px"><h2>Lecture slides</h2><div class="chips"></div></div>
@@ -845,14 +846,16 @@ async function pageTopic() {
     const d = await api(`/api/cram/depth?topics=${encodeURIComponent(n.name)}`).catch(() => ({ topics: [] }));
     const t3 = d.topics[0];
     const depth = t3 ? [...t3.asked.map((q) => `they asked "${q.slice(0, 200)}"`), ...t3.check_later.map((x) => `check later: ${x}`)].join("; ") : "";
+    const cover = t3 ? `\nExplained so far (test these): ${(t3.explained || []).join(" | ") || "nothing saved yet: use this thread only"}`
+      + ((t3.not_explained || []).length ? `\nNOT YET EXPLAINED (teach in one short paragraph first, or leave out): ${t3.not_explained.join(" | ")}` : "") : "";
     return `\nTHIS MESSAGE IS THE END-OF-TOPIC TEST they asked for. Exactly 3 ROBUST exam-style MULTIPLE-CHOICE questions on "${n.name}" `
-      + `(options a-e, the real exam's style: Modules/${c.module}/Exam blueprint.md), about 10 minutes in total. Between them they cover EVERYTHING `
-      + `in the concept note; each needs real understanding (apply it, predict, spot the flaw), not recall of one line. Build in the extra depth `
+      + `(options a-e, the real exam's style: Modules/${c.module}/Exam blueprint.md), about 10 minutes in total. ${"ONLY TEST WHAT WAS TAUGHT (student, 2026-12-07): base the questions on the note items their saved explanations covered (listed below) and on what was explained in this thread. If an item is under NOT YET EXPLAINED, either teach it first in one short paragraph at the top of this message (tagged as usual) or leave it out: never test it cold. "}Between them they cover everything `
+      + `that was taught; each needs real understanding (apply it, predict, spot the flaw), not recall of one line. Build in the extra depth `
       + `they needed: every question they asked in this thread and below, and every **Check later:** line; at least one question targets it `
       + `directly and distractors use the misconceptions they showed. Check the expected answers with ask_course.py (one --many call). Send ALL 3 `
       + `in ONE message and stop; they answer all three in one reply (e.g. "1b 2d 3a"). When they do, mark all three at once (right/wrong, why, `
       + `the idea behind it), log each with results.py (--check check --recall unprompted), record mistakes, give the score and, if any were `
-      + `wrong, the exact point to re-read. No other questions.${depth ? `\nFrom their saved explanations: ${depth}` : ""}`;
+      + `wrong, the exact point to re-read. No other questions.${depth ? `\nFrom their saved explanations: ${depth}` : ""}${cover}`;
   };
   let sendTest3 = false;
   const sidePanel = chatPanel($("#topic-chat"), {
@@ -892,6 +895,9 @@ async function pageTopic() {
   // explanations and follow-ups the tutor gave on this topic (all kept in Obsidian: Saved/Explanations/<Topic>.md).
   // Folded away by default so the page stays clean; any one can be hidden here (the Obsidian note keeps it).
   const drawExpl = (ex) => {
+    const gap = $("#topic-gaps");
+    if (gap) { const m = ex.not_explained || []; gap.classList.toggle("hidden", !m.length);
+      gap.innerHTML = m.length ? `<b>Not yet explained</b> <span class="small faint">(in your note, not in any explanation yet: Explain it covers them, Test me won't ask them cold)</span><ul class="list">${m.map((x) => `<li class="small">${window.marked.parseInline(x)}</li>`).join("")}</ul>` : ""; }
     const box = $("#topic-expl"); if (!box) return;
     const shown = ex.items.filter((x) => !x.hidden), hid = ex.items.length - shown.length;
     if (!ex.items.length) return box.classList.add("hidden");
@@ -2790,9 +2796,11 @@ function wireCram(el, p, items, redraw) {
     chatPanel(box, { key: `cram-check3:${i.lecture}`, mode: "exam", module: i.module, fold: true,
       about: async () => {
         const d = await api(`/api/cram/depth?topics=${encodeURIComponent(i.topics.join("|"))}`).catch(() => ({ topics: [] }));
-        const depth = d.topics.map((t) => `- ${t.topic}: ${[...t.asked.map((q) => `they asked "${q.slice(0, 200)}"`), ...t.check_later.map((c) => `check later: ${c}`)].join("; ") || `explained ${t.explanations}×`}`).join("\n");
+        const depth = d.topics.map((t) => `- ${t.topic}: ${[...t.asked.map((q) => `they asked "${q.slice(0, 200)}"`), ...t.check_later.map((c) => `check later: ${c}`)].join("; ") || `explained ${t.explanations}×`}`
+          + `${(t.explained || []).length ? ` | explained: ${t.explained.join("; ")}` : ""}${(t.not_explained || []).length ? ` | NOT YET EXPLAINED: ${t.not_explained.join("; ")}` : ""}`).join("\n");
         return `Quick check after the student learnt the lecture "${i.lecture}" (topics: ${i.topics.join(", ")}). Exactly 3 ROBUST exam-style `
           + `MULTIPLE-CHOICE questions (options a-e, the real exam's style: read Modules/${i.module}/Exam blueprint.md), about 10 minutes in total. `
+          + `ONLY TEST WHAT WAS TAUGHT (student, 2026-12-07): base the questions on the note items their saved explanations covered (listed below) and on what was explained in this thread. If an item is under NOT YET EXPLAINED, either teach it first in one short paragraph at the top of this message (tagged as usual) or leave it out: never test it cold. `
           + `Between them they must cover EVERY topic of the lecture: each question combines several topics or makes them apply an idea, so a `
           + `correct answer needs real understanding, not recall of one line. Build in the extra depth they needed while learning (below): at least `
           + `one question targets it directly, and distractors use the misconceptions they showed. Check every expected answer with ask_course.py `
