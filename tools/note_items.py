@@ -148,7 +148,8 @@ def checklist_prompt(topic: str, vault: Path = VAULT) -> str:
     return (f"CHECKLIST from the concept note {c['note']} (student, 2026-12-07: the explanation must cover everything the "
             f"note lists, because Test me tests it). Cover EVERY item below, in this order, each with its own step or "
             f"bullet (one or two lines is enough for a simple one). Anything you add from outside the note comes AFTER "
-            f"the note's items, never instead of them. An item you can't verify with ask_course.py is still covered, "
+            f"the note's items, never instead of them, and only if it helps them understand this topic or answer exam "
+            f"questions on it (no general background or tangents). An item you can't verify with ask_course.py is still covered, "
             f"tagged [added]. After the explanation, one line `**Covered from your note:** <the items, by short name>`, "
             f"then the **Check later:** line as usual. No question at the end.\n{lines}")
 
