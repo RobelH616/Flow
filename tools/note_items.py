@@ -44,6 +44,7 @@ def _terms(s: str) -> list[str]:
             if re.fullmatch(r"[<>|]{1,3}|<\(|<<<.*", t):
                 out.append(t if not t.startswith("<<<") else "<<<")
     out = ["<(" if t.startswith("<(") else "<<<" if t.startswith("<<<") else t for t in out]
+    out = [t.replace("...", "").rstrip("\\") if t.startswith("\\(...") else t for t in out]   # `\(...\)` → `\(`
     return list(dict.fromkeys(out))
 
 
@@ -119,7 +120,11 @@ def _has(term: str, text: str) -> bool:
 
 def mentioned(item: dict, text: str) -> bool:
     if item["terms"]:
-        return all(_has(t, text) for t in item["terms"])   # every thing the item names, e.g. both `>` and `>>`
+        ts = item["terms"]
+        hit = sum(_has(t, text) for t in ts)
+        if len(ts) <= 2:
+            return hit == len(ts)   # every thing the item names, e.g. both `>` and `>>`
+        return hit * 3 >= len(ts) * 2   # a long list (`&`, `\1`, `\2`, `\(`): two thirds of it, so `\2` alone can't fail it
     ws = [w.lower() for w in item["words"]]
     return bool(ws) and sum(w in text for w in ws) * 2 >= len(ws)
 
