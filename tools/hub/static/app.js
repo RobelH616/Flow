@@ -897,7 +897,8 @@ async function pageTopic() {
   const drawExpl = (ex) => {
     const gap = $("#topic-gaps");
     if (gap) { const m = ex.not_explained || []; gap.classList.toggle("hidden", !m.length);
-      gap.innerHTML = m.length ? `<b>Not yet explained</b> <span class="small faint">(in your note, not in any explanation yet: Explain it covers them, Test me won't ask them cold)</span><ul class="list">${m.map((x) => `<li class="small">${window.marked.parseInline(x)}</li>`).join("")}</ul>` : ""; }
+      gap.innerHTML = m.length ? `<div class="row" style="justify-content:space-between"><b>Not yet explained</b><button class="small" id="gap-fill">Explain these now</button></div><span class="small faint">In your note but not in any explanation yet. Explain it fills these in by itself; Test me won't ask them cold.</span><ul class="list">${m.map((x) => `<li class="small">${window.marked.parseInline(x)}</li>`).join("")}</ul>` : "";
+      if (m.length) $("#gap-fill", gap).onclick = () => fillGaps(m); }
     const box = $("#topic-expl"); if (!box) return;
     const shown = ex.items.filter((x) => !x.hidden), hid = ex.items.length - shown.length;
     if (!ex.items.length) return box.classList.add("hidden");
@@ -927,8 +928,19 @@ async function pageTopic() {
   $("#a-tutor").onclick = () => toTutor(`Quiz me on ${n.name}, one question at a time, focusing on my past mistakes.`, "exam");
   // Explain it: streams in right here (never leaves the page), so the scroll position, the tutor panel and any half-typed
   // answer stay put. It's still a normal tutor chat (kept in the Tutor tab's history, Chats/ and Saved/Explanations/).
+  // Everything in the note must end up explained (student, 2026-12-08): items an explanation still missed (or that
+  // older explanations never covered) get one follow-up that teaches exactly those, and the list refreshes after it.
+  const fillGaps = (m) => inlineExplain($("#topic-inline"), {
+    title: `${n.name}: the parts not explained yet`, module: c.module || "", topic: n.path, onDone: loadExpl,
+    message: `Explain ONLY these items from my note on ${n.name}, which my earlier explanations didn't cover (ignore the rest of the checklist this time, but keep each one as thorough as a normal explanation, with an example):\n${m.map((x, i) => `${i + 1}. ${x}`).join("\n")}\nThe **Covered from your note:** line lists just these.` });
+  const gapsAfter = async () => {
+    const ex = await api(`/api/topic/explanations?path=${encodeURIComponent(n.path)}`).catch(() => null);
+    if (!ex) return;
+    drawExpl(ex);
+    if ((ex.not_explained || []).length) fillGaps(ex.not_explained);   // once: the follow-up's own onDone only redraws
+  };
   $("#a-explain").onclick = () => inlineExplain($("#topic-inline"), {
-    title: n.name, module: c.module || "", topic: n.path, onDone: loadExpl,
+    title: n.name, module: c.module || "", topic: n.path, onDone: (j) => (j && j.status === "done" ? gapsAfter() : loadExpl()),
     message: `Explain ${n.name} step by step using my course's notation.` });
   $("#a-paper").onclick = () => startAction({ ...base, action: "paper_quick" }, $("#topic-job"));
   $("#a-code").onclick = () => startAction({ ...base, action: "problem" }, $("#topic-job"));

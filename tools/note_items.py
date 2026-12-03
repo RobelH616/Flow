@@ -108,7 +108,10 @@ def _clean(expl: str) -> str:
 def _has(term: str, text: str) -> bool:
     """A term counts as mentioned when it appears as itself: `cat` not inside "category", `>` not inside `>>` or `2>&1`.
     Terms of 1-2 letters (`r`, `x`, `wc`) must appear in backticks; operators in backticks or standing alone."""
-    t = term.lower()
+    t = term.lower().replace("control+", "ctrl+")
+    text = text.replace("control+", "ctrl+")
+    if t.startswith("#!"):   # any shebang line (`#!/bin/bash`, `#! /usr/bin/env bash`) teaches the same thing
+        return "`#!" in text
     if f"`{t}" in text and re.search(rf"`{re.escape(t)}(?![\w>|<&])", text):
         return True
     if re.fullmatch(r"[a-z0-9]{1,2}", t):
