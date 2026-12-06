@@ -225,6 +225,17 @@ def interleave(items: list[dict], patterns: list[str] | None) -> list[dict]:
     return out
 
 
+def in_sequence(items: list[dict], patterns: list[str] | None) -> list[dict]:
+    """Learn a module's strands one after another (student, 2026-12-09: "all of Haskell first, then all of C"):
+    every lecture matching the first pattern, then the second, ...; anything matching none comes last."""
+    if not patterns:
+        return items
+    out = []
+    for p in patterns:
+        out += [i for i in items if re.match(p, i["lecture"]) and i not in out]
+    return out + [i for i in items if i not in out]
+
+
 PRACTICE = [("drill", "Timed drill: exam-style questions, then read every explanation you got wrong"),
             ("mistakes", "Retest your open mistakes (one fresh question each)"),
             ("mock", "Timed mock exam, marked with marks lost by reason")]
@@ -255,7 +266,7 @@ def plan(mods: dict[str, list[dict]], cfg: dict, today: dt.date, fixes: list[dic
     Returns {days: [{date, cap, planned, items, exams}], modules: {summary}, total_left}."""
     mcfg = {m: c for m, c in cfg["modules"].items() if m in mods and c.get("enabled", True)}
     covered = set(covered)
-    queues = {m: _in_progress_first(interleave(lecture_items(m, mods[m], cfg, covered), mcfg[m].get("parallel"))) for m in mcfg}
+    queues = {m: _in_progress_first((in_sequence(lecture_items(m, mods[m], cfg, covered), mcfg[m]["sequence"]) if mcfg[m].get("sequence") else interleave(lecture_items(m, mods[m], cfg, covered), mcfg[m].get("parallel")))) for m in mcfg}
     learn_by = {m: _d(c.get("learn_by")) or today for m, c in mcfg.items()}
     exam = {m: _d(c.get("exam")) for m, c in mcfg.items()}
     real = {m: _d(mcfg[m].get("real_exam")) or exam[m] for m in mcfg}
