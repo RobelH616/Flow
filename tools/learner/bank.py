@@ -271,7 +271,7 @@ def public(item: dict) -> dict:
 
 
 def mark(vault: Path, module: str, qid: str, choice: str, confidence: str = "", seconds: float | None = None,
-         source: str = "drill") -> dict:
+         source: str = "drill", recall: str = "", check: str = "", mistake_source: str = "question bank") -> dict:
     """Mark one answer: log it, update the topic, and diagnose a wrong choice from the trap it fell into."""
     import mastery
     import mistakes
@@ -280,7 +280,8 @@ def mark(vault: Path, module: str, qid: str, choice: str, confidence: str = "", 
     choice = choice.strip().upper()[:1]
     right = choice == item["answer"]
     results.add(vault, qid, item["concepts"], "mcq", 1 if right else 0, 1, paper=paper_ref(module), module=module,
-                source=source, confidence=confidence if confidence in results.CONFIDENCE else "", seconds=seconds)
+                source=source, confidence=confidence if confidence in results.CONFIDENCE else "", seconds=seconds,
+                recall=recall, check=check)
     from . import events, model
     evidence = events.load(vault)
     for c in item["concepts"]:   # the note's mastery number follows the learner model, not a swing per question
@@ -293,7 +294,7 @@ def mark(vault: Path, module: str, qid: str, choice: str, confidence: str = "", 
         trap = (item.get("traps") or {}).get(choice, {})
         m = mistakes.add(vault, item["concepts"][0], item["stem"], f"{choice}: {item['options'][choice]}",
                          f"{item['answer']}: {item['options'][item['answer']]}", trap.get("category", "concept"),
-                         why=trap.get("why", ""), source="question bank", module=module, confidence=confidence,
+                         why=trap.get("why", ""), source=mistake_source, module=module, confidence=confidence,
                          pattern=trap.get("pattern", ""), misconception=trap.get("misconception", ""),
                          root_concept=trap.get("root_concept", ""))
         out |= {"diagnosis": trap.get("why", ""), "repeat": bool(m["repeats"]), "relapse": m["relapse"], "mistake": m["id"]}

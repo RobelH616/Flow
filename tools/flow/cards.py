@@ -1,0 +1,280 @@
+"""Teach and check cards for one idea.
+
+Where they come from, best first:
+  1. check: a verified question-bank MCQ on the topic that names this idea (marked by bank.mark, no AI);
+  2. teach + written checks from the topic's generated pack (.hub/flow/cards/<module>/<topic>.json), made in the
+     background ahead of the student. Every pack idea carries a quote that must be found word-for-word on the
+     lecture page it cites (bank.quote_found, the gate's own check): verified ideas get a [course ✓: file p.N]
+     tag and keep their written checks; unverified ones keep only their teach lines, tagged [generated], and
+     their checks are dropped (an unchecked expected answer is never marked against);
+  3. the note itself: the idea's line as the teach card, and a written check whose expected answer is the
+     note's own text (a flashcard's answer, or the bullet).
+
+The page never sees an expected answer or a bank answer before it has answered (public()).
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import sys
+import threading
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+from learner import bank  # noqa: E402
+
+from . import grade, ideas as ideas_mod  # noqa: E402
+
+PACK_MODEL = os.environ.get("FLOW_PACK_MODEL", "sonnet")
+_running: dict[str, threading.Thread] = {}
+_lock = threading.Lock()
+
+
+def slug(s: str) -> str:
+    return re.sub(r"[^\w\- ]+", "", s).strip()[:80] or "topic"
+
+
+# ---------------------------------------------------------------- 1. question bank
+def _overlap(idea: dict, text: str) -> float:
+    """How well a bank question matches an idea: a shared term counts fully; otherwise at least two of the idea's
+    own content words (compared on their first 5 letters, so 'matches' meets 'match') must appear."""
+    low = text.lower()
+    terms = [t.lower().strip("`") for t in idea.get("terms") or [] if len(t.strip("`")) >= 2]
+    if any(t in low for t in terms):
+        return 1.0 + sum(1 for t in terms if t in low) / len(terms)
+    stems = {w[:5] for w in re.findall(r"[a-z]{3,}", low)}
+    words = {w.lower()[:5] for w in (idea.get("words") or note_items_words(idea["label"])) if len(w) >= 4}
+    hits = sum(1 for w in words if w in stems)
+    return hits / max(1, len(words)) if hits >= 2 else 0.0
+
+
+def note_items_words(label: str) -> list[str]:
+    import note_items
+    return note_items._words(re.sub(r"`[^`]*`", " ", label))
+
+
+def bank_for(items: list[dict], topic: str, idea: dict) -> list[dict]:
+    """Bank questions on the topic, best match for this idea first; ones that share nothing with it are left out."""
+    scored = []
+    for i in items:
+        if topic not in i.get("concepts", []):
+            continue
+        s = _overlap(idea, " ".join([i["stem"], i.get("explain", ""), *i["options"].values()]))
+        if s > 0:
+            scored.append((s, i))
+    return [i for s, i in sorted(scored, key=lambda x: -x[0])]
+
+
+def mcq_card(item: dict, idea: dict) -> dict:
+    return {"type": "mcq", "kind_of_q": "bank", "qid": item["id"], "idea": idea["id"], "topic": idea["topic"],
+            "public": bank.public(item), "difficulty": item.get("difficulty", 2), "origin": item.get("origin", "")}
+
+
+# ---------------------------------------------------------------- 3. the note itself
+def note_teach(idea: dict, note_rel: str) -> dict:
+    return {"type": "teach", "idea": idea["id"], "topic": idea["topic"], "lines": [idea["label"]],
+            "tag": f"[from your note: {Path(note_rel).stem}]", "note": note_rel, "line": idea.get("line", 0),
+            "from": "note"}
+
+
+def note_check(idea: dict, note_text: str) -> dict | None:
+    """A written check whose expected answer is the note's own words."""
+    label = idea["label"]
+    if idea["where"] == "flashcard":
+        for q, a in ideas_mod.flashcards(note_text):
+            if ideas_mod.norm(q)[:30] and ideas_mod.norm(q)[:30] in ideas_mod.norm(label):
+                return {"type": "written", "prompt": q, "expected": a, "key_points": [a], "from": "note",
+                        "idea": idea["id"], "topic": idea["topic"]}
+    m = re.match(r"\*\*([^*]+)\*\*:?\s*(.+)", label)
+    if m:   # "**Bracket Expressions `[...]`**: matches one character from ..." -> ask what the bold term does
+        head, body = m.group(1).strip(), m.group(2).strip()
+        return {"type": "written", "prompt": f"In a sentence or two: what is {head}, and what does it do?",
+                "expected": body, "key_points": [body], "from": "note", "idea": idea["id"], "topic": idea["topic"]}
+    if idea["where"] == "common mistakes":
+        return {"type": "written", "prompt": f"{idea['topic']}: what is a common mistake to avoid here, and why is it wrong?"
+                if not idea.get("terms") else f"What goes wrong with {', '.join(idea['terms'][:2])} in {idea['topic']}?",
+                "expected": label, "key_points": [label], "from": "note", "idea": idea["id"], "topic": idea["topic"]}
+    if len(label) >= 25:
+        return {"type": "written", "prompt": f"Explain in one or two sentences: {_cue(idea)}", "expected": label,
+                "key_points": [label], "from": "note", "idea": idea["id"], "topic": idea["topic"]}
+    return None
+
+
+def _cue(idea: dict) -> str:
+    if idea.get("terms"):
+        return f"{', '.join(idea['terms'][:2])} ({idea['topic']})"
+    return f"this point about {idea['topic']}: {' '.join(idea['label'].split()[:5])} …"
+
+
+# ---------------------------------------------------------------- 2. generated packs
+PACK_SCHEMA = {"type": "object", "required": ["ideas"], "properties": {"ideas": {"type": "array", "items": {
+    "type": "object", "required": ["id", "teach", "reteach", "checks", "excerpt", "quote"],
+    "properties": {
+        "id": {"type": "string"},
+        "teach": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
+        "predict": {"type": "object", "properties": {"question": {"type": "string"}, "answer": {"type": "string"}}},
+        "reteach": {"type": "array", "items": {"type": "string"}, "maxItems": 3},
+        "checks": {"type": "array", "maxItems": 2, "items": {"type": "object",
+                   "required": ["prompt", "expected", "key_points"],
+                   "properties": {"prompt": {"type": "string"}, "expected": {"type": "string"},
+                                  "key_points": {"type": "array", "items": {"type": "string"}}}}},
+        "excerpt": {"type": "integer"},
+        "quote": {"type": "string"}}}}}}
+
+PACK_SYSTEM = (
+    "You write short learning cards for ONE topic of a university Computer Science module. You get the student's "
+    "concept note (already made from the lecture files), its list of ideas with ids, and excerpts of the lecture "
+    "pages. For EVERY idea id, in order, return:\n"
+    "- teach: at most 4 short lines (or one tiny worked example) teaching exactly that idea, from the excerpts and "
+    "the note only. Plain text, `code` in backticks, no headings, no tags.\n"
+    "- predict: optional, only where the idea allows it: a 'what does this output / what happens?' question the "
+    "student can guess BEFORE being taught, with its answer.\n"
+    "- reteach: at most 3 lines explaining the same idea from a DIFFERENT angle (for after a wrong answer).\n"
+    "- checks: 2 different short-answer questions testing the idea (answerable in one or two sentences, not "
+    "yes/no, not a copy of the teach text), each with the expected answer and its key points.\n"
+    "- excerpt + quote: the number of the excerpt that supports the idea and 8-25 consecutive words copied EXACTLY "
+    "from that excerpt (it is checked character by character). If no excerpt supports it, excerpt 0 and quote ''.\n"
+    "Never add content that is not in the excerpts or the note.")
+
+
+def pack_file(vault: Path, module: str, topic: str) -> Path:
+    return vault / ".hub" / "flow" / "cards" / module / f"{slug(topic)}.json"
+
+
+def load_pack(vault: Path, module: str, topic: str, note_hash: str = "") -> dict | None:
+    try:
+        p = json.loads(pack_file(vault, module, topic).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if note_hash and p.get("hash") != note_hash:
+        return None   # the note changed since: the cards may not match it any more
+    return p
+
+
+def verify_pack(raw: dict, hits: list[dict], entry: dict, page_text=None) -> dict:
+    """Check every idea's quote against its cited page and keep only what passed (see the module docstring)."""
+    page_text = page_text or (lambda h: h["text"])
+    known = {i["id"] for i in entry["ideas"]}
+    out = {}
+    for c in raw.get("ideas", []):
+        if c.get("id") not in known:
+            continue
+        n = int(c.get("excerpt") or 0)
+        hit = hits[n - 1] if 1 <= n <= len(hits) else None
+        ok = bool(hit and c.get("quote") and bank.quote_found(c["quote"], page_text(hit)))
+        out[c["id"]] = {
+            "teach": [t for t in (c.get("teach") or [])[:4] if t.strip()],
+            "reteach": [t for t in (c.get("reteach") or [])[:3] if t.strip()],
+            "predict": c.get("predict") if (c.get("predict") or {}).get("question") else None,
+            "checks": [k for k in (c.get("checks") or [])[:2] if k.get("prompt") and k.get("expected")] if ok else [],
+            "verified": ok,
+            "tag": f"[course ✓: {hit['file']} p.{hit['page']}]" if ok else "[generated]",
+            "source": {"path": hit["path"], "file": hit["file"], "page": hit["page"]} if ok else None}
+    return out
+
+
+def make_pack(vault: Path, module: str, entry: dict, caller=None, search=None) -> dict:
+    """Write the topic's pack (one Claude call, then the quote check). Returns it."""
+    if search is None:
+        import course_index
+        search = course_index.search
+    hits, seen = [], set()
+    for q in [entry["topic"]] + [i["label"][:80] for i in entry["ideas"]][:8]:
+        for h in search(module, q, 2):
+            if (h["path"], h["page"]) not in seen and len(hits) < 8:
+                seen.add((h["path"], h["page"]))
+                hits.append(h)
+    note = (vault / entry["note"]).read_text(encoding="utf-8", errors="replace")
+    note = re.sub(r"\n## (Gaps|Explanations|Related)\n.*?(?=\n## |\Z)", "\n", note, flags=re.S)
+    listing = "\n".join(f"- id {i['id']}: {i['label']}" for i in entry["ideas"])
+    ex = "\n\n".join(f"<excerpt n={k}> {h['file']} p.{h['page']}\n{h['text'][:3000]}\n</excerpt>" for k, h in enumerate(hits, 1))
+    prompt = f"Topic: {entry['topic']} ({module})\n\n<note>\n{note[:6000]}\n</note>\n\nIdeas:\n{listing}\n\n{ex}"
+    raw = (caller or grade.claude_json)(PACK_SYSTEM, prompt, PACK_SCHEMA, PACK_MODEL, 600)
+    pack = {"topic": entry["topic"], "module": module, "hash": entry["hash"], "made": f"{dt.datetime.now():%Y-%m-%d %H:%M}",
+            "model": PACK_MODEL, "ideas": verify_pack(raw, hits, entry)}
+    f = pack_file(vault, module, entry["topic"])
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(pack, ensure_ascii=False, indent=1), encoding="utf-8")
+    return pack
+
+
+def ensure_pack(vault: Path, module: str, entry: dict) -> str:
+    """Start making the topic's pack in the background if there's no fresh one. 'ready' | 'making' | 'off'."""
+    if load_pack(vault, module, entry["topic"], entry["hash"]):
+        return "ready"
+    if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("FLOW_NO_GENERATE"):
+        return "off"
+    key = f"{module}|{entry['topic']}"
+    with _lock:
+        t = _running.get(key)
+        if t and t.is_alive():
+            return "making"
+
+        def work():
+            log = vault / ".hub" / "flow" / "packs.log"
+            try:
+                p = make_pack(vault, module, entry)
+                msg = f"ok {sum(1 for i in p['ideas'].values() if i['verified'])}/{len(entry['ideas'])} verified"
+            except Exception as e:   # the note's own cards still work; this is logged for a look later
+                msg = f"failed: {str(e)[:200]}"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with log.open("a", encoding="utf-8") as fh:
+                fh.write(f"{dt.datetime.now():%Y-%m-%d %H:%M} {module} / {entry['topic']}: {msg}\n")
+
+        t = threading.Thread(target=work, daemon=True)
+        _running[key] = t
+        t.start()
+    return "making"
+
+
+# ---------------------------------------------------------------- putting it together
+def teach_card(vault: Path, module: str, entry: dict, idea: dict) -> dict:
+    p = load_pack(vault, module, entry["topic"], entry["hash"])
+    c = (p or {}).get("ideas", {}).get(idea["id"])
+    base = note_teach(idea, entry["note"])
+    if c and c["teach"]:
+        base |= {"lines": c["teach"], "tag": c["tag"], "from": "pack", "source": c.get("source"),
+                 "predict": {"question": c["predict"]["question"]} if c.get("predict") else None}
+    return base
+
+
+def reteach_lines(vault: Path, module: str, entry: dict, idea: dict) -> tuple[list[str], str]:
+    p = load_pack(vault, module, entry["topic"], entry["hash"])
+    c = (p or {}).get("ideas", {}).get(idea["id"])
+    if c and c["reteach"]:
+        return c["reteach"], c["tag"]
+    return [idea["label"]], f"[from your note: {Path(entry['note']).stem}]"
+
+
+def predict_answer(vault: Path, module: str, entry: dict, idea_id: str) -> str:
+    c = ((load_pack(vault, module, entry["topic"], entry["hash"]) or {}).get("ideas") or {}).get(idea_id) or {}
+    return (c.get("predict") or {}).get("answer", "")
+
+
+def checks_for(vault: Path, module: str, entry: dict, idea: dict, bank_items: list[dict]) -> list[dict]:
+    """Every check available for an idea, best first (bank MCQs, verified pack questions, the note's own)."""
+    out = [mcq_card(i, idea) for i in bank_for(bank_items, entry["topic"], idea)]
+    p = load_pack(vault, module, entry["topic"], entry["hash"])
+    c = (p or {}).get("ideas", {}).get(idea["id"])
+    for k in (c or {}).get("checks", []):
+        out.append({"type": "written", "prompt": k["prompt"], "expected": k["expected"], "key_points": k.get("key_points", []),
+                    "from": "pack", "tag": c["tag"], "idea": idea["id"], "topic": idea["topic"]})
+    try:
+        nc = note_check(idea, (vault / entry["note"]).read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        nc = None
+    if nc:
+        out.append(nc)
+    for k in out:
+        k["key"] = k.get("qid") or hashlib.sha1(f"{k['type']}|{k.get('prompt', '')}".encode()).hexdigest()[:10]
+    return out
+
+
+def public(card: dict) -> dict:
+    """What the page may see before answering: never the expected answer or the bank's answer."""
+    hidden = {"expected", "key_points", "qid"}
+    return {k: v for k, v in card.items() if k not in hidden}

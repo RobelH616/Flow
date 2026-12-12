@@ -1,0 +1,268 @@
+// The question player: draws one card at a time and talks to /api/flow/*. The next card always comes back WITH
+// the answer's mark, so nothing waits between cards; written answers are marked in the background and their
+// result lands in the tray (bottom right) when it's ready.
+import { widgetFor } from "./widgets/index.js";
+
+const post = (path, body) => window.api(path, body);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+export function createPlayer(root, shell) {
+  const P = {
+    card: null, next: null, widget: null, started: 0, confidence: "", asked: new Set(), drafts: {},
+    history: [], back: 0, phase: "answer",   // answer | feedback
+  };
+  const tray = document.createElement("div");
+  tray.className = "fl-tray";
+  tray.setAttribute("aria-live", "polite");
+  document.body.appendChild(tray);
+
+  const renderMd = (md, el) => window.renderMd(md, el);
+
+  async function show(card) {
+    if (!card || P.stopped) return;
+    if (P.card && P.card.kind !== "wait") { P.history.push(root.querySelector(".fl-card")?.outerHTML || ""); P.history = P.history.slice(-30); }
+    P.back = 0; P.live = null;
+    P.card = card; P.next = null; P.widget = null; P.phase = "answer"; P.confidence = "";
+    P.started = performance.now();
+    shell.onCard(card);
+    const k = card.kind;
+    if (k === "wait") return waitThenNext(card);
+    const el = document.createElement("div");
+    el.className = "fl-card";
+    el.dataset.kind = k; el.dataset.type = card.type || "";
+    root.replaceChildren(el);
+    if (k === "offer-testout") return drawTestout(el, card);
+    if (k === "teach") return drawTeach(el, card);
+    if (k === "check") return drawCheck(el, card);
+    if (k === "cleared") return drawCleared(el, card);
+    if (k === "boss-failed") return drawBossFailed(el, card);
+    el.innerHTML = `<div class="fl-body">${esc(card.text || card.error || "Nothing to show.")}</div>`;
+  }
+
+  function kindLine(label, extra = "") {
+    return `<div class="fl-kind">${label}${extra}</div>`;
+  }
+
+  function drawTestout(el, c) {
+    el.innerHTML = kindLine("New topic") + `<div class="fl-big"></div>
+      <div class="fl-body">${c.ideas} ideas to learn. Already know it? Answer ${c.n} hard questions cold: all right and every idea is ticked off, straight to the boss round.</div>
+      <div class="fl-actions"><button class="fl-btn primary" data-go="learn">Learn it <kbd>Enter</kbd></button>
+      <button class="fl-btn" data-go="test">Test out <kbd>T</kbd></button></div>`;
+    el.querySelector(".fl-big").textContent = c.topic;
+    if (!c.bank) {   // no verified exam-style questions yet: writing them uses Claude usage, so only on request
+      const d = document.createElement("div"); d.className = "fl-tag";
+      d.innerHTML = `No verified exam-style questions on this topic yet, so checks come from your note and the lecture pages. <button class="fl-btn" style="padding:4px 10px;font-size:12px" data-go="bank">Write verified questions (runs in the background, uses Claude)</button>`;
+      el.appendChild(d);
+      d.querySelector("button").onclick = async (e) => {
+        e.target.disabled = true;
+        try { await window.api("/api/path/prepare", { module: shell.module, topics: [c.topic] }); e.target.textContent = "Writing them: they join this topic's checks when they pass the gate"; }
+        catch (err) { e.target.disabled = false; window.toast(err.message, 5000); }
+      };
+    }
+    el.querySelector('[data-go="learn"]').onclick = () => testout(false);
+    el.querySelector('[data-go="test"]').onclick = () => testout(true);
+    el.querySelector('[data-go="learn"]').focus();
+  }
+  async function testout(take) { show(await post("/api/flow/testout", { module: shell.module, topic: P.card.topic, take })); }
+
+  function drawTeach(el, c) {
+    const pred = c.predict && c.predict.question;
+    el.innerHTML = kindLine(pred ? "Predict first" : "Learn", `<span class="pill">${esc(c.topic)}</span>`)
+      + (pred ? `<div class="fl-body fl-pred"></div><textarea class="fl-ta" rows="2" placeholder="Your guess (not marked)"></textarea>
+         <div class="fl-actions"><button class="fl-btn primary" data-go="reveal">Reveal <kbd>Enter</kbd></button></div><div class="fl-after" hidden></div>`
+        : `<div class="fl-after"></div>`);
+    const after = el.querySelector(".fl-after");
+    const teach = () => {
+      after.hidden = false;
+      after.innerHTML = `<div class="fl-body fl-lines"></div><div class="fl-tag"></div>
+        <div class="fl-actions"><button class="fl-btn primary" data-go="cont">Got it <kbd>Enter</kbd></button>
+        <a class="fl-btn" href="#/legacy/note?path=${encodeURIComponent(c.note)}" target="_blank" rel="noopener">Open note</a>
+        <span class="fl-hint"><kbd>/</kbd> ask</span></div>`;
+      renderMd(c.lines.map((l) => (c.lines.length > 1 ? "- " : "") + l).join("\n"), after.querySelector(".fl-lines"));
+      renderMd(c.tag || "", after.querySelector(".fl-tag"));
+      after.querySelector('[data-go="cont"]').onclick = taught;
+      P.enter = taught;
+      after.querySelector('[data-go="cont"]').focus();
+    };
+    if (pred) {
+      renderMd(c.predict.question, el.querySelector(".fl-pred"));
+      const ta = el.querySelector("textarea");
+      const reveal = async () => {
+        el.querySelector('[data-go="reveal"]').closest(".fl-actions").remove();
+        ta.disabled = true;
+        const r = await window.api(`/api/flow/predict?module=${encodeURIComponent(shell.module)}&card_id=${c.card_id}`).catch(() => ({}));
+        if (r.answer) { const d = document.createElement("div"); d.className = "fl-fb"; el.insertBefore(d, after); renderMd(`**Answer:** ${r.answer}`, d); }
+        teach();
+      };
+      P.enter = reveal;
+      el.querySelector('[data-go="reveal"]').onclick = reveal;
+      ta.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); reveal(); } };
+      ta.focus();
+    } else teach();
+  }
+  async function taught() {
+    P.enter = null;
+    show(await post("/api/flow/taught", { module: shell.module, card_id: P.card.card_id }));
+  }
+
+  async function drawCheck(el, c) {
+    const label = c.boss ? `Boss round ${c.boss_i}/${c.boss_n}` : c.mode === "testout" ? `Test-out ${c.testout_i}/3` : c.reask ? "Again, another way" : c.recall ? "Quick recall" : "Check";
+    el.innerHTML = kindLine(label, `<span class="pill">${esc(c.topic)}</span>`) + `<div class="fl-w"></div>
+      <div class="fl-actions"><button class="fl-btn primary" data-go="submit">Check <kbd>Enter</kbd></button>
+      <div class="fl-conf" role="group" aria-label="How sure are you?">sure? ${["guess", "unsure", "sure"].map((x) => `<button data-c="${x}">${x}</button>`).join("")}</div>
+      <span class="fl-hint"><kbd>/</kbd> ask</span></div>`;
+    el.querySelectorAll("[data-c]").forEach((b) => (b.onclick = () => { P.confidence = b.dataset.c; el.querySelectorAll("[data-c]").forEach((x) => x.classList.toggle("on", x === b)); }));
+    const W = await widgetFor(c.type);
+    if (P.card !== c) return;
+    P.widget = W.mount(el.querySelector(".fl-w"), c, {
+      renderMd, module: shell.module, submit, changed: () => {}, draft: P.drafts[c.card_id] || "",
+      saveDraft: (v) => (P.drafts[c.card_id] = v),
+    });
+    el.querySelector('[data-go="submit"]').onclick = submit;
+    P.enter = submit;
+    P.widget.focus();
+  }
+
+  async function submit() {
+    const c = P.card;
+    if (!P.widget || P.phase !== "answer" || !P.widget.ready()) return;
+    P.phase = "sending";
+    const given = P.widget.getAnswer();
+    const seconds = Math.round((performance.now() - P.started) / 100) / 10;
+    const btn = root.querySelector('[data-go="submit"]');
+    if (btn) { btn.setAttribute("aria-disabled", "true"); btn.textContent = "Checking…"; }
+    let out;
+    try {
+      out = await post("/api/flow/answer", { module: shell.module, card_id: c.card_id, answer: given, seconds,
+        confidence: P.confidence, asked: P.asked.has(c.card_id) });
+    } catch (e) { P.phase = "answer"; if (btn) { btn.removeAttribute("aria-disabled"); btn.textContent = "Check"; } return window.toast(e.message, 5000); }
+    delete P.drafts[c.card_id];
+    if (out.error) { window.toast(out.error, 4000); return show(out.next); }
+    P.next = out.next;
+    const fb = out.feedback || {};
+    if (fb.status === "marking") {   // written: the mark comes later; carry straight on
+      trayWait(fb.card_id, c);
+      return show(P.next);
+    }
+    showFeedback(c, fb);
+  }
+
+  function showFeedback(c, fb) {
+    P.phase = "feedback";
+    P.widget?.showResult?.(fb);
+    shell.onMark(fb);
+    const card = root.querySelector(".fl-card");
+    card.querySelector(".fl-actions")?.remove();
+    const box = document.createElement("div");
+    box.className = "fl-fb " + (fb.correct ? "fl-good" : "fl-bad");
+    card.appendChild(box);
+    renderMd(feedbackMd(fb), box);
+    const act = document.createElement("div");
+    act.className = "fl-actions";
+    act.innerHTML = `<button class="fl-btn primary">Next <kbd>Enter</kbd></button>`;
+    card.appendChild(act);
+    const go = () => { P.enter = null; show(P.next); };
+    act.querySelector("button").onclick = go;
+    P.enter = go;
+    act.querySelector("button").focus();
+  }
+
+  function feedbackMd(fb) {
+    const parts = [];
+    if (fb.correct) parts.push(`#### ✓ Right${fb.idea_cleared ? " · idea cleared" : ""}${fb.combo > 1 ? ` · combo ${fb.combo}` : ""}`);
+    else parts.push(fb.score === 1 ? "#### ◐ Partly right" : "#### ✗ Not quite");
+    if (fb.feedback) parts.push(fb.feedback);
+    if (!fb.correct && fb.diagnosis && !/^[a-z0-9-]+$/.test(fb.diagnosis)) parts.push(`**What went wrong:** ${fb.diagnosis}`);
+    else if (!fb.correct && fb.diagnosis) parts.push(`**Misconception:** ${fb.diagnosis.replace(/-/g, " ")}`);
+    if (fb.expected && !fb.correct) parts.push(`**Expected:** ${fb.expected}`);
+    if (fb.explain) parts.push(fb.explain);
+    if (fb.relapse) parts.push("⚠ This mistake had been fixed and has come back.");
+    if (!fb.correct && fb.reteach?.length) parts.push(`<div class="re">\n\n**Another way to see it:**\n\n${fb.reteach.map((l) => (fb.reteach.length > 1 ? "- " : "") + l).join("\n")}\n\n${fb.reteach_tag || ""}\n\n</div>`);
+    if (!fb.correct) parts.push("_A different question on this comes back in a few cards._");
+    return parts.join("\n\n");
+  }
+
+  // marks for written answers, arriving in the background
+  async function trayWait(cardId, c) {
+    const d = document.createElement("details");
+    d.className = "fl-mark fl-wait";
+    d.innerHTML = `<summary>Marking: ${esc(c.prompt.slice(0, 70))}…</summary>`;
+    tray.prepend(d);
+    for (let k = 0; k < 90; k++) {
+      await sleep(k < 10 ? 1500 : 3000);
+      if (P.stopped) return;
+      const r = await window.api(`/api/flow/result/${cardId}`).catch(() => null);
+      if (!r || r.status === "marking") continue;
+      if (r.status === "error") { d.className = "fl-mark fl-bad"; d.querySelector("summary").textContent = "Couldn't mark it: it'll be asked again."; return; }
+      if (r.status === "unknown") { d.remove(); return; }
+      d.className = "fl-mark " + (r.correct ? "fl-good" : "fl-bad");
+      d.querySelector("summary").textContent = `${r.correct ? "✓" : r.score === 1 ? "◐" : "✗"} ${c.prompt.slice(0, 80)}`;
+      const body = document.createElement("div");
+      d.appendChild(body);
+      renderMd(feedbackMd(r), body);
+      while (tray.children.length > 3) tray.lastElementChild.remove();   // the newest three; older ones are in Mistakes
+      shell.onMark(r);
+      setTimeout(() => { if (!d.open) d.remove(); }, r.correct ? 6000 : 45000);
+      return;
+    }
+    d.remove();
+  }
+
+  async function waitThenNext(card) {
+    root.innerHTML = `<div class="fl-card"><div class="fl-body">${esc(card.text || "One moment…")}</div></div>`;
+    await sleep(1500);
+    show(await post("/api/flow/next", { module: shell.module }));
+  }
+
+  function drawCleared(el, c) {
+    el.innerHTML = kindLine("Topic cleared") + `<div class="fl-big"></div>
+      <div class="fl-body">${c.score != null ? `Boss round: <b>${c.score}%</b>. ` : c.boss_best != null ? `Best boss round: <b>${c.boss_best}%</b>. ` : ""}Every idea in this topic is done.</div>
+      <div class="fl-actions">${c.next_topic ? `<button class="fl-btn primary" data-go="next">Next: ${esc(c.next_topic)} <kbd>Enter</kbd></button>` : `<span>That's every topic in this module.</span>`}</div>`;
+    el.querySelector(".fl-big").textContent = c.topic;
+    const go = async () => show(await post("/api/flow/next", { module: shell.module, topic: c.next_topic }));
+    if (c.next_topic) { el.querySelector('[data-go="next"]').onclick = go; P.enter = go; el.querySelector('[data-go="next"]').focus(); }
+    if (c.fresh) shell.celebrate();
+  }
+
+  function drawBossFailed(el, c) {
+    el.innerHTML = kindLine("Boss round") + `<div class="fl-big">${c.score}%: not yet</div>
+      <div class="fl-body">${c.missed} idea${c.missed === 1 ? "" : "s"} go back for another pass, then a new boss round (80% clears the topic).</div>
+      <div class="fl-actions"><button class="fl-btn primary">Carry on <kbd>Enter</kbd></button></div>`;
+    const go = async () => show(await post("/api/flow/next", { module: shell.module }));
+    el.querySelector("button").onclick = go; P.enter = go; el.querySelector("button").focus();
+  }
+
+  return {
+    show,
+    stop() { P.stopped = true; P.enter = null; },
+    async start(topic) { root.innerHTML = `<div class="fl-card"><div class="fl-body">Loading…</div></div>`; show(await post("/api/flow/next", { module: shell.module, topic })); },
+    key(e) {
+      if (e.key === "Enter" && !e.shiftKey && P.enter && !(e.target instanceof HTMLTextAreaElement)) { e.preventDefault(); P.enter(); return true; }
+      if (P.card?.kind === "offer-testout" && e.key.toLowerCase() === "t") { testout(true); return true; }
+      if (P.phase === "answer" && P.widget && P.widget.key(e)) return true;
+      return false;
+    },
+    askOpened() { if (P.card?.kind === "check" && P.phase === "answer") P.asked.add(P.card.card_id); },
+    context() {
+      const c = P.card || {};
+      return { topic: c.topic, note: c.note, kind: c.kind, text: c.kind === "check" ? (c.prompt || c.public?.stem || "") : (c.lines || []).join(" ") };
+    },
+    // J/K: look back at earlier cards (read-only); K returns to the live card
+    backward() { if (P.back < P.history.length) { P.back++; peek(); } },
+    forward() { if (P.back > 0) { P.back--; P.back ? peek() : restore(); } },
+  };
+  function peek() {
+    if (!P.live) P.live = root.firstElementChild;
+    const d = document.createElement("div");
+    d.innerHTML = P.history[P.history.length - P.back];
+    const c = d.firstElementChild;
+    if (!c) return;
+    c.style.opacity = ".75";
+    c.querySelectorAll("button, textarea").forEach((x) => (x.disabled = true));
+    const note = document.createElement("div"); note.className = "fl-tag"; note.textContent = `Earlier card (${P.back} back) · K to go forward`;
+    c.prepend(note);
+    root.replaceChildren(c);
+  }
+  function restore() { if (P.live) { root.replaceChildren(P.live); P.live = null; } }
+}

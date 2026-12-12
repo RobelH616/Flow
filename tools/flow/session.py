@@ -1,0 +1,481 @@
+"""Learn mode: walk every idea of a topic in order, teach -> check, with mastery gating.
+
+Per topic (Progress/flow/learn.json):
+  - start: an optional 3-question test-out (asked cold). All right = every idea cleared, straight to the boss round.
+  - each idea: a teach card, then a check card. Right moves on; wrong names the misconception, re-teaches it from
+    another angle (<= 3 lines) and brings back a DIFFERENT question on that idea 3-5 cards later.
+  - an idea is cleared after 2 right in a row, or 1 when right first time and fast. Adaptive: when recent accuracy is
+    under 75% it always takes 2; over 85%, a first-time right clears even if slow (target 75-85% success).
+  - a topic is cleared when every idea is cleared AND a mixed boss round (3-5 questions, one idea each, interleaved,
+    asked cold) scores >= 80%. Boss answers are drill-weight evidence, so they can open learner/path.py's gate.
+Written answers are graded in the background (grade.py, ~5-20 s); the next card is served at once and the mark
+arrives when it's ready, so there's no waiting between cards.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import random
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+from learner import bank  # noqa: E402
+
+from . import cards, grade, ideas, record  # noqa: E402
+
+STATE = "Progress/flow/learn.json"
+FAST = {"mcq": 25, "written": 60}          # seconds: right AND this quick on the first try clears an idea at once
+LOW, HIGH = 0.75, 0.85                       # target success band
+BOSS_PASS, BOSS_MIN, BOSS_MAX = 0.8, 3, 5
+REASK = (3, 5)                               # a wrong idea comes back this many cards later
+TESTOUT_N = 3
+
+_lock = threading.RLock()
+PENDING: dict[str, dict] = {}                # card_id -> the served card (with its hidden answer), in memory only
+RESULTS: dict[str, dict] = {}                # card_id -> feedback for answers graded in the background
+GRADER = None                                # tests swap in a fake grader (callable(card, answer) -> grade dict)
+RNG = random.Random()
+
+
+# ---------------------------------------------------------------- state
+def _file(vault: Path) -> Path:
+    return vault / STATE
+
+
+def load(vault: Path) -> dict:
+    try:
+        return json.loads(_file(vault).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"version": 1, "modules": {}}
+
+
+def save(vault: Path, st: dict):
+    f = _file(vault)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(f)
+
+
+def _mod(st: dict, module: str) -> dict:
+    return st["modules"].setdefault(module, {"topic": None, "topics": {}, "recent": [], "combo": 0, "best_combo": 0})
+
+
+def _topic(ms: dict, topic: str) -> dict:
+    return ms["topics"].setdefault(topic, {"ideas": {}, "testout": None, "testout_qs": [], "boss": None,
+                                           "boss_best": None, "cleared": None, "requeue": []})
+
+
+def _idea(ts: dict, iid: str) -> dict:
+    return ts["ideas"].setdefault(iid, {"taught": False, "streak": 0, "right": 0, "wrong": 0, "cleared": False,
+                                        "asked": []})
+
+
+def _accuracy(ms: dict) -> float | None:
+    r = ms["recent"][-8:]
+    return sum(r) / len(r) if len(r) >= 4 else None
+
+
+# ---------------------------------------------------------------- reading
+def topics(vault: Path, module: str) -> list[dict]:
+    return ideas.module_ideas(vault, module)
+
+
+def coverage(entry: dict, ts: dict | None) -> list[dict]:
+    out = []
+    for i in entry["ideas"]:
+        s = (ts or {}).get("ideas", {}).get(i["id"], {})
+        state = "done" if s.get("cleared") else ("doing" if s.get("taught") or s.get("asked") else "todo")
+        out.append({"id": i["id"], "label": i["label"], "state": state})
+    return out
+
+
+def overview(vault: Path, module: str) -> dict:
+    with _lock:
+        st = load(vault)
+    ms = st["modules"].get(module) or {"topic": None, "topics": {}, "recent": [], "combo": 0, "best_combo": 0}
+    tl = topics(vault, module)
+    cur = _current(ms, tl)
+    rows = []
+    for e in tl:
+        ts = ms["topics"].get(e["topic"])
+        cov = coverage(e, ts)
+        rows.append({"topic": e["topic"], "lecture": e["lecture"], "note": e["note"], "ideas": len(cov),
+                     "done": sum(1 for c in cov if c["state"] == "done"), "cleared": bool(ts and ts.get("cleared")),
+                     "boss_best": ts.get("boss_best") if ts else None})
+    entry = next((e for e in tl if e["topic"] == cur), None)
+    acc = _accuracy(ms)
+    return {"module": module, "topic": cur, "topics": rows, "combo": ms["combo"], "best_combo": ms["best_combo"],
+            "accuracy": round(100 * acc) if acc is not None else None,
+            "coverage": coverage(entry, ms["topics"].get(cur)) if entry else []}
+
+
+def _current(ms: dict, tl: list[dict]) -> str | None:
+    names = [e["topic"] for e in tl]
+    if ms.get("topic") in names and not (ms["topics"].get(ms["topic"]) or {}).get("cleared"):
+        return ms["topic"]
+    return next((n for n in names if not (ms["topics"].get(n) or {}).get("cleared")), names[0] if names else None)
+
+
+# ---------------------------------------------------------------- serving cards
+def _serve(card: dict, module: str, mode: str, extra: dict | None = None) -> dict:
+    cid = uuid.uuid4().hex[:12]
+    PENDING[cid] = card | {"module": module, "mode": mode, "served": time.time()} | (extra or {})
+    return cards.public(card) | {"card_id": cid, "mode": mode} | {k: v for k, v in (extra or {}).items() if k in ("boss_i", "boss_n", "testout_i")}
+
+
+def _grading(module: str, topic: str) -> set[str]:
+    """Ideas with an answer still being graded (don't ask them again until the mark is in)."""
+    return {p["idea"] for p in PENDING.values() if p.get("module") == module and p.get("topic") == topic and p.get("grading")}
+
+
+def _pick_check(vault: Path, module: str, entry: dict, idea: dict, s: dict, items: list[dict], avoid_last: bool,
+                ts: dict | None = None) -> dict | None:
+    pool = cards.checks_for(vault, module, entry, idea, items)
+    if not pool:
+        return None
+    last = s["asked"][-1] if s["asked"] else None
+    # a bank question can match several ideas: one already asked anywhere in this topic comes last
+    in_topic = {k for x in (ts or {}).get("ideas", {}).values() for k in x.get("asked", [])}
+    fresh = [c for c in pool if c["key"] not in in_topic] or [c for c in pool if c["key"] not in s["asked"]]
+    if fresh:
+        return fresh[0]
+    others = [c for c in pool if c["key"] != last] if avoid_last else pool
+    if not others:
+        return pool[0]
+    # all asked before: the one asked longest ago
+    return min(others, key=lambda c: s["asked"].index(c["key"]) if c["key"] in s["asked"] else -1)
+
+
+def next_card(vault: Path, module: str, topic: str | None = None) -> dict:
+    with _lock:
+        st = load(vault)
+        ms = _mod(st, module)
+        tl = topics(vault, module)
+        if not tl:
+            return {"kind": "empty", "text": f"No topics found for {module}."}
+        names = [e["topic"] for e in tl]
+        cur = topic if topic in names else _current(ms, tl)   # a topic picked by hand opens even if it's cleared
+        ms["topic"] = cur
+        idx = next(k for k, e in enumerate(tl) if e["topic"] == cur)
+        entry = tl[idx]
+        for e in tl[idx: idx + 2]:   # this topic's cards and the next topic's, made ahead in the background
+            cards.ensure_pack(vault, module, e)
+        items = bank.load(vault, module)
+        card = _choose(vault, module, ms, entry, tl, items)
+        save(vault, st)
+        return card
+
+
+def _choose(vault: Path, module: str, ms: dict, entry: dict, tl: list[dict], items: list[dict]) -> dict:
+    topic = entry["topic"]
+    ts = _topic(ms, topic)
+    by_id = {i["id"]: i for i in entry["ideas"]}
+    head = {"topic": topic, "lecture": entry["lecture"], "note": entry["note"], "coverage": coverage(entry, ts),
+            "bank": sum(1 for i in items if topic in i.get("concepts", []))}
+    if ts["cleared"]:
+        nxt = next((e["topic"] for e in tl if not (ms["topics"].get(e["topic"]) or {}).get("cleared")), None)
+        return head | {"kind": "cleared", "next_topic": nxt, "boss_best": ts.get("boss_best")}
+    touched = any(s.get("taught") or s.get("asked") for s in ts["ideas"].values())
+    if ts["testout"] is None and not touched and len(entry["ideas"]) >= 2:
+        return head | {"kind": "offer-testout", "n": TESTOUT_N, "ideas": len(entry["ideas"])}
+    if ts["testout"] == "taking":
+        k = len(ts["testout_qs"])
+        if k < len(ts.get("testout_plan", [])):
+            idea = by_id.get(ts["testout_plan"][k])
+            if idea:
+                s = _idea(ts, idea["id"])
+                c = _pick_check(vault, module, entry, idea, s, items, False, ts)
+                if c:
+                    s["asked"].append(c["key"])
+                    ts["testout_qs"].append({"idea": idea["id"], "right": None})
+                    return head | {"kind": "check"} | _serve(c, module, "testout", {"testout_i": k + 1})
+        if any(q["right"] is None for q in ts["testout_qs"]):
+            return head | {"kind": "wait", "text": "Marking your test-out answers…"}
+        _finish_testout(ts, entry)
+        return _choose(vault, module, ms, entry, tl, items)
+    if ts.get("boss") and not ts["boss"].get("done"):   # a boss round under way carries on
+        return _boss_card(vault, module, ms, ts, entry, tl, items, head)
+    _tick(ts)
+    busy = _grading(module, topic)
+    for r in list(ts["requeue"]):   # wrong ideas coming back with a different question
+        if r["after"] <= 0 and r["idea"] in by_id and r["idea"] not in busy:
+            s = _idea(ts, r["idea"])
+            c = _pick_check(vault, module, entry, by_id[r["idea"]], s, items, True, ts)
+            ts["requeue"].remove(r)
+            if c:
+                s["asked"].append(c["key"])
+                return head | {"kind": "check", "reask": True} | _serve(c, module, "learn", {"retest_of": r.get("mistake", "")})
+    for idea in entry["ideas"]:
+        s = _idea(ts, idea["id"])
+        if s["cleared"] or idea["id"] in busy:
+            continue
+        if not s["taught"]:
+            t = cards.teach_card(vault, module, entry, idea)
+            return head | {"kind": "teach"} | _serve(t, module, "learn")
+        c = _pick_check(vault, module, entry, idea, s, items, False, ts)
+        if not c:   # nothing to ask about this idea: teaching it is all there is
+            s["cleared"] = True
+            continue
+        s["asked"].append(c["key"])
+        return head | {"kind": "check"} | _serve(c, module, "learn")
+    if busy or any(r["idea"] in by_id for r in ts["requeue"]):
+        if busy:   # everything left is being marked: a quick recall of an idea already cleared, rather than a wait
+            for idea in entry["ideas"]:
+                s = _idea(ts, idea["id"])
+                if s["cleared"] and idea["id"] not in busy and s.get("recalled") != len(s["asked"]):
+                    c = _pick_check(vault, module, entry, idea, s, items, True, ts)
+                    if c:
+                        s["asked"].append(c["key"])
+                        s["recalled"] = len(s["asked"])
+                        return head | {"kind": "check", "recall": True} | _serve(c, module, "learn")
+            for idea in entry["ideas"]:   # or another question on an idea whose mark is still out
+                s = _idea(ts, idea["id"])
+                if not s["cleared"] and idea["id"] in busy and len(s["asked"]) < 3:
+                    pool = [c for c in cards.checks_for(vault, module, entry, idea, items) if c["key"] not in s["asked"]]
+                    if pool:
+                        s["asked"].append(pool[0]["key"])
+                        return head | {"kind": "check"} | _serve(pool[0], module, "learn")
+            return head | {"kind": "wait", "text": "Marking your last answer…"}
+        for r in ts["requeue"]:   # only re-asks left: bring them forward
+            r["after"] = 0
+        return _choose(vault, module, ms, entry, tl, items)
+    return _boss_card(vault, module, ms, ts, entry, tl, items, head)
+
+
+def _tick(ts: dict):
+    for r in ts["requeue"]:
+        r["after"] -= 1
+
+
+# ---------------------------------------------------------------- test-out
+def testout(vault: Path, module: str, topic: str, take: bool) -> dict:
+    with _lock:
+        st = load(vault)
+        ms = _mod(st, module)
+        entry = ideas.topic_entry(vault, module, topic)
+        if not entry:
+            return {"error": "no such topic"}
+        ts = _topic(ms, topic)
+        if take:
+            items = bank.load(vault, module)
+            # hardest available check on 3 different ideas, spread over the topic
+            scored = []
+            for k, idea in enumerate(entry["ideas"]):
+                pool = cards.checks_for(vault, module, entry, idea, items)
+                if pool:
+                    best = max(pool, key=lambda c: (c["type"] == "mcq", c.get("difficulty", 2)))
+                    scored.append((best.get("difficulty", 2), k, idea["id"]))
+            pick = sorted(scored, key=lambda x: (-x[0], x[1]))[:TESTOUT_N]
+            ts["testout_plan"] = [iid for _, _, iid in sorted(pick, key=lambda x: x[1])]
+            ts["testout"] = "taking" if ts["testout_plan"] else "skipped"
+            ts["testout_qs"] = []
+        else:
+            ts["testout"] = "skipped"
+        ms["topic"] = topic
+        save(vault, st)
+    return next_card(vault, module)
+
+
+def _finish_testout(ts: dict, entry: dict):
+    qs = ts["testout_qs"]
+    if qs and all(q["right"] for q in qs) and len(qs) >= min(TESTOUT_N, len(entry["ideas"])):
+        ts["testout"] = "passed"
+        for i in entry["ideas"]:
+            s = _idea(ts, i["id"])
+            s["cleared"] = s["taught"] = True
+    else:
+        ts["testout"] = "failed"
+
+
+# ---------------------------------------------------------------- boss round
+def _boss_card(vault, module, ms, ts, entry, tl, items, head) -> dict:
+    b = ts["boss"]
+    if not b or (b.get("done") and b.get("score", 0) < BOSS_PASS):
+        n = max(BOSS_MIN, min(BOSS_MAX, len(entry["ideas"])))
+        order = entry["ideas"][:]
+        RNG.shuffle(order)   # interleaved: not in teaching order
+        plan = []
+        for idea in order:
+            s = _idea(ts, idea["id"])
+            mcqs = [c for c in cards.checks_for(vault, module, entry, idea, items) if c["type"] == "mcq"]
+            c = next((m for m in mcqs if m["key"] not in s["asked"]), None) or _pick_check(vault, module, entry, idea, s, items, True, ts)
+            if c:
+                plan.append({"idea": idea["id"], "card": c})
+            if len(plan) >= n:
+                break
+        if not plan:   # nothing to ask at all: the topic is cleared on teaching alone
+            ts["cleared"] = f"{dt.date.today()}"
+            return _choose(vault, module, ms, entry, tl, items)
+        b = ts["boss"] = {"plan": plan, "i": 0, "marks": [], "done": False}
+    if b["i"] < len(b["plan"]):
+        p = b["plan"][b["i"]]
+        b["i"] += 1
+        s = _idea(ts, p["idea"])
+        s["asked"].append(p["card"]["key"])
+        return head | {"kind": "check", "boss": True} | _serve(p["card"], module, "boss", {"boss_i": b["i"], "boss_n": len(b["plan"])})
+    if len(b["marks"]) < len(b["plan"]):
+        return head | {"kind": "wait", "text": "Marking your boss round…"}
+    score = sum(b["marks"]) / len(b["marks"])
+    b["done"], b["score"] = True, score
+    ts["boss_best"] = max(ts.get("boss_best") or 0, round(100 * score))
+    if score >= BOSS_PASS:
+        ts["cleared"] = f"{dt.date.today()}"
+        nxt = next((e["topic"] for e in tl if not (ms["topics"].get(e["topic"]) or {}).get("cleared")), None)
+        return head | {"kind": "cleared", "fresh": True, "score": round(100 * score), "next_topic": nxt,
+                       "coverage": coverage(entry, ts)}
+    # missed ideas go back to learning; the boss round is set again once they're cleared
+    missed = {p["idea"] for p, ok in zip(b["plan"], b["marks"]) if not ok}
+    for iid in missed:
+        s = _idea(ts, iid)
+        s["cleared"], s["streak"] = False, 0
+    ts["boss"] = None
+    return head | {"kind": "boss-failed", "score": round(100 * score), "missed": len(missed), "coverage": coverage(entry, ts)}
+
+
+# ---------------------------------------------------------------- answering
+def taught(vault: Path, module: str, card_id: str) -> dict:
+    """The student read a teach card (Continue)."""
+    with _lock:
+        p = PENDING.pop(card_id, None)
+        if p and p["type"] == "teach":
+            st = load(vault)
+            s = _idea(_topic(_mod(st, module), p["topic"]), p["idea"])
+            s["taught"] = True
+            save(vault, st)
+    return next_card(vault, module)
+
+
+def answer(vault: Path, module: str, card_id: str, given: str, seconds: float | None = None, confidence: str = "",
+           asked: bool = False) -> dict:
+    """Mark (MCQ now, written in the background), record, update the gating, and return the next card with it."""
+    with _lock:
+        p = PENDING.get(card_id)
+        if not p or p.get("grading") or p.get("answered"):
+            return {"error": "That card has expired: here's the current one.", "next": next_card(vault, module)}
+        p["answered"] = True
+    if p["type"] == "mcq":
+        r = record.mcq(vault, module, p["qid"], given, p["mode"], asked, confidence, seconds, p.get("retest_of", ""))
+        fb = _apply(vault, module, p, r["correct"], seconds, asked,
+                    {"correct": r["correct"], "answer": r["answer"], "explain": r["explain"], "diagnosis": r.get("diagnosis", ""),
+                     "source": r.get("source", {}), "relapse": r.get("relapse", False), "mistake": r.get("mistake", "")})
+        PENDING.pop(card_id, None)
+        return {"feedback": fb, "next": next_card(vault, module)}
+    if p["type"] == "written":
+        with _lock:
+            p["grading"] = True
+        t = threading.Thread(target=_grade_bg, args=(vault, module, card_id, p, given, seconds, confidence, asked), daemon=True)
+        t.start()
+        if GRADER is not None:   # tests: deterministic, wait for the mark
+            t.join()
+            return {"feedback": RESULTS.get(card_id), "next": next_card(vault, module)}
+        return {"feedback": {"status": "marking", "card_id": card_id}, "next": next_card(vault, module)}
+    return {"error": f"Can't answer a {p['type']} card.", "next": next_card(vault, module)}
+
+
+def _grade_bg(vault, module, card_id, p, given, seconds, confidence, asked):
+    t0 = time.time()
+    try:
+        g = (GRADER or grade.grade_written)(p, given)
+    except Exception as e:
+        with _lock:
+            p.pop("grading", None)
+            p.pop("answered", None)
+            RESULTS[card_id] = {"status": "error", "error": f"Couldn't mark it just now ({str(e)[:120]}).",
+                                "expected": p["expected"]}
+            p["grading_failed"] = True
+            PENDING.pop(card_id, None)
+            _unblock(vault, module, p)
+        return
+    rec = record.written(vault, module, p, given, g, p["mode"], asked, confidence, seconds, p.get("retest_of", ""))
+    correct = g["score"] == g["of"]
+    fb = {"status": "done", "correct": correct, "score": g["score"], "of": g["of"], "expected": p["expected"],
+          "feedback": g["feedback"], "missing": g["missing"], "evidence": g["evidence"],
+          "diagnosis": g.get("misconception", ""), "abstain": g.get("abstain", False),
+          "mistake": (rec["mistake"] or {}).get("id", ""), "relapse": (rec["mistake"] or {}).get("relapse", False),
+          "marked_in": round(time.time() - t0, 1), "votes": g.get("votes", 0)}
+    fb = _apply(vault, module, p, correct, seconds, asked, fb)
+    with _lock:
+        RESULTS[card_id] = fb
+        PENDING.pop(card_id, None)
+
+
+def _unblock(vault, module, p):
+    """A grading failure: the answer is not counted either way, and the idea is asked again later."""
+    st = load(vault)
+    ts = _topic(_mod(st, module), p["topic"])
+    if p["mode"] == "testout":
+        for q in ts["testout_qs"]:
+            if q["idea"] == p["idea"] and q["right"] is None:
+                q["right"] = False
+    elif p["mode"] == "boss" and ts.get("boss"):
+        ts["boss"]["marks"].append(False)
+    save(vault, st)
+
+
+def _apply(vault: Path, module: str, p: dict, correct: bool, seconds, asked: bool, fb: dict) -> dict:
+    """Update the idea, combo, accuracy and gating after a mark; add the re-teach to the feedback when wrong."""
+    with _lock:
+        st = load(vault)
+        ms = _mod(st, module)
+        ts = _topic(ms, p["topic"])
+        s = _idea(ts, p["idea"])
+        first = s["right"] + s["wrong"] == 0
+        ms["recent"] = (ms["recent"] + [1 if correct else 0])[-20:]
+        ms["combo"] = ms["combo"] + 1 if correct else 0
+        ms["best_combo"] = max(ms["best_combo"], ms["combo"])
+        acc = _accuracy(ms)
+        if p["mode"] == "testout":
+            for q in ts["testout_qs"]:
+                if q["idea"] == p["idea"] and q["right"] is None:
+                    q["right"] = correct
+                    break
+        if p["mode"] == "boss" and ts.get("boss"):
+            ts["boss"]["marks"].append(bool(correct))
+        if p["mode"] == "boss":   # the boss round decides at its end; mid-round marks don't re-open ideas
+            s["right" if correct else "wrong"] += 1
+        elif correct:
+            s["right"] += 1
+            s["streak"] += 1
+            s["taught"] = True
+            fast = seconds is not None and seconds <= FAST.get(p["type"], 45)
+            quick_ok = (acc is None or acc >= LOW) and (fast or (acc is not None and acc > HIGH))
+            if s["streak"] >= 2 or (first and quick_ok and not asked):
+                s["cleared"] = True
+        else:
+            s["wrong"] += 1
+            s["streak"] = 0
+            s["cleared"] = False
+            if p["mode"] == "learn":
+                ts["requeue"].append({"idea": p["idea"], "after": RNG.randint(*REASK), "mistake": fb.get("mistake", "")})
+        save(vault, st)
+        fb = fb | {"combo": ms["combo"], "idea_cleared": s["cleared"]}
+    if not correct:
+        entry = ideas.topic_entry(vault, module, p["topic"])
+        idea = next((i for i in (entry or {}).get("ideas", []) if i["id"] == p["idea"]), None)
+        if entry and idea:
+            lines, tag = cards.reteach_lines(vault, module, entry, idea)
+            fb |= {"reteach": lines, "reteach_tag": tag}
+    return fb
+
+
+def result(card_id: str) -> dict:
+    with _lock:
+        if card_id in RESULTS:
+            return RESULTS[card_id]
+        if card_id in PENDING and PENDING[card_id].get("grading"):
+            return {"status": "marking"}
+    return {"status": "unknown"}
+
+
+def predict_answer(vault: Path, module: str, card_id: str) -> str:
+    p = PENDING.get(card_id)
+    if not p or p.get("type") != "teach":
+        return ""
+    entry = ideas.topic_entry(vault, module, p["topic"])
+    return cards.predict_answer(vault, module, entry, p["idea"]) if entry else ""

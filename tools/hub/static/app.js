@@ -2907,7 +2907,16 @@ new MutationObserver(() => { if (subTabs && !subTabs.isConnected && !document.bo
 
 async function route() {
   const me = ++alive;
-  const name = (location.hash.replace(/^#\//, "").split("?")[0]) || "home";
+  // Flow is the front page; every old page still opens, also as #/legacy/<page> (Flow -> Settings -> Old pages)
+  const name = (location.hash.replace(/^#\//, "").split("?")[0]).replace(/^legacy\//, "") || "flow";
+  if (name === "flow") {
+    $$("#tabs a").forEach((x) => x.classList.toggle("active", x.dataset.tab === "flow"));
+    subTabs = null; $("#subtabs")?.remove();
+    try { await window.flowReady; if (me === alive) await window.Flow.mount(view); }
+    catch (e) { if (me === alive) view.innerHTML = `<div class="card"><b>Flow couldn't start.</b><pre>${esc(e.message)}</pre></div>`; }
+    return;
+  }
+  window.Flow?.unmount();
   const page = tabOf[name] ?? name;                    // e.g. a single topic belongs to Topics
   const active = groupOf(page) || page;
   $$("#tabs a").forEach((x) => {

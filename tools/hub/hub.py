@@ -51,6 +51,7 @@ import coursework_guard  # noqa: E402  (never help with assessed coursework)
 import mock  # noqa: E402  (instant marking of multiple-choice mocks)
 import readiness  # noqa: E402  (predicted mark, coverage and weak spots per assessment)
 import cram  # noqa: E402  (the cram plan: learn every lecture in parallel, then practise until each exam)
+from flow import session as flow_session  # noqa: E402  (Flow: the one-page learning flow)
 import mock_design  # noqa: E402  (personal mocks: designed from strengths and weaknesses, on Generate only)
 import timelog  # noqa: E402  (study time vs time spent building the hub)
 import projects  # noqa: E402  (the student's own projects in Projects/)
@@ -395,7 +396,7 @@ def slug(s: str, n: int = 60) -> str:
 
 # ---------------------------------------------------------------- jobs
 JOBS: dict[str, dict] = {}
-JOBS_FILE = STATE / "jobs.json"
+JOBS_FILE = STATE / os.environ.get("HUB_JOBS_FILE", "jobs.json")   # the Flow dev hub keeps its own
 JOB_LOGS = STATE / "jobs"
 JOB_LOGS.mkdir(exist_ok=True)
 LOCK = threading.Lock()
@@ -4486,6 +4487,73 @@ def api_upload():
             f.save(inbox / name)
             saved.append(name)
     return jsonify({"saved": saved, "waiting": len(inbox_files())})
+
+
+# ---------------------------------------------------------------- Flow (the one-page learning flow; logic in tools/flow/)
+def flow_modules() -> list[dict]:
+    """Modules Flow can teach, most urgent exam first (dates from Progress/cram.json, then _Overview deadlines)."""
+    cfg = cram.load_settings(VAULT).get("modules", {})
+    today = dt.date.today().isoformat()
+    out = []
+    for m in modules():
+        if not list((VAULT / "Modules" / m["name"] / "Concepts").glob("*.md")):
+            continue
+        c = cfg.get(m["name"], {})
+        exam = str(c.get("real_exam") or c.get("exam") or "")[:10]
+        if not exam:
+            exam = min((str(d.get("date"))[:10] for d in m["deadlines"] if isinstance(d, dict) and str(d.get("date", ""))[:10] >= today),
+                       default="")
+        out.append({"name": m["name"], "exam": exam if exam >= today else "", "enabled": c.get("enabled", True) is not False})
+    out.sort(key=lambda r: (not r["enabled"], not r["exam"], r["exam"] or "9999", r["name"]))
+    return out
+
+
+@app.get("/api/flow/modules")
+def api_flow_modules():
+    mods = flow_modules()
+    return jsonify({"modules": mods, "default": mods[0]["name"] if mods else ""})
+
+
+@app.get("/api/flow/overview")
+def api_flow_overview():
+    return jsonify(flow_session.overview(VAULT, request.args.get("module", "")))
+
+
+@app.post("/api/flow/next")
+def api_flow_next():
+    b = request.get_json(force=True) or {}
+    return jsonify(flow_session.next_card(VAULT, str(b.get("module", "")), b.get("topic") or None))
+
+
+@app.post("/api/flow/taught")
+def api_flow_taught():
+    b = request.get_json(force=True) or {}
+    return jsonify(flow_session.taught(VAULT, str(b.get("module", "")), str(b.get("card_id", ""))))
+
+
+@app.post("/api/flow/testout")
+def api_flow_testout():
+    b = request.get_json(force=True) or {}
+    return jsonify(flow_session.testout(VAULT, str(b.get("module", "")), str(b.get("topic", "")), bool(b.get("take"))))
+
+
+@app.post("/api/flow/answer")
+def api_flow_answer():
+    b = request.get_json(force=True) or {}
+    secs = b.get("seconds")
+    return jsonify(flow_session.answer(VAULT, str(b.get("module", "")), str(b.get("card_id", "")), str(b.get("answer", "")),
+                                       float(secs) if secs not in (None, "") else None, str(b.get("confidence", "")),
+                                       bool(b.get("asked"))))
+
+
+@app.get("/api/flow/result/<card_id>")
+def api_flow_result(card_id):
+    return jsonify(flow_session.result(card_id))
+
+
+@app.get("/api/flow/predict")
+def api_flow_predict():
+    return jsonify({"answer": flow_session.predict_answer(VAULT, request.args.get("module", ""), request.args.get("card_id", ""))})
 
 
 # The tests import this module: they must never pick up (and finish writing) the student's real running jobs

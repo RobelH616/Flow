@@ -1,0 +1,95 @@
+"""Fast grading for written answers: a direct, tool-less Claude call with a JSON schema (the pattern of
+hub.check_spoken), never the slow full tutor job.
+
+Two votes run in parallel on the quick model; if they disagree a third vote on the stronger model decides.
+The standard is the card's expected answer, which was checked word-for-word against a lecture page (or is the
+student's own note text) when the card was made. Empty / "don't know" answers are 0 at once, with no call.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+CLAUDE = shutil.which("claude") or "claude"
+QUICK = os.environ.get("FLOW_GRADE_MODEL", "haiku")
+DECIDER = os.environ.get("FLOW_DECIDE_MODEL", "sonnet")
+
+SCHEMA = {"type": "object", "required": ["score", "abstain", "evidence", "missing", "misconception", "feedback"],
+          "properties": {
+              "score": {"type": "integer", "enum": [0, 1, 2]},
+              "abstain": {"type": "boolean"},
+              "evidence": {"type": "string"},
+              "missing": {"type": "string"},
+              "misconception": {"type": "string"},
+              "feedback": {"type": "string"}}}
+
+SYSTEM = (
+    "You mark ONE short written answer from a university student against the expected answer, which comes from "
+    "their lecture notes and is the standard. Rubric: 2 = every key point is there and nothing said is false "
+    "(wording may differ); 1 = the main idea is right but a key point is missing or vague; 0 = the key point is "
+    "missing, or something false is said. A false statement caps the score at 0 even if other parts are right. "
+    "evidence: quote the exact words from the student's answer that earned or lost the marks. missing: the key "
+    "points left out or got wrong, in a few words. misconception: if they said something false, a short kebab-case "
+    "slug naming the wrong idea (e.g. 'caret-always-anchors'), else ''. feedback: one or two short sentences to "
+    "the student, specific, no praise padding, no follow-up question. abstain: true only if you cannot tell "
+    "whether the answer is right (then score your best guess).")
+
+BLANK = re.compile(r"^\s*(|\?+|idk|i don'?t know|dunno|no idea|not sure|pass|skip|-+)\s*\.?\s*$", re.I)
+
+
+def claude_json(system: str, prompt: str, schema: dict, model: str, timeout: int = 120) -> dict:
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        raise RuntimeError("not run in tests")
+    cmd = [CLAUDE, "-p", "--model", model, "--output-format", "json", "--json-schema", json.dumps(schema),
+           "--system-prompt", system, "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
+           "--no-session-persistence"]
+    r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       timeout=timeout, cwd=tempfile.gettempdir())   # outside the vault: no CLAUDE.md, no skills
+    out = json.loads(r.stdout)
+    if out.get("is_error"):
+        raise RuntimeError((out.get("result") or "Claude error")[:300])
+    data = out.get("structured_output")
+    if data is None:
+        data = json.loads(re.search(r"\{.*\}", out.get("result", ""), re.S).group(0))
+    return data
+
+
+def _prompt(card: dict, answer: str) -> str:
+    pts = "\n".join(f"- {p}" for p in card.get("key_points") or [])
+    return (f"Question: {card['prompt']}\n\nExpected answer (from the lecture notes): {card['expected']}\n"
+            + (f"Key points:\n{pts}\n" if pts else "") + f"\nStudent's answer: {answer}")
+
+
+def grade_written(card: dict, answer: str, caller=None) -> dict:
+    """{score 0-2, of 2, evidence, missing, misconception, feedback, abstain, votes}"""
+    if BLANK.match(answer or ""):
+        return {"score": 0, "of": 2, "evidence": "", "missing": card["expected"], "misconception": "",
+                "feedback": "No answer given: here is what it should say.", "abstain": False, "votes": 0}
+    call = caller or claude_json
+    prompt = _prompt(card, answer)
+    with ThreadPoolExecutor(2) as ex:
+        futs = [ex.submit(call, SYSTEM, prompt, SCHEMA, QUICK) for _ in range(2)]
+        votes = []
+        for f in futs:
+            try:
+                votes.append(f.result())
+            except Exception:   # one vote failing still leaves the other
+                pass
+    if len(votes) == 2 and votes[0]["score"] == votes[1]["score"] and not any(v.get("abstain") for v in votes):
+        best = votes[0]
+    else:
+        try:
+            best = call(SYSTEM, prompt, SCHEMA, DECIDER)
+            votes.append(best)
+        except Exception:
+            if not votes:
+                raise
+            best = min(votes, key=lambda v: v["score"])   # can't decide: the stricter mark
+    return {"score": int(best["score"]), "of": 2, "evidence": best.get("evidence", ""), "missing": best.get("missing", ""),
+            "misconception": best.get("misconception", ""), "feedback": best.get("feedback", ""),
+            "abstain": bool(best.get("abstain")), "votes": len(votes)}

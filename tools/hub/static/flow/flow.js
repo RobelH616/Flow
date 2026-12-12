@@ -1,0 +1,192 @@
+// Flow: the one-page learning flow. Slim top bar (mode, module, progress, Find, Settings), one centred card, an Ask
+// drawer under it, and a Settings drawer. Old pages stay reachable at #/legacy/<page> (Settings → Old pages).
+// Keys: 1-4 answer · Enter submit/continue · / Ask · Esc close · J/K back/forward · T switch mode · Ctrl+K Find.
+import { createPlayer } from "./player.js";
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const get = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const set = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+
+const MODES = [["learn", "Learn"], ["review", "Review"], ["cram", "Cram"]];
+// Until Phase 3 builds them into Flow, Review and Cram open the pages that do those jobs now.
+const MODE_PAGES = { review: "#/legacy/cards", cram: "#/legacy/cram" };
+const OLD_PAGES = [["home", "Today"], ["topics", "Topics"], ["topic", null], ["drill", "Drill"], ["cards", "Flashcards"],
+  ["session", "Daily session"], ["mistakes", "Mistakes"], ["papers", "Papers"], ["cram", "Cram plan"], ["progress", "Progress"],
+  ["skills", "Skills"], ["tutor", "Tutor"], ["teachback", "Teach-back"], ["notes-sheet", "Notes sheet"], ["slides", "Slides"],
+  ["board", "Whiteboard"], ["code", "Code"], ["schedule", "Schedule"], ["roadmap", "Roadmap"], ["library", "Library"],
+  ["careers", "Careers"]].filter(([, n]) => n);
+
+let current = null;
+
+export async function mountFlow(view) {
+  current?.destroy();
+  document.body.classList.add("flow-on");
+  if (get("flow-theme", "dark") === "light") document.body.classList.add("flow-light");
+  const S = { module: "", modules: [], overview: null, el: view };
+  const { modules, default: dflt } = await window.api("/api/flow/modules");
+  S.modules = modules;
+  S.module = modules.some((m) => m.name === get("flow-module", "")) ? get("flow-module", "") : dflt;
+  view.innerHTML = `<div class="fl">
+    <header class="fl-top">
+      <span class="fl-brand">Flow</span>
+      <div class="fl-modes" role="tablist" aria-label="Mode">${MODES.map(([k, n]) => `<button role="tab" data-mode="${k}" class="${k === "learn" ? "on" : ""}" aria-selected="${k === "learn"}">${n}</button>`).join("")}</div>
+      <select class="fl-mod" aria-label="Module">${modules.map((m) => `<option value="${esc(m.name)}">${esc(m.name)}${m.exam ? ` · exam ${m.exam.slice(5)}` : ""}</option>`).join("")}</select>
+      <div class="fl-stats" aria-live="polite">
+        <span class="fl-stat" title="Ideas cleared in this topic">topic <b class="s-cov">–</b></span>
+        <span class="fl-stat fl-combo" title="Right answers in a row">combo <b class="s-combo">0</b></span>
+        <span class="fl-stat" title="Recent accuracy (aim: 75–85%)">acc <b class="s-acc">–</b></span>
+      </div>
+      <button class="fl-iconbtn" data-act="find" title="Find anything (Ctrl+K)">Find <kbd>Ctrl K</kbd></button>
+      <button class="fl-iconbtn" data-act="settings" title="Settings">Settings</button>
+    </header>
+    <div class="fl-bar" aria-hidden="true"><i class="s-bar" style="width:0"></i></div>
+    <section class="fl-stage">
+      <div class="fl-where"><span class="w-topic"></span><span class="fl-dots" role="img" aria-label="Ideas in this topic"></span></div>
+      <div class="fl-cardroot" style="width:min(720px,100%);display:flex;justify-content:center"></div>
+      <details class="fl-ask"><summary>Ask about this card <kbd>/</kbd></summary><div class="fl-askbox"></div></details>
+    </section>
+  </div>`;
+  let alive = true;   // async replies that arrive after leaving Flow must not touch the next page
+  const $ = (s) => (alive && view.querySelector(s)) || document.createElement("div");
+  $(".fl-mod").value = S.module;
+
+  const shell = {
+    get module() { return S.module; },
+    onCard(card) {
+      if (card.coverage) drawCoverage(card);
+      if (card.topic && card.topic !== S.askTopic) resetAsk(card);
+    },
+    onMark(fb) {
+      if (typeof fb.combo === "number") $(".s-combo").textContent = fb.combo;
+      refreshStats();
+    },
+    celebrate() {
+      if (!get("flow-motion", true) || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      const bar = $(".s-bar"); bar.style.background = "var(--f-good)"; setTimeout(() => (bar.style.background = ""), 1200);
+    },
+  };
+  const player = createPlayer($(".fl-cardroot"), shell);
+
+  function drawCoverage(card) {
+    const cov = card.coverage || [];
+    const done = cov.filter((c) => c.state === "done").length;
+    $(".w-topic").innerHTML = `<a href="#/legacy/topic?path=${encodeURIComponent(card.note || "")}" title="Open the topic page">${esc(card.topic || "")}</a>${card.lecture ? ` · <span>${esc(card.lecture)}</span>` : ""}`;
+    $(".fl-dots").innerHTML = cov.map((c) => `<i class="${c.state}" title="${esc((c.state === "done" ? "✓ " : c.state === "doing" ? "… " : "○ ") + c.label)}"></i>`).join("");
+    $(".s-cov").textContent = cov.length ? `${done}/${cov.length}` : "–";
+    $(".s-bar").style.width = cov.length ? `${(100 * done) / cov.length}%` : "0";
+  }
+  async function refreshStats() {
+    const o = await window.api(`/api/flow/overview?module=${encodeURIComponent(S.module)}`).catch(() => null);
+    if (!o || !alive) return;
+    S.overview = o;
+    $(".s-combo").textContent = o.combo;
+    $(".s-acc").textContent = o.accuracy == null ? "–" : o.accuracy + "%";
+  }
+
+  // Ask drawer: the topic's tutor (same thread and saving as the topic page's panel), told which card is showing
+  function resetAsk(card) {
+    S.askTopic = card.topic;
+    const box = $(".fl-askbox");
+    box.dataset.ready = "";
+    box.innerHTML = "";
+    $(".fl-ask").open = false;
+  }
+  $(".fl-ask").addEventListener("toggle", () => {
+    const d = $(".fl-ask");
+    if (!d.open) return;
+    player.askOpened();
+    const box = $(".fl-askbox");
+    if (box.dataset.ready) return box.querySelector("textarea")?.focus();
+    box.dataset.ready = "1";
+    const ctx = player.context();
+    window.chatPanel(box, {
+      key: "topic:" + (ctx.note || ctx.topic), mode: "auto", module: S.module, topic: ctx.note || "", fold: true,
+      placeholder: "Ask about this card…",
+      about: async () => {
+        const c = player.context();
+        return `The student is in Flow (the hub's learning flow) on the topic "${c.topic}" (${c.note}, ${S.module}), looking at a ${c.kind} card: "${(c.text || "").slice(0, 400)}". `
+          + "Answer briefly. If it is a check question they haven't answered yet, give a HINT first (one or two lines, no answer); give the full answer only if they ask again. "
+          + "Check course facts with ask_course.py and tag sources as usual.\n\n";
+      },
+    }).then(() => box.querySelector("textarea")?.focus());
+  });
+
+  // Settings drawer
+  const shade = document.createElement("div");
+  const drawer = document.createElement("aside");
+  drawer.className = "fl-drawer"; drawer.setAttribute("aria-label", "Settings");
+  drawer.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center"><b>Settings</b><button class="fl-iconbtn" data-x>Close <kbd>Esc</kbd></button></div>
+    <h3>Look and feel</h3>
+    <label><input type="checkbox" data-s="light"> Light theme</label>
+    <label><input type="checkbox" data-s="motion"> Motion and celebrations</label>
+    <h3>This topic</h3><ul class="fl-cov"></ul>
+    <h3>Materials and jobs</h3>
+    <ul><li><a href="#/legacy/home">Course material, sign-in and inbox (Today page)</a></li><li><a href="#/legacy/activity">Running jobs</a></li>
+    <li><a href="#/legacy/usage">Claude usage</a></li><li><a href="#/legacy/health">Vault health</a></li></ul>
+    <h3>Old pages</h3><ul>${OLD_PAGES.map(([k, n]) => `<li><a href="#/legacy/${k}">${n}</a></li>`).join("")}</ul>`;
+  const openSettings = (on) => {
+    drawer.classList.toggle("open", on);
+    if (on) {
+      shade.className = "fl-shade"; document.body.appendChild(shade);
+      drawer.querySelector('[data-s="light"]').checked = document.body.classList.contains("flow-light");
+      drawer.querySelector('[data-s="motion"]').checked = get("flow-motion", true);
+      const cov = (S.overview?.coverage) || [];
+      drawer.querySelector(".fl-cov").innerHTML = cov.map((c) => `<li><span>${c.state === "done" ? "✓" : c.state === "doing" ? "◐" : "○"}</span><span>${window.marked.parseInline(esc(c.label))}</span></li>`).join("") || "<li>–</li>";
+      drawer.querySelector("[data-x]").focus();
+    } else shade.remove();
+  };
+  document.body.appendChild(drawer);
+  shade.onclick = () => openSettings(false);
+  drawer.querySelector("[data-x]").onclick = () => openSettings(false);
+  drawer.querySelector('[data-s="light"]').onchange = (e) => { document.body.classList.toggle("flow-light", e.target.checked); set("flow-theme", e.target.checked ? "light" : "dark"); };
+  drawer.querySelector('[data-s="motion"]').onchange = (e) => set("flow-motion", e.target.checked);
+  drawer.querySelectorAll("a").forEach((a) => a.addEventListener("click", () => openSettings(false)));
+
+  // top bar
+  view.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => setMode(b.dataset.mode)));
+  function setMode(m) {
+    if (MODE_PAGES[m]) { location.hash = MODE_PAGES[m]; return; }
+  }
+  $(".fl-mod").onchange = (e) => { S.module = e.target.value; set("flow-module", S.module); refreshStats(); player.start(); };
+  view.querySelector('[data-act="find"]').onclick = () => window.openFind();
+  view.querySelector('[data-act="settings"]').onclick = () => openSettings(true);
+
+  // keyboard
+  const onKey = (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const typing = e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement;
+    if (e.key === "Escape") {
+      if (drawer.classList.contains("open")) return openSettings(false);
+      if ($(".fl-ask").open) { $(".fl-ask").open = false; return; }
+      return;
+    }
+    if (drawer.classList.contains("open")) return;
+    if (!typing && e.key === "/") { e.preventDefault(); $(".fl-ask").open = true; return; }
+    if (typing && !e.target.closest(".fl-cardroot")) return;   // typing in Ask: keys are text, not answers
+    if (player.key(e)) return;
+    if (typing) return;
+    const k = e.key.toLowerCase();
+    if (k === "j") player.backward();
+    else if (k === "k") player.forward();
+    else if (k === "t") { const i = MODES.findIndex(([m]) => m === "learn"); setMode(MODES[(i + 1) % MODES.length][0]); }
+  };
+  document.addEventListener("keydown", onKey);
+
+  current = {
+    destroy() {
+      alive = false;
+      player.stop();
+      document.removeEventListener("keydown", onKey);
+      drawer.remove(); shade.remove();
+      document.querySelector(".fl-tray")?.remove();
+      document.body.classList.remove("flow-on", "flow-light");
+    },
+  };
+  refreshStats();
+  await player.start();
+}
+
+export function unmountFlow() { current?.destroy(); current = null; }
+
+window.Flow = { mount: mountFlow, unmount: unmountFlow };
+window.flowResolve?.();
