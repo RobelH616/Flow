@@ -128,5 +128,19 @@ def from_mistakes(vault: Path) -> list[Evidence]:
     return out
 
 
+def from_flow_ideas(vault: Path) -> list[Evidence]:
+    """Flow's idea reviews (Progress/flow/idea_reviews.jsonl) count like flashcards. A review whose answer already
+    wrote a results.jsonl row (`logged`) is skipped, so one answer never counts twice."""
+    out = []
+    for r in _jsonl(vault / "Progress" / "flow" / "idea_reviews.jsonl"):
+        when = _when(r.get("ts", ""))
+        if not when or r.get("logged") or r.get("grade") not in CARD_SCORE or not r.get("topic"):
+            continue
+        out.append(Evidence(r["topic"], when, CARD_SCORE[r["grade"]], WEIGHTS["card"], "card", "Flow idea review",
+                            r.get("module", "")))
+    return out
+
+
 def load(vault: Path) -> list[Evidence]:
-    return sorted(from_results(vault) + from_cards(vault) + from_mistakes(vault), key=lambda e: e.when)
+    return sorted(from_results(vault) + from_cards(vault) + from_mistakes(vault) + from_flow_ideas(vault),
+                  key=lambda e: e.when)

@@ -49,10 +49,11 @@ def mcq(vault: Path, module: str, qid: str, choice: str, mode: str, asked: bool 
 
 
 def written(vault: Path, module: str, card: dict, answer: str, g: dict, mode: str, asked: bool = False,
-            confidence: str = "", seconds: float | None = None, retest_of: str = "") -> dict:
-    """Log a graded written answer (g from grade.grade_written). Returns {row, mistake}."""
+            confidence: str = "", seconds: float | None = None, retest_of: str = "", log_row: bool = True) -> dict:
+    """Log a graded written answer (g from grade.grade_written). Returns {row, mistake}.
+    log_row=False: the answer's evidence goes in another log (a Flow idea review), so no results.jsonl row."""
     source, recall, check = how(mode, asked)
-    row = results.add(vault, f"Flow: {card['prompt'][:90]}", [card["topic"]], TYPE_MAP[card["type"]], g["score"], g["of"],
+    row = None if not log_row else results.add(vault, f"Flow: {card['prompt'][:90]}", [card["topic"]], TYPE_MAP[card["type"]], g["score"], g["of"],
                       module=module, source=source, confidence=confidence if confidence in results.CONFIDENCE else "",
                       seconds=seconds, recall=recall, check=check)
     m = None

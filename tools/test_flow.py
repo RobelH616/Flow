@@ -387,3 +387,88 @@ def test_recording_a_mistake_keeps_the_cached_cards(tmp_path):
     assert ideas.module_ideas(v, M)[0]["hash"] == entry["hash"]
     note.write_text(note.read_text(encoding="utf-8").replace("Anchors the match", "Pins the match"), encoding="utf-8")
     assert ideas.module_ideas(v, M)[0]["hash"] != entry["hash"]     # a real content change does count
+
+
+# ---------------------------------------------------------------- Review mode (phase 3)
+def _clear_first_topic(v):
+    card = session.next_card(v, M)
+    _, end = _walk(v, card, right_answer)
+    assert end["kind"] == "cleared"
+
+
+def test_grade_from_correctness_and_time():
+    from flow import idea_srs
+    assert idea_srs.grade_for(False, 3, "mcq") == "again"
+    assert idea_srs.grade_for(True, 5, "mcq") == "easy"
+    assert idea_srs.grade_for(True, 30, "mcq") == "good"
+    assert idea_srs.grade_for(True, 200, "written") == "hard"
+
+
+def test_cleared_ideas_enter_the_schedule_and_come_back_due(tmp_path):
+    import datetime as dt
+    from flow import idea_srs, review
+    v = make_vault(tmp_path)
+    _clear_first_topic(v)
+    sched = idea_srs.Ideas(v)
+    entry = ideas.module_ideas(v, M)[0]
+    assert all(sched.has(i["id"]) for i in entry["ideas"])
+    assert not sched.due(M)                       # just learnt: not due today
+    later = lambda: dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=40)   # noqa: E731
+    assert len(idea_srs.Ideas(v, now=later).due(M)) == len(entry["ideas"])
+    # the learner model doesn't count the clearing twice (it was already a logged answer)
+    assert not events.from_flow_ideas(v)
+
+
+def test_review_queue_interleaves_and_records_each_kind_once(tmp_path, monkeypatch):
+    import datetime as dt
+    from flow import idea_srs, review
+    v = make_vault(tmp_path)
+    _clear_first_topic(v)
+    # an open mistake due a retest, in another topic
+    mistakes.add(v, "Capture Groups", "What does \1 refer to?", "the first char", "the first group's text", "concept",
+                 source="test", module=M)
+    later = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=40)
+    monkeypatch.setattr(review, "CLOCK", lambda: later)
+    review.QUEUES.clear()
+    s = session.review_start(v, M)
+    assert s["kinds"].get("idea") and s["kinds"].get("mistake")
+    rows_before = len(results.load(v))
+    card, kinds = session.review_next(v, M), []
+    for _ in range(40):
+        if card["kind"] == "review-done":
+            break
+        assert "expected" not in card and "srs_card" not in card and "qid" not in card
+        kinds.append(session.PENDING[card["card_id"]]["review_kind"])
+        card = session.answer(v, M, card["card_id"], right_answer(card), seconds=5)["next"]
+    assert card["kind"] == "review-done" and card["summary"]["done"] == len(kinds)
+    assert kinds[:2] != ["idea", "idea"] or "mistake" not in kinds[2:]   # interleaved, not in blocks
+    rev = idea_srs.reviews(v)
+    assert any(r["grade"] == "easy" for r in rev)                       # fast and right
+    rows = results.load(v)[rows_before:]
+    assert all(r["source"] == "flow-review" and r["check"] == "retest" for r in rows)
+    # each written idea review is counted by the idea log only, each MCQ by results.jsonl only
+    written_ideas = sum(1 for r in rev if not r["logged"] and not r["review_id"].startswith("cleared-"))
+    assert len(events.from_flow_ideas(v)) == written_ideas
+    m = next(x for x in mistakes.load(v) if x["concept"] == "Capture Groups")
+    assert m["retests"]
+
+
+def test_due_flashcards_are_reviewed_through_the_deck(tmp_path, monkeypatch):
+    import datetime as dt
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "hub"))
+    import srs
+    from flow import review
+    v = make_vault(tmp_path)
+    d = srs.Deck(v)
+    c = next(x for x in d.scan() if x["module"] == M)
+    d.review(c, "good", "r1")
+    later = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=60)
+    monkeypatch.setattr(review, "CLOCK", lambda: later)
+    review.QUEUES.clear()
+    card = session.review_next(v, M)
+    assert session.PENDING[card["card_id"]]["review_kind"] == "card" and card["type"] == "written"
+    out = session.answer(v, M, card["card_id"], "the dollar sign", seconds=10)
+    assert out["feedback"]["fsrs_grade"] == "easy"
+    log = [json.loads(x) for x in (v / "Progress" / "flashcards" / "reviews.jsonl").read_text().splitlines()]
+    assert len([e for e in log if e["type"] == "review"]) == 2
+    assert not results.load(v)                    # flashcards reach the model through their own log

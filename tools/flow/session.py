@@ -26,7 +26,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 from learner import bank  # noqa: E402
 
-from . import cards, grade, ideas, record  # noqa: E402
+from . import cards, grade, ideas, record, review  # noqa: E402
 
 STATE = "Progress/flow/learn.json"
 FAST = {"mcq": 25, "written": 60}          # seconds: right AND this quick on the first try clears an idea at once
@@ -357,8 +357,11 @@ def answer(vault: Path, module: str, card_id: str, given: str, seconds: float | 
     with _lock:
         p = PENDING.get(card_id)
         if not p or p.get("grading") or p.get("answered"):
-            return {"error": "That card has expired: here's the current one.", "next": next_card(vault, module)}
+            nxt = review_next(vault, (p or {}).get("queue", module)) if module == "*" or (p or {}).get("mode") == "review" else next_card(vault, module)
+            return {"error": "That card has expired: here's the current one.", "next": nxt}
         p["answered"] = True
+    if p["mode"] == "review":
+        return _review_answer(vault, module, card_id, p, given, seconds, confidence, asked)
     if p["type"] == "mcq":
         r = record.mcq(vault, module, p["qid"], given, p["mode"], asked, confidence, seconds, p.get("retest_of", ""))
         fb = _apply(vault, module, p, r["correct"], seconds, asked,
@@ -455,6 +458,10 @@ def _apply(vault: Path, module: str, p: dict, correct: bool, seconds, asked: boo
                 ts["requeue"].append({"idea": p["idea"], "after": RNG.randint(*REASK), "mistake": fb.get("mistake", "")})
         save(vault, st)
         fb = fb | {"combo": ms["combo"], "idea_cleared": s["cleared"]}
+        try:
+            review.sync_cleared(vault, st, module)
+        except Exception as e:   # the schedule must never break Learn
+            print("flow: idea schedule:", e)
     if not correct:
         entry = ideas.topic_entry(vault, module, p["topic"])
         idea = next((i for i in (entry or {}).get("ideas", []) if i["id"] == p["idea"]), None)
@@ -479,3 +486,62 @@ def predict_answer(vault: Path, module: str, card_id: str) -> str:
         return ""
     entry = ideas.topic_entry(vault, module, p["topic"])
     return cards.predict_answer(vault, module, entry, p["idea"]) if entry else ""
+
+
+# ---------------------------------------------------------------- Review mode
+def review_start(vault: Path, module: str = "*") -> dict:
+    return review.start(vault, module or "*")
+
+
+def review_next(vault: Path, module: str = "*") -> dict:
+    module = module or "*"
+    c = review.next_item(vault, module)
+    if c is None:
+        return {"kind": "review-done", "summary": review.summary(module)}
+    c = c | {"kind": "check"}
+    return _serve(c, c["item_module"], "review", {"queue": module}) | {"summary": review.summary(module)}
+
+
+def _review_answer(vault, module, card_id, p, given, seconds, confidence, asked):
+    queue = p.get("queue", "*")
+    m = p["item_module"]
+    rk = p.get("review_kind")
+    if p["type"] == "mcq":
+        r = record.mcq(vault, m, p["qid"], given, "review", asked, confidence, seconds, p.get("retest_of", ""))
+        fb = {"correct": r["correct"], "answer": r["answer"], "explain": r["explain"], "diagnosis": r.get("diagnosis", ""),
+              "source": r.get("source", {}), "relapse": r.get("relapse", False), "mistake": r.get("mistake", "")}
+        fb |= review.after(vault, queue, p, r["correct"], seconds, logged=True)
+        PENDING.pop(card_id, None)
+        return {"feedback": fb, "next": review_next(vault, queue)}
+
+    def work():
+        t0 = time.time()
+        try:
+            g = (GRADER or grade.grade_written)(p, given)
+        except Exception as e:
+            with _lock:
+                RESULTS[card_id] = {"status": "error", "error": f"Couldn't mark it just now ({str(e)[:120]}).",
+                                    "expected": p["expected"]}
+                PENDING.pop(card_id, None)
+            return
+        correct = g["score"] == g["of"]
+        rec = {"mistake": None}
+        if rk != "card":   # flashcards: Deck.review + card_miss in review.after, as on the Cards page
+            rec = record.written(vault, m, p, given, g, "review", asked, confidence, seconds, p.get("retest_of", ""),
+                                 log_row=rk != "idea")
+        fb = {"status": "done", "correct": correct, "score": g["score"], "of": g["of"], "expected": p["expected"],
+              "feedback": g["feedback"], "missing": g["missing"], "diagnosis": g.get("misconception", ""),
+              "mistake": (rec["mistake"] or {}).get("id", ""), "marked_in": round(time.time() - t0, 1)}
+        fb |= review.after(vault, queue, p, correct, seconds, logged=rk != "idea")
+        with _lock:
+            RESULTS[card_id] = fb
+            PENDING.pop(card_id, None)
+
+    with _lock:
+        p["grading"] = True
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    if GRADER is not None:
+        t.join()
+        return {"feedback": RESULTS.get(card_id), "next": review_next(vault, queue)}
+    return {"feedback": {"status": "marking", "card_id": card_id}, "next": review_next(vault, queue)}

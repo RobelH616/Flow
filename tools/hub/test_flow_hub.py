@@ -43,3 +43,13 @@ def test_flow_routes(tmp_path, monkeypatch):
     rows = [json.loads(x) for x in (tmp_path / "Progress" / "results.jsonl").read_text(encoding="utf-8").splitlines()]
     assert rows[-1]["source"] == "flow-learn" and rows[-1]["confidence"] == "sure"
     assert client.get("/api/flow/result/none").get_json()["status"] == "unknown"
+
+
+def test_review_routes_with_nothing_due(tmp_path, monkeypatch):
+    from flow import review
+    monkeypatch.setattr(hub, "VAULT", tmp_path)
+    tf.make_vault(tmp_path)
+    review.QUEUES.clear()
+    s = client.post("/api/flow/review/start", json={"module": "*"}).get_json()
+    assert s["total"] == 0
+    assert client.post("/api/flow/review/next", json={"module": "*"}).get_json()["kind"] == "review-done"

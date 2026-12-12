@@ -8,8 +8,8 @@ const get = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; }
 const set = (k, v) => localStorage.setItem(k, JSON.stringify(v));
 
 const MODES = [["learn", "Learn"], ["review", "Review"], ["cram", "Cram"]];
-// Until Phase 3 builds them into Flow, Review and Cram open the pages that do those jobs now.
-const MODE_PAGES = { review: "#/legacy/cards", cram: "#/legacy/cram" };
+// Cram opens the page that does that job until it's built into Flow.
+const MODE_PAGES = { cram: "#/legacy/cram" };
 const OLD_PAGES = [["home", "Today"], ["topics", "Topics"], ["topic", null], ["drill", "Drill"], ["cards", "Flashcards"],
   ["session", "Daily session"], ["mistakes", "Mistakes"], ["papers", "Papers"], ["cram", "Cram plan"], ["progress", "Progress"],
   ["skills", "Skills"], ["tutor", "Tutor"], ["teachback", "Teach-back"], ["notes-sheet", "Notes sheet"], ["slides", "Slides"],
@@ -22,7 +22,7 @@ export async function mountFlow(view) {
   current?.destroy();
   document.body.classList.add("flow-on");
   if (get("flow-theme", "dark") === "light") document.body.classList.add("flow-light");
-  const S = { module: "", modules: [], overview: null, el: view };
+  const S = { module: "", modules: [], overview: null, el: view, mode: "learn" };
   const { modules, default: dflt } = await window.api("/api/flow/modules");
   S.modules = modules;
   S.module = modules.some((m) => m.name === get("flow-module", "")) ? get("flow-module", "") : dflt;
@@ -52,8 +52,11 @@ export async function mountFlow(view) {
 
   const shell = {
     get module() { return S.module; },
+    get mode() { return S.mode; },
+    setMode: (m) => setMode(m),
     onCard(card) {
       if (card.coverage) drawCoverage(card);
+      else if (S.mode === "review") drawReview(card);
       if (card.topic && card.topic !== S.askTopic) resetAsk(card);
     },
     onMark(fb) {
@@ -74,6 +77,15 @@ export async function mountFlow(view) {
     $(".fl-dots").innerHTML = cov.map((c) => `<i class="${c.state}" title="${esc((c.state === "done" ? "✓ " : c.state === "doing" ? "… " : "○ ") + c.label)}"></i>`).join("");
     $(".s-cov").textContent = cov.length ? `${done}/${cov.length}` : "–";
     $(".s-bar").style.width = cov.length ? `${(100 * done) / cov.length}%` : "0";
+  }
+  function drawReview(card) {
+    const s = card.summary || {};
+    const k = s.kinds || {};
+    const parts = [["card", "flashcards"], ["idea", "ideas"], ["mistake", "mistakes"], ["retest", "re-checks"]].filter(([x]) => k[x]).map(([x, n]) => `${k[x]} ${n}`);
+    $(".w-topic").innerHTML = `Review · all modules${parts.length ? ` · ${esc(parts.join(", "))}` : ""}`;
+    $(".fl-dots").innerHTML = "";
+    $(".s-cov").textContent = s.total ? `${s.total - s.left}/${s.total}` : "–";
+    $(".s-bar").style.width = s.total ? `${(100 * (s.total - s.left)) / s.total}%` : "0";
   }
   async function refreshStats() {
     const o = await window.api(`/api/flow/overview?module=${encodeURIComponent(S.module)}`).catch(() => null);
@@ -146,6 +158,12 @@ export async function mountFlow(view) {
   view.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => setMode(b.dataset.mode)));
   function setMode(m) {
     if (MODE_PAGES[m]) { location.hash = MODE_PAGES[m]; return; }
+    if (m === S.mode) return;
+    S.mode = m;
+    view.querySelectorAll("[data-mode]").forEach((b) => { b.classList.toggle("on", b.dataset.mode === m); b.setAttribute("aria-selected", String(b.dataset.mode === m)); });
+    $(".fl-mod").disabled = m === "review";
+    $(".fl-dots").innerHTML = "";
+    player.start();
   }
   $(".fl-mod").onchange = (e) => { S.module = e.target.value; set("flow-module", S.module); refreshStats(); player.start(); };
   view.querySelector('[data-act="find"]').onclick = () => window.openFind();
@@ -168,7 +186,7 @@ export async function mountFlow(view) {
     const k = e.key.toLowerCase();
     if (k === "j") player.backward();
     else if (k === "k") player.forward();
-    else if (k === "t") { const i = MODES.findIndex(([m]) => m === "learn"); setMode(MODES[(i + 1) % MODES.length][0]); }
+    else if (k === "t") { const i = MODES.findIndex(([m]) => m === S.mode); setMode(MODES[(i + 1) % MODES.length][0]); }
   };
   document.addEventListener("keydown", onKey);
 

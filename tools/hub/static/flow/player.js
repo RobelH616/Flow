@@ -18,9 +18,15 @@ export function createPlayer(root, shell) {
   document.body.appendChild(tray);
 
   const renderMd = (md, el) => window.renderMd(md, el);
+  const review = () => shell.mode === "review";
+  const qmod = () => (review() ? "*" : shell.module);   // Review is one queue across every module
+  const REVIEW_LABEL = { card: "Flashcard", idea: "Due for review", mistake: "Mistake retest", retest: "Review" };
 
   async function show(card) {
     if (!card || P.stopped) return;
+    // a reply that arrives after switching mode belongs to the other mode: drop it
+    const isReview = card.mode === "review" || card.kind === "review-done";
+    if (isReview !== review()) return;
     if (P.card && P.card.kind !== "wait") { P.history.push(root.querySelector(".fl-card")?.outerHTML || ""); P.history = P.history.slice(-30); }
     P.back = 0; P.live = null;
     P.card = card; P.next = null; P.widget = null; P.phase = "answer"; P.confidence = "";
@@ -37,6 +43,7 @@ export function createPlayer(root, shell) {
     if (k === "check") return drawCheck(el, card);
     if (k === "cleared") return drawCleared(el, card);
     if (k === "boss-failed") return drawBossFailed(el, card);
+    if (k === "review-done") return drawReviewDone(el, card);
     el.innerHTML = `<div class="fl-body">${esc(card.text || card.error || "Nothing to show.")}</div>`;
   }
 
@@ -107,7 +114,7 @@ export function createPlayer(root, shell) {
   }
 
   async function drawCheck(el, c) {
-    const label = c.boss ? `Boss round ${c.boss_i}/${c.boss_n}` : c.mode === "testout" ? `Test-out ${c.testout_i}/3` : c.reask ? "Again, another way" : c.recall ? "Quick recall" : "Check";
+    const label = c.mode === "review" ? `${REVIEW_LABEL[c.review_kind] || "Review"}${c.summary ? ` · ${c.summary.total - c.summary.left}/${c.summary.total}` : ""}` : c.boss ? `Boss round ${c.boss_i}/${c.boss_n}` : c.mode === "testout" ? `Test-out ${c.testout_i}/3` : c.reask ? "Again, another way" : c.recall ? "Quick recall" : "Check";
     el.innerHTML = kindLine(label, `<span class="pill">${esc(c.topic)}</span>`) + `<div class="fl-w"></div>
       <div class="fl-actions"><button class="fl-btn primary" data-go="submit">Check <kbd>Enter</kbd></button>
       <div class="fl-conf" role="group" aria-label="How sure are you?">sure? ${["guess", "unsure", "sure"].map((x) => `<button data-c="${x}">${x}</button>`).join("")}</div>
@@ -134,7 +141,7 @@ export function createPlayer(root, shell) {
     if (btn) { btn.setAttribute("aria-disabled", "true"); btn.textContent = "Checking…"; }
     let out;
     try {
-      out = await post("/api/flow/answer", { module: shell.module, card_id: c.card_id, answer: given, seconds,
+      out = await post("/api/flow/answer", { module: qmod(), card_id: c.card_id, answer: given, seconds,
         confidence: P.confidence, asked: P.asked.has(c.card_id) });
     } catch (e) { P.phase = "answer"; if (btn) { btn.removeAttribute("aria-disabled"); btn.textContent = "Check"; } return window.toast(e.message, 5000); }
     delete P.drafts[c.card_id];
@@ -179,7 +186,9 @@ export function createPlayer(root, shell) {
     if (fb.explain) parts.push(fb.explain);
     if (fb.relapse) parts.push("⚠ This mistake had been fixed and has come back.");
     if (!fb.correct && fb.reteach?.length) parts.push(`<div class="re">\n\n**Another way to see it:**\n\n${fb.reteach.map((l) => (fb.reteach.length > 1 ? "- " : "") + l).join("\n")}\n\n${fb.reteach_tag || ""}\n\n</div>`);
-    if (!fb.correct) parts.push("_A different question on this comes back in a few cards._");
+    if (fb.fsrs_grade) parts.push(`_Counted as **${fb.fsrs_grade}** (right/wrong and time)${fb.next_due ? `: next review ${fb.next_due}` : ""}._`);
+    else if (fb.retest) parts.push(fb.correct ? "_Retest recorded. A mistake counts as fixed after right answers on two separate days._" : "_Retest recorded: this one stays on your list._");
+    else if (!fb.correct && shell.mode !== "review") parts.push("_A different question on this comes back in a few cards._");
     return parts.join("\n\n");
   }
 
@@ -225,6 +234,16 @@ export function createPlayer(root, shell) {
     if (c.fresh) shell.celebrate();
   }
 
+  function drawReviewDone(el, c) {
+    const s = c.summary || {};
+    el.innerHTML = kindLine("Review") + `<div class="fl-big">${s.total ? "Review done" : "Nothing due"}</div>
+      <div class="fl-body">${s.total ? `${s.right}/${s.done} right. Everything due today has been seen; the schedule brings each back when it's about to fade.`
+        : "No flashcards, ideas or mistakes are due right now. Learn something new, or come back tomorrow."}</div>
+      <div class="fl-actions"><button class="fl-btn primary">Back to Learn <kbd>Enter</kbd></button></div>`;
+    const go = () => shell.setMode("learn");
+    el.querySelector("button").onclick = go; P.enter = go; el.querySelector("button").focus();
+  }
+
   function drawBossFailed(el, c) {
     el.innerHTML = kindLine("Boss round") + `<div class="fl-big">${c.score}%: not yet</div>
       <div class="fl-body">${c.missed} idea${c.missed === 1 ? "" : "s"} go back for another pass, then a new boss round (80% clears the topic).</div>
@@ -236,7 +255,12 @@ export function createPlayer(root, shell) {
   return {
     show,
     stop() { P.stopped = true; P.enter = null; },
-    async start(topic) { root.innerHTML = `<div class="fl-card"><div class="fl-body">Loading…</div></div>`; show(await post("/api/flow/next", { module: shell.module, topic })); },
+    async start(topic) {
+      root.innerHTML = `<div class="fl-card"><div class="fl-body">Loading…</div></div>`;
+      P.card = null; P.history = [];
+      if (review()) { await post("/api/flow/review/start", { module: "*" }); return show(await post("/api/flow/review/next", { module: "*" })); }
+      show(await post("/api/flow/next", { module: shell.module, topic }));
+    },
     key(e) {
       if (e.key === "Enter" && !e.shiftKey && P.enter && !(e.target instanceof HTMLTextAreaElement)) { e.preventDefault(); P.enter(); return true; }
       if (P.card?.kind === "offer-testout" && e.key.toLowerCase() === "t") { testout(true); return true; }

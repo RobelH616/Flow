@@ -276,5 +276,5 @@ def checks_for(vault: Path, module: str, entry: dict, idea: dict, bank_items: li
 
 def public(card: dict) -> dict:
     """What the page may see before answering: never the expected answer or the bank's answer."""
-    hidden = {"expected", "key_points", "qid"}
+    hidden = {"expected", "key_points", "qid", "srs_card", "idea_meta", "retest_of"}
     return {k: v for k, v in card.items() if k not in hidden}

@@ -4546,6 +4546,19 @@ def api_flow_answer():
                                        bool(b.get("asked"))))
 
 
+@app.post("/api/flow/review/start")
+def api_flow_review_start():
+    """Review: one mixed queue (due flashcards, due ideas, mistakes due a retest, unannounced retests), interleaved."""
+    b = request.get_json(force=True) or {}
+    return jsonify(flow_session.review_start(VAULT, str(b.get("module", "*")) or "*"))
+
+
+@app.post("/api/flow/review/next")
+def api_flow_review_next():
+    b = request.get_json(force=True) or {}
+    return jsonify(flow_session.review_next(VAULT, str(b.get("module", "*")) or "*"))
+
+
 @app.get("/api/flow/result/<card_id>")
 def api_flow_result(card_id):
     return jsonify(flow_session.result(card_id))
