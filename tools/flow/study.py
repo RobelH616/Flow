@@ -25,7 +25,7 @@ sys.path.insert(0, str(TOOLS))
 import note_items  # noqa: E402,F401
 from learner import bank, events, model  # noqa: E402
 
-from . import cards, cram_flow, ideas, planner, record, review, session  # noqa: E402
+from . import cards, cram_flow, explain, ideas, planner, record, review, session  # noqa: E402
 
 STATE = "Progress/flow/study.json"
 MODE_FOR = {"pretest": "testout", "check": "learn", "relearn": "review", "review": "review", "timed": "cram",
@@ -131,18 +131,23 @@ def _head(vault: Path, m: str, topic: str, entry: dict | None, st: dict) -> dict
 def chunks_for(vault: Path, m: str, entry: dict, idea: dict) -> tuple[list[dict], dict]:
     """The idea's explanation in chunks: the verified pack's teach lines (one per chunk, its re-teach lines as the
     'full' chunks), else the note itself (the idea, plus matching worked-example / mistake / exam lines)."""
+    v4 = explain.load_idea(vault, m, entry, idea["id"])
+    if v4:   # the AI explanation written for a beginner (first 3 chunks = the quick pass)
+        out = [c | {"depth": "fast" if k < 3 else "full"} for k, c in enumerate(v4["chunks"])]
+        out += [c | {"depth": "full"} for c in v4["reteach"]]
+        return out, {"status": "ready"}
+    gen = explain.status(vault, m, entry, idea["id"])
+    if gen["status"] == "none":
+        explain.request(vault, m, entry, 0, idea["id"])
+        gen = explain.status(vault, m, entry, idea["id"])
     p = cards.load_pack(vault, m, entry["topic"], entry["hash"]) or {}
     c = (p.get("ideas") or {}).get(idea["id"]) or {}
-    gen = {}
     if c.get("verified") and c.get("teach"):
         ks = ["claim", "example", "why", "trap", "exam"]
         out = [{"k": ks[min(k, 4)], "depth": "fast" if k < 3 else "full", "text": line, "tag": c.get("tag", "")}
                for k, line in enumerate(c["teach"])]
         out += [{"k": "reteach", "depth": "full", "text": line, "tag": c.get("tag", "")} for line in (c.get("reteach") or [])]
         return out, gen
-    status = cards.ensure_pack(vault, m, entry)
-    if status == "making":
-        gen = {"status": "making"}
     tag = f"[from your note: {Path(entry['note']).stem}]"
     out = [{"k": "claim", "depth": "fast", "text": idea["label"], "tag": tag}]
     try:
@@ -317,15 +322,34 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
         if key not in s.setdefault("opened", []):   # a new topic opens with the plan strip
             s["opened"].append(key)
             entry = _entry(vault, m, r["topic"])
+            if entry:
+                explain.request(vault, m, entry, 0, r["iid"])
+                nxt = next((x for x in planner.rank_ideas(vault, m, t) if x["topic"] != r["topic"]), None)
+                ne = _entry(vault, m, nxt["topic"]) if nxt else None
+                if ne:
+                    explain.request(vault, m, ne, 2, nxt["iid"])
             n_left = sum(1 for i in (entry or {}).get("ideas", []) if (st["ideas"].get(i["id"]) or {}).get("state") not in planner.LEARNED)
             return _head(vault, m, r["topic"], entry, st) | {
                 "kind": "topic-start", "minutes": round(n_left * planner.module_plan(vault, m, t)["ewma"]),
                 "ideas_left": n_left, "exam_days": mp["days"], "ready": mp["ready"], "depth": mp["depth"],
                 "warnings": plan["warnings"], "triage": [x for x in plan["triage"] if f"of {planner_short(m)}" in x], "module_share": mp["share"]}
+        if key not in s.setdefault("pretrained", []):   # key words + the question to keep in mind, once per topic
+            entry = _entry(vault, m, r["topic"])
+            tp = explain.load_topic(vault, m, entry) if entry else None
+            if tp and (tp.get("pretrain") or tp.get("prequestion")):
+                s["pretrained"].append(key)
+                return _head(vault, m, r["topic"], entry, st) | {"kind": "pretrain", "terms": tp.get("pretrain") or [],
+                                                                 "prequestion": (tp.get("prequestion") or {}).get("question", "")}
+            gs = explain.status(vault, m, entry, r["iid"]) if entry else {"status": "none"}
+            if gs["status"] in ("making", "queued"):
+                w = _wait(s.setdefault("pre_wait", {}), t, key)
+                if w:
+                    return w
+            s["pretrained"].append(key)
         st["ideas"].setdefault(r["iid"], _idea_rec(m, r["topic"]))
         st["ideas"][r["iid"]]["depth"] = st["ideas"][r["iid"]].get("depth") or mp["depth"]
         s["current"] = {"iid": r["iid"], "module": m, "topic": r["topic"], "phase": "pretest", "chunk": 0,
-                        "full": st["ideas"][r["iid"]].get("full", False)}
+                        "full": st["ideas"][r["iid"]].get("full", False), "group": mp.get("group", 1)}
         c = _continue_idea(vault, st, s, t, items_for=items)
         if c:
             return c
@@ -350,14 +374,45 @@ def _continue_idea(vault: Path, st: dict, s: dict, t: dt.datetime, items_for: li
     sett = planner.settings(vault)["study"]
     if cur["phase"] == "pretest":
         cur["phase"] = "explain"
-        if rec["state"] == "new":
+        if rec["state"] == "new" and cur.get("group", 1) <= 1:
             c = _pretest_card(vault, m, entry, idea, items_for, rec["seen"])
             if c:
                 rec["seen"].append(c["key"])
                 _tick(s, topic)
                 return _serve(c, m, "pretest", head, {"iid": idea["id"], "label": "Before you're taught: a guess"})
+    if cur["phase"] == "explain" and cur.get("group", 1) > 1 and not cur.get("reteach") and not rec.get("full"):
+        if "members" not in cur:   # fast pace: this idea and the next untaught ones of the topic, on one card
+            ids = [i["id"] for i in entry["ideas"]]
+            k = ids.index(idea["id"])
+            mem = [idea["id"]] + [x for x in ids[k + 1:] if (st["ideas"].get(x) or {}).get("state", "new") == "new"
+                                  and not (st["ideas"].get(x) or {}).get("full")][:cur["group"] - 1]
+            cur["members"] = mem
+        if cur.get("chunk", 0) == 0:
+            parts, tag, gen = [], "", {}
+            for x in cur["members"]:
+                ii = _idea(entry, x)
+                ch, g = chunks_for(vault, m, entry, ii)
+                gen = gen or g
+                parts.append(ch[0]["text"] if ch else ii["label"])
+                tag = tag or (ch[0]["tag"] if ch else "")
+                st["ideas"].setdefault(x, _idea_rec(m, topic))
+            text = "\n\n".join(f"- {p}" if not p.lstrip().startswith(("-", "*")) else p for p in parts)
+            card = {"type": "explain", "idea": idea["id"], "topic": topic, "key": f"explain:{idea['id']}:g"}
+            out = session._serve(card | {"engine": "study", "role": "explain"}, m, "learn", {"engine": "study", "role": "explain"})
+            return head | {"kind": "explain", "card_id": out["card_id"], "iid": idea["id"], "chunk": 1, "of": 1, "k": "claim",
+                           "text": text, "tag": tag, "gen": gen, "label": idea["label"], "reteach": False, "mode": "learn",
+                           "group": len(cur["members"])}
+        for x in cur["members"]:
+            r2 = st["ideas"].setdefault(x, _idea_rec(m, topic))
+            if r2["state"] == "new":
+                r2["state"] = "taught"
+        cur["phase"], cur["chunk"] = "check", 0
     if cur["phase"] == "explain":
         chunks, gen = chunks_for(vault, m, entry, idea)
+        if gen.get("status") in ("making", "queued") and cur.get("chunk", 0) == 0:
+            w = _wait(cur, t)
+            if w:
+                return w
         full = cur.get("full") or rec.get("full") or rec.get("depth") == "full"
         show = [c for c in chunks if c["depth"] == "fast"] if not full else chunks
         if cur.get("reteach"):   # after a miss: the full explanation, the parts not shown before first
@@ -389,6 +444,19 @@ def _continue_idea(vault: Path, st: dict, s: dict, t: dt.datetime, items_for: li
                                             "retest_of": cur.get("mistake", "")})
     s["current"] = None
     return None
+
+
+def _wait(holder: dict, t: dt.datetime, key: str = "wait_since") -> dict | None:
+    """A 'writing…' card while an explanation streams in, for at most explain.WAIT_S; then the note is used."""
+    since = holder.get(key)
+    if not since:
+        holder[key] = since = t.isoformat(timespec="seconds")
+    if (t - dt.datetime.fromisoformat(since)).total_seconds() > explain.WAIT_S and not explain.CLOCK_FREE:
+        return None
+    if explain.CLOCK_FREE and holder.get(key + "_n", 0) >= explain.WAIT_POLLS:
+        return None
+    holder[key + "_n"] = holder.get(key + "_n", 0) + 1
+    return {"kind": "wait", "engine": "study", "text": "Writing your explanation… the first one takes about 15 seconds."}
 
 
 def _due(vault: Path, st: dict, s: dict, t: dt.datetime, plan: dict) -> list[dict]:
@@ -656,7 +724,15 @@ def _apply(vault: Path, p: dict, correct: bool, seconds, asked: bool, fb: dict) 
             elif role == "check":
                 if correct and not asked:
                     rec["ok"] += 1
-                if correct and rec["ok"] >= 2:
+                group = cur.get("members") if same else None
+                if correct and group and rec["ok"] >= 1:   # fast pace: the group counts as learned; later days check each
+                    for x in group:
+                        r2 = st["ideas"].get(x)
+                        if r2 and r2["state"] not in planner.LEARNED:
+                            r2.update(state="learned", learned_on=_day(t), relearn=[], depth=r2.get("depth") or "fast")
+                    out["idea_cleared"] = True
+                    s["current"] = None
+                elif correct and rec["ok"] >= 2:
                     rec["state"], rec["learned_on"] = "learned", _day(t)
                     rec["relearn"] = []
                     out["idea_cleared"] = True
@@ -692,8 +768,19 @@ def _apply(vault: Path, p: dict, correct: bool, seconds, asked: bool, fb: dict) 
         entry = _entry(vault, m, p["topic"])
         idea = _idea(entry, iid) if entry else None
         if entry and idea:
-            lines, tag = cards.reteach_lines(vault, m, entry, idea)
-            out |= {"reteach": lines, "reteach_tag": tag}
+            v4 = explain.load_idea(vault, m, entry, iid)
+            if v4 and v4["reteach"]:
+                out |= {"reteach": [c["text"] for c in v4["reteach"]], "reteach_tag": v4["reteach"][0]["tag"]}
+            else:
+                lines, tag = cards.reteach_lines(vault, m, entry, idea)
+                out |= {"reteach": lines, "reteach_tag": tag}
+    if out.get("idea_cleared") and p.get("topic"):
+        entry = _entry(vault, m, p["topic"])
+        with _lock:
+            st2 = load(vault)
+        if entry and all((st2["ideas"].get(i["id"]) or {}).get("state") in planner.LEARNED for i in entry["ideas"]):
+            tp = explain.load_topic(vault, m, entry) or {}
+            out["topic_done"] = {"topic": p["topic"], **(tp.get("prequestion") or {})}
     return out | {"combo": _combo(vault)}
 
 

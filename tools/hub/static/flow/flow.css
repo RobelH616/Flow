@@ -191,3 +191,8 @@ body.flow-on .fl-askbox .msg { color: var(--f-text); }
 .fl-chunkdots i { width: 18px; height: 4px; border-radius: 2px; background: var(--f-line); }
 .fl-chunkdots i.done { background: var(--f-good); } .fl-chunkdots i.doing { background: var(--f-accent); }
 .fl-writing { margin-top: 8px; }
+.fl-terms { display: grid; gap: 10px; margin: 6px 0 14px; }
+.fl-term { display: grid; grid-template-columns: minmax(110px, max-content) 1fr; gap: 4px 14px; align-items: baseline; }
+.fl-term b { color: var(--f-accent); } .fl-term small { grid-column: 2; color: var(--f-dim); font-size: 11px; }
+.fl-preq { border-left: 3px solid var(--f-accent); padding: 8px 12px; margin-bottom: 12px; color: var(--f-dim); }
+.fl-preq-q { color: var(--f-text, inherit); margin-top: 4px; }

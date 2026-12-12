@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import os
 import re
 import sys
@@ -304,6 +305,17 @@ def capacity(vault: Path, m: str, t: dt.datetime, share: float) -> float:
 
 def today(vault: Path, t: dt.datetime | None = None) -> dict:
     t = t or now()
+    key = ("today", str(vault), t.replace(second=0, microsecond=0), _files_stamp(vault))
+    with _lock:
+        if key in _memo:
+            return _memo[key]
+    out = _today(vault, t)
+    with _lock:
+        _memo[key] = out
+    return out
+
+
+def _today(vault: Path, t: dt.datetime) -> dict:
     st = settings(vault)["study"]
     d = study_day(t)
     mods = exam_modules(vault, t)
@@ -342,16 +354,41 @@ def today(vault: Path, t: dt.datetime | None = None) -> dict:
         none = [tp for tp, (n, c) in topics_all.items() if c == 0]
         none_q = sum(mp["q"].get(tp, 0) for tp in none)
         mins_left = round(len(todo) * per)
+        # cover everything: when the ideas left don't fit, go faster (several ideas per card, one check for the
+        # group, each idea checked on its own on a later day) instead of dropping topics
+        need = cap / max(1, len(todo)) if m in learning else 0
+        group = 1
+        if st.get("cover_all", True) and m in learning and len(todo) and need < per:
+            if need >= mp["ewma"] * 0.67:   # a little short: the quick pass on every idea is enough
+                dep, per = "recognition", mp["ewma"] * 0.67
+            else:
+                group = min(6, max(2, math.ceil(mp["ewma"] * 0.6 / max(0.05, need))))
+                dep, per = "fast", mp["ewma"] * 0.6 / group
+            n_fit = int(cap // per) if per else 0
+            cover = {r["iid"] for r in todo[:n_fit]}
+            none = [tp for tp in none if not any(r["iid"] in cover for r in todo if r["topic"] == tp)]
+            quick = []
+            none_q = sum(mp["q"].get(tp, 0) for tp in none)
         out["modules"][m] = {
             "share": round(sh, 3), "minutes": round(budget * sh), "depth": dep, "stop_new": sn.isoformat(timespec="minutes") if sn else "",
             "past_stop": bool(sn and t >= sn), "exam": ex.isoformat(timespec="minutes"),
             "exam_confirmed": settings(vault)["modules"].get(m, {}).get("exam_confirmed", False),
             "days": mp["days"], "mock_window": (ex - t).total_seconds() / 3600 <= st["mock_window_h"],
             "ready": round(ready(mp)), "projected": round(ready(mp, cover, dep)), "ideas_left": len(todo),
-            "minutes_left": mins_left, "capacity": round(cap), "quick": quick, "not_covered": none,
+            "minutes_left": mins_left, "capacity": round(cap), "group": group, "need_min": round(need, 2),
+            "fits_all": not none, "quick": quick, "not_covered": none,
             "not_covered_q": round(none_q, 1)}
         short = {"Mathematics A": "Maths A", ifp: "IFP"}.get(m, m)
-        if m in learning and mins_left > cap:
+        if m in learning and group > 1:
+            line = (f"{short}: {len(todo)} ideas in ~{cap / 60:.0f} h, so fast pace: {group} ideas per card, one check, "
+                    f"each idea checked again on a later day.")
+            if none:
+                line += f" Even at that pace ~{len(todo) - len(cover)} ideas won't fit (≈{none_q:.0f} questions): more hours would cover them."
+            out["triage"].append(line)
+        elif m in learning and not none and dep == "recognition" and mins_left > cap:
+            out["triage"].append(f"{short}: every idea fits at quick-pass pace (the key chunks, then a check); "
+                                 f"more depth comes back on later days.")
+        elif m in learning and mins_left > cap:
             line = f"On track for ~{round(ready(mp, cover, dep))}% of {short}."
             if quick:
                 line += f" Quick pass: {', '.join(quick[:3])}{'…' if len(quick) > 3 else ''}."

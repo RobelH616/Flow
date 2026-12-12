@@ -59,6 +59,7 @@ export function createPlayer(root, shell) {
     if (k === "cram-done") return drawCramDone(el, card);
     if (k === "anchor") return drawAnchor(el, card);
     if (k === "topic-start") return drawTopicStart(el, card);
+    if (k === "pretrain") return drawPretrain(el, card);
     if (k === "explain") return drawExplain(el, card);
     if (k === "break") return drawBreak(el, card);
     if (k === "bedtime") return drawBedtime(el, card);
@@ -366,6 +367,7 @@ export function createPlayer(root, shell) {
     if (fb.expected && !fb.correct) parts.push(`**Expected:** ${fb.expected}`);
     if (fb.explain) parts.push(fb.explain);
     if (fb.relapse) parts.push("⚠ This mistake had been fixed and has come back.");
+    if (fb.topic_done) parts.push(`<div class="re">\n\n**Topic done: ${fb.topic_done.topic}.**${fb.topic_done.question ? `\n\nThe question from the start: ${fb.topic_done.question}\n\n**Answer:** ${fb.topic_done.answer || ""}` : ""}\n\n</div>`);
     if (!fb.correct && fb.reteach?.length) parts.push(`<div class="re">\n\n**Another way to see it:**\n\n${fb.reteach.map((l) => (fb.reteach.length > 1 ? "- " : "") + l).join("\n")}\n\n${fb.reteach_tag || ""}\n\n</div>`);
     if (fb.over_pace) parts.push(`_Slower than exam pace (${Math.round(fb.pace)} s)._`);
     if (fb.fsrs_grade) parts.push(`_Counted as **${fb.fsrs_grade}** (right/wrong and time)${fb.next_due ? `: next review ${fb.next_due}` : ""}._`);
@@ -462,6 +464,21 @@ export function createPlayer(root, shell) {
     el.querySelector(".fl-btn.primary").onclick = go; P.enter = go;
     el.querySelector('[data-go="skip"]').onclick = skip; P.skip = skip;
     el.querySelector(".fl-btn.primary").focus();
+  }
+  function drawPretrain(el, c) {
+    el.innerHTML = kindLine("Key words first", `<span class="pill">${esc(c.topic)}</span>`)
+      + `<div class="fl-terms"></div>${c.prequestion ? `<div class="fl-preq"><b>Keep this question in mind</b> (you'll be able to answer it by the end):<div class="fl-preq-q"></div></div>` : ""}
+      <div class="fl-actions"><button class="fl-btn primary">Start <kbd>Enter</kbd></button></div>`;
+    const box = el.querySelector(".fl-terms");
+    for (const t of c.terms || []) {
+      const d = document.createElement("div"); d.className = "fl-term";
+      d.innerHTML = `<b></b><span></span><small></small>`;
+      d.querySelector("b").textContent = t.term; renderMd(t.text || "", d.querySelector("span")); d.querySelector("small").textContent = t.tag || "";
+      box.appendChild(d);
+    }
+    if (c.prequestion) renderMd(c.prequestion, el.querySelector(".fl-preq-q"));
+    const go = async () => { P.enter = null; show(await post("/api/flow/study/advance", { card_id: "" })); };
+    el.querySelector("button").onclick = go; P.enter = go; el.querySelector("button").focus();
   }
   function drawBreak(el, c) {
     el.innerHTML = kindLine("Break") + `<div class="fl-big">${c.offer ? "Take five?" : `Break until ${esc(c.until)}`}</div>

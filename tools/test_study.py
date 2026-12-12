@@ -204,3 +204,91 @@ def test_study_routes(tmp_path, monkeypatch):
     assert card["kind"] in ("check", "explain")
     assert c.get("/api/flow/study/plan").get_json()["modules"][M]["depth"] == "full"
     assert c.get("/api/flow/study/overview").get_json()["learned"] == 0
+
+
+def test_cover_everything_groups_ideas_when_time_is_short(tmp_path):
+    v = vault(tmp_path, hours=0.2, stop_new="2026-12-11T15:00")
+    p = planner.today(v)
+    assert p["modules"][M]["group"] >= 2 and p["modules"][M]["depth"] == "fast"
+    c = study.next_card(v)
+    assert c["kind"] == "topic-start"
+    c = study.advance(v, "", 20)
+    assert c["kind"] == "explain" and c.get("group", 1) >= 2   # several ideas on one card, no pretest
+    c = study.advance(v, c["card_id"], 20)
+    assert c["kind"] == "check"
+    session.answer(v, M, c["card_id"], tf.right_answer(c), seconds=6)
+    st = study.load(v)
+    assert sum(1 for r in st["ideas"].values() if r["state"] == "learned") >= 2
+
+
+# ---------------------------------------------------------------- Phase B: AI explanations (v4)
+from flow import explain  # noqa: E402
+
+PAGE = {"path": "Modules/x/Sources/w03.pdf", "file": "w03.pdf", "page": 4,
+        "text": "A bracket expression matches exactly one character from the set listed between the brackets."}
+
+
+def fake_stream(bad_first=False):
+    def run(system, prompt):
+        import re as _re
+        ids = _re.findall(r"- id (\w+):", prompt)
+        if "topic line" in prompt and "Skip" not in prompt:
+            yield json.dumps({"kind": "topic", "pretrain": [{"term": "bracket expression", "means": "a set of characters in [ ]",
+                              "excerpt": 1, "quote": "matches exactly one character from the set"}],
+                              "prequestion": {"question": "What does [^a] match?", "answer": "any one character but a"}}) + "\n"
+        for k, i in enumerate(ids):
+            claim = ("Zebras quantum flux nebula orbit" if bad_first and k == 0 else
+                     "A bracket expression matches exactly one character from the set.")
+            line = json.dumps({"kind": "idea", "id": i, "chunks": [
+                {"k": "claim", "text": claim, "excerpt": 1 if not (bad_first and k == 0) else 0,
+                 "quote": "matches exactly one character from the set" if not (bad_first and k == 0) else ""},
+                {"k": "example", "text": "`[abc]` matches `b` in `cab`.", "excerpt": 0, "quote": ""},
+                {"k": "trap", "text": "Inside brackets ^ negates.", "excerpt": -1, "quote": "Confusing `^` inside brackets (negation"}],
+                "reteach": [{"text": "Think of [ ] as a menu: pick exactly one.", "excerpt": 0, "quote": ""}]})
+            for piece in (line[:20], line[20:] + "\n"):   # split mid-line, as a stream does
+                yield piece
+        yield {"type": "result", "total_cost_usd": 0.01, "usage": {"cache_read_input_tokens": 1200, "input_tokens": 50, "output_tokens": 400}}
+    return run
+
+
+def test_v4_stream_is_grounded_and_written_per_idea(tmp_path):
+    v = vault(tmp_path)
+    e = ideas.topic_entry(v, M, A)
+    ids = [i["id"] for i in e["ideas"]]
+    st = explain.generate(v, M, e, ids, True, runner=fake_stream(bad_first=True), search=lambda m, q, n: [PAGE])
+    assert st["ideas"] == len(ids) and st["dropped"] == 1 and st["cache_read"] == 1200 and st["first_s"] is not None
+    assert explain.load_idea(v, M, e, ids[0]) is None   # an ungrounded first chunk: dropped, the note is used
+    d = explain.load_idea(v, M, e, ids[1])
+    tags = [c["tag"] for c in d["chunks"]]
+    assert tags[0].startswith("[course ✓: w03.pdf p.4") and tags[1] == "[generated example, not run]"
+    assert tags[2].startswith("[from your note")
+    tp = explain.load_topic(v, M, e)
+    assert tp["prequestion"]["question"] and tp["pretrain"][0]["verified"]
+
+
+def test_study_uses_v4_with_pretrain_and_reteach(tmp_path, monkeypatch):
+    v = vault(tmp_path)
+    monkeypatch.setattr(explain, "RUNNER", fake_stream())
+    monkeypatch.setattr(explain, "SEARCH", lambda m, q, n: [PAGE])
+    monkeypatch.setattr(explain, "CLOCK_FREE", True)
+    c = study.next_card(v)
+    assert c["kind"] == "topic-start"
+    assert explain.wait_idle()
+    c = study.advance(v, "", 10)
+    assert c["kind"] == "pretrain" and c["terms"][0]["term"] == "bracket expression" and "[^a]" in c["prequestion"]
+    c = study.advance(v, "", 10)
+    while c["kind"] == "check" and c.get("role") == "pretest":
+        c = session.answer(v, M, c["card_id"], tf.right_answer(c), seconds=60)["next"]
+    assert c["kind"] == "explain" and c["text"].startswith("A bracket expression") and c["tag"].startswith("[course ✓")
+    log = (v / ".hub" / "flow" / "explain.log").read_text(encoding="utf-8")
+    assert "first idea" in log and "cache read 1200" in log
+
+
+def test_queue_priority_and_budget(tmp_path, monkeypatch):
+    v = vault(tmp_path)
+    monkeypatch.setattr(explain, "LIMITS", {"gen_per_hour": 2, "gen_per_day": 3})
+    explain._calls[:] = [__import__("time").time()] * 2
+    assert explain._budget_ok(v, 0) and not explain._budget_ok(v, 1) and not explain._budget_ok(v, 2)
+    explain._calls[:] = [__import__("time").time()] * 3
+    assert not explain._budget_ok(v, 0)   # the daily cap holds even for the idea you're on
+    explain._calls[:] = []
