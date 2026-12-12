@@ -59,6 +59,32 @@ def claude_json(system: str, prompt: str, schema: dict, model: str, timeout: int
     return data
 
 
+DRAW_SYSTEM = SYSTEM + (
+    " The answer is a PICTURE of the student's working (a whiteboard drawing or handwriting): first use the Read "
+    "tool on the image file named in the message, then mark what it shows. Mark the final answer AND the working: "
+    "a right answer reached by a wrong method is 1. If you cannot read it, abstain.")
+
+
+def grade_drawing(card: dict, png: str, model: str | None = None) -> dict:
+    """Mark a whiteboard answer: one call that may only Read files in the drawing's own folder."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        raise RuntimeError("not run in tests")
+    folder = os.path.dirname(png)
+    cmd = [CLAUDE, "-p", "--model", model or DECIDER, "--output-format", "json", "--json-schema", json.dumps(SCHEMA),
+           "--system-prompt", DRAW_SYSTEM, "--tools", "Read", "--allowedTools", "Read", "--strict-mcp-config",
+           "--disable-slash-commands", "--no-session-persistence"]
+    prompt = _prompt(card, f"(a drawing: read the image file {os.path.basename(png)} in the current folder)")
+    r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       timeout=180, cwd=folder)
+    out = json.loads(r.stdout)
+    if out.get("is_error"):
+        raise RuntimeError((out.get("result") or "Claude error")[:300])
+    best = out.get("structured_output") or json.loads(re.search(r"\{.*\}", out.get("result", ""), re.S).group(0))
+    return {"score": int(best["score"]), "of": 2, "evidence": best.get("evidence", ""), "missing": best.get("missing", ""),
+            "misconception": best.get("misconception", ""), "feedback": best.get("feedback", ""),
+            "abstain": bool(best.get("abstain")), "votes": 1}
+
+
 def _prompt(card: dict, answer: str) -> str:
     pts = "\n".join(f"- {p}" for p in card.get("key_points") or [])
     return (f"Question: {card['prompt']}\n\nExpected answer (from the lecture notes): {card['expected']}\n"

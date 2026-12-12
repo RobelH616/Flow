@@ -154,3 +154,12 @@ body.flow-on .fl-askbox .msg { color: var(--f-text); }
 .fl-steps { display: grid; gap: 6px; margin-top: 10px; }
 .fl-steps label { display: flex; gap: 10px; align-items: center; }
 .fl-steps label span { width: 1.6em; color: var(--f-faint); text-align: right; font-size: 13px; }
+.fl-code { min-height: 9em; tab-size: 4; white-space: pre; }
+.fl-prog pre { margin: 8px 0 10px; }
+.fl-term { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: var(--f-r); background: #0a0b0d; border: 1px solid var(--f-line); }
+.fl-term input { flex: 1; border: 0; background: transparent; color: #d6f5d6; font-size: 15px; outline: none; }
+.fl-ps1 { color: var(--f-good); font-family: var(--f-mono); }
+.fl-boardbar { display: flex; gap: 6px; align-items: center; margin: 8px 0; }
+.fl-boardbar .fl-btn { padding: 4px 12px; font-size: 13px; }
+.fl-boardbar .fl-btn.on { border-color: var(--f-accent); color: var(--f-accent); }
+.fl-board { display: block; border: 1px dashed var(--f-line); border-radius: var(--f-r); background: var(--f-surface); cursor: crosshair; }

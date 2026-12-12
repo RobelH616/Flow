@@ -360,6 +360,7 @@ def answer(vault: Path, module: str, card_id: str, given: str, seconds: float | 
             nxt = review_next(vault, (p or {}).get("queue", module)) if module == "*" or (p or {}).get("mode") == "review" else next_card(vault, module)
             return {"error": "That card has expired: here's the current one.", "next": nxt}
         p["answered"] = True
+    given = _save_drawing(vault, card_id, given)
     if p["mode"] == "cram":
         return _cram_answer(vault, module, card_id, p, given, seconds, confidence, asked)
     if p["mode"] == "review":
@@ -374,9 +375,10 @@ def answer(vault: Path, module: str, card_id: str, given: str, seconds: float | 
     if p["type"] != "mcq":
         with _lock:
             p["grading"] = True
+        now = GRADER is not None or _instant(p, given)   # tests, or marked by computer: wait for the mark
         t = threading.Thread(target=_grade_bg, args=(vault, module, card_id, p, given, seconds, confidence, asked), daemon=True)
         t.start()
-        if GRADER is not None or _instant(p, given):   # tests, or marked by computer: wait for the mark
+        if now:
             t.join()
             return {"feedback": RESULTS.get(card_id), "next": next_card(vault, module)}
         return {"feedback": {"status": "marking", "card_id": card_id}, "next": next_card(vault, module)}
@@ -384,7 +386,10 @@ def answer(vault: Path, module: str, card_id: str, given: str, seconds: float | 
 
 
 def _instant(p: dict, given) -> bool:
-    """Typed answers a computer can mark (cloze, SQL, maths, ...) are marked now, not in the background."""
+    """Typed answers a computer can mark (cloze, SQL, maths, ...) are marked now, not in the background.
+    Code and terminal answers run in the sandbox (a second or two), so they go to the tray like written ones."""
+    if p.get("type") in answers.SLOW:
+        return False
     g = answers.grade(p, given)
     if g:
         p["_pre"] = g
@@ -392,7 +397,20 @@ def _instant(p: dict, given) -> bool:
 
 
 def _mark(p: dict, given) -> dict:
+    if isinstance(given, dict) and given.get("drawing"):
+        return (GRADER(p, "(drawing)") if GRADER else grade.grade_drawing(p, given["drawing"]))
     return p.pop("_pre", None) or answers.grade(p, given) or (GRADER or grade.grade_written)(p, given)
+
+
+def _save_drawing(vault: Path, card_id: str, given):
+    """A whiteboard answer arrives as a PNG data URL: keep it in .hub/flow/boards/ (not a note) and pass its path."""
+    if not (isinstance(given, dict) and str(given.get("drawing", "")).startswith("data:image/png;base64,")):
+        return given
+    import base64
+    f = vault / ".hub" / "flow" / "boards" / f"{dt.date.today()}-{card_id}.png"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(base64.b64decode(given["drawing"].split(",", 1)[1])[:8_000_000])
+    return {"drawing": str(f)}
 
 
 def _grade_bg(vault, module, card_id, p, given, seconds, confidence, asked):
@@ -553,9 +571,10 @@ def _review_answer(vault, module, card_id, p, given, seconds, confidence, asked)
 
     with _lock:
         p["grading"] = True
+    now = GRADER is not None or _instant(p, given)
     t = threading.Thread(target=work, daemon=True)
     t.start()
-    if GRADER is not None or _instant(p, given):
+    if now:
         t.join()
         return {"feedback": RESULTS.get(card_id), "next": review_next(vault, queue)}
     return {"feedback": {"status": "marking", "card_id": card_id}, "next": review_next(vault, queue)}
@@ -695,9 +714,10 @@ def _cram_written(vault, module, card_id, p, given, seconds, confidence, asked):
 
     with _lock:
         p["grading"] = True
+    now = GRADER is not None or _instant(p, given)
     t = threading.Thread(target=work, daemon=True)
     t.start()
-    if GRADER is not None or _instant(p, given):
+    if now:
         t.join()
         return {"feedback": RESULTS.get(card_id), "next": cram_next(vault, module)}
     return {"feedback": {"status": "marking", "card_id": card_id}, "next": cram_next(vault, module)}

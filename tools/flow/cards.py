@@ -30,10 +30,13 @@ from learner import bank  # noqa: E402
 from . import answers, grade, ideas as ideas_mod  # noqa: E402
 
 PACK_MODEL = os.environ.get("FLOW_PACK_MODEL", "sonnet")
-PACK_VERSION = 2   # 2: typed checks (cloze, SQL, Parsons, maths, Boolean, truth table)
+PACK_VERSION = 3   # 2: typed checks (cloze, SQL, Parsons, maths, Boolean, truth table); 3: code, output, terminal
 # which typed checks suit each module's exam (anything else falls back to short written answers)
-TYPED_FOR = {"Software Tools": ["cloze", "sql", "parsons"], "Mathematics A": ["maths", "boolean", "truthtable", "cloze"],
-             "Imperative and Functional Programming": ["cloze", "parsons"], "Computer Architecture": ["truthtable", "boolean", "cloze"]}
+TYPED_FOR = {"Software Tools": ["cloze", "sql", "parsons", "terminal", "output"],
+             "Mathematics A": ["maths", "boolean", "truthtable", "cloze"],
+             "Imperative and Functional Programming": ["cloze", "parsons", "output", "code"],
+             "Computer Architecture": ["truthtable", "boolean", "cloze"]}
+LANG_FOR = {"Software Tools": "bash", "Imperative and Functional Programming": "c or haskell (whichever the topic is in)"}
 _running: dict[str, threading.Thread] = {}
 _lock = threading.Lock()
 
@@ -133,7 +136,11 @@ PACK_SCHEMA = {"type": "object", "required": ["ideas"], "properties": {"ideas": 
                                  "expected": {"type": "string"}, "form": {"type": "string"},
                                  "expression": {"type": "string"}, "vars": {"type": "array", "items": {"type": "string"}},
                                  "schema": {"type": "string"}, "expected_query": {"type": "string"},
-                                 "order": {"type": "array", "items": {"type": "string"}}}},
+                                 "order": {"type": "array", "items": {"type": "string"}},
+                                 "lang": {"type": "string", "enum": ["c", "haskell", "python", "bash"]},
+                                 "program": {"type": "string"}, "starter": {"type": "string"},
+                                 "tests": {"type": "string"}, "solution": {"type": "string"},
+                                 "setup": {"type": "string"}, "expected_command": {"type": "string"}}},
         "excerpt": {"type": "integer"},
         "quote": {"type": "string"}}}}}}
 
@@ -162,6 +169,15 @@ PACK_SYSTEM = (
     "expanded, factorised).\n"
     "  boolean: expected = an expression in the lectures' notation (a'b + c).\n"
     "  truthtable: expression in that notation with at most 4 variables, vars = their column order.\n"
+    "  output: lang + program = a complete short program (at most 15 lines, in the lecture's style, only features "
+    "the lecture shows) whose output tests the idea; prompt asks what it prints. Its output is computed by running it.\n"
+    "  code: lang, prompt = write one small function; starter = the file the student starts from (Haskell: begins "
+    "`module Solution where`); solution = a full correct file; tests = a test program printing one line `PASS <name>` "
+    "or `FAIL <name>` per case, 3-5 cases (C: tests.c does #include \"solution.c\" and has main; Haskell: Tests.hs "
+    "does import Solution; python: from solution import *; bash: tests.sh sources solution.sh). It is run: the "
+    "solution must pass every test and the starter must not.\n"
+    "  terminal: setup = a bash script making a few small files/folders to work on; prompt = a task the student "
+    "solves with ONE command line as taught; expected_command = that command. Marked by comparing what both print.\n"
     "Typed answers are checked by computer: if you are not sure the key is right, leave typed out.\n"
     "Never add content that is not in the excerpts or the note.")
 
@@ -227,7 +243,7 @@ def make_pack(vault: Path, module: str, entry: dict, caller=None, search=None) -
     listing = "\n".join(f"- id {i['id']}: {i['label']}" for i in entry["ideas"])
     ex = "\n\n".join(f"<excerpt n={k}> {h['file']} p.{h['page']}\n{h['text'][:3000]}\n</excerpt>" for k, h in enumerate(hits, 1))
     allowed = ", ".join(TYPED_FOR.get(module, ["cloze"]))
-    prompt = f"Topic: {entry['topic']} ({module})\nTyped checks allowed for this module: {allowed}\n\n<note>\n{note[:6000]}\n</note>\n\nIdeas:\n{listing}\n\n{ex}"
+    prompt = f"Topic: {entry['topic']} ({module})\nTyped checks allowed for this module: {allowed}\nCode language: {LANG_FOR.get(module, 'none')}\n\n<note>\n{note[:6000]}\n</note>\n\nIdeas:\n{listing}\n\n{ex}"
     raw = (caller or grade.claude_json)(PACK_SYSTEM, prompt, PACK_SCHEMA, PACK_MODEL, 600)
     pack = {"version": PACK_VERSION, "topic": entry["topic"], "module": module, "hash": entry["hash"], "made": f"{dt.datetime.now():%Y-%m-%d %H:%M}",
             "model": PACK_MODEL, "ideas": verify_pack(raw, hits, entry)}

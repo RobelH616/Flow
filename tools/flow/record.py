@@ -53,7 +53,9 @@ def written(vault: Path, module: str, card: dict, answer: str, g: dict, mode: st
     """Log a graded written answer (g from grade.grade_written). Returns {row, mistake}.
     log_row=False: the answer's evidence goes in another log (a Flow idea review), so no results.jsonl row."""
     source, recall, check = how(mode, asked)
-    if not isinstance(answer, str):   # typed answers: blanks, lines, rows
+    if isinstance(answer, dict):      # a whiteboard drawing
+        answer = f"(whiteboard drawing: {answer.get('drawing', '')})"
+    elif not isinstance(answer, str):   # typed answers: blanks, lines, rows
         answer = " | ".join(map(str, answer or []))
     row = None if not log_row else results.add(vault, f"Flow: {card['prompt'][:90]}", [card["topic"]], TYPE_MAP[card["type"]], g["score"], g["of"],
                       module=module, source=source, confidence=confidence if confidence in results.CONFIDENCE else "",

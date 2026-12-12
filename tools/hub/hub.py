@@ -4542,7 +4542,7 @@ def api_flow_answer():
     b = request.get_json(force=True) or {}
     secs = b.get("seconds")
     return jsonify(flow_session.answer(VAULT, str(b.get("module", "")), str(b.get("card_id", "")),
-                                       b["answer"] if isinstance(b.get("answer"), list) else str(b.get("answer", "")),
+                                       b["answer"] if isinstance(b.get("answer"), (list, dict)) else str(b.get("answer", "")),
                                        float(secs) if secs not in (None, "") else None, str(b.get("confidence", "")),
                                        bool(b.get("asked"))))
 

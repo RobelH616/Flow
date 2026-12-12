@@ -22,8 +22,9 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 
-TYPES = ("cloze", "maths", "boolean", "truthtable", "sql", "parsons", "trace")
-HIDDEN = {"blanks", "order", "expected_query", "algo_answer"}
+TYPES = ("cloze", "maths", "boolean", "truthtable", "sql", "parsons", "code", "output", "terminal", "trace")
+HIDDEN = {"blanks", "order", "expected_query", "algo_answer", "tests", "solution", "output_key", "expected_command",
+          "expected_out"}
 
 
 def _g(score: int, feedback: str, missing: str = "", evidence: str = "", misconception: str = "") -> dict:
@@ -172,13 +173,55 @@ def trace_expected(card: dict) -> str:
     return "\n".join(f"{i}. {' '.join(ac._key(s))}" for i, s in enumerate(t["steps"], 1))
 
 
+# ---------------------------------------------------------------- code, output, terminal (run in the WSL sandbox)
+def code(card: dict, answer) -> dict | None:
+    from . import runner
+    L = runner.LANGS[card["lang"]]
+    r = runner.run({L["file"]: str(answer or ""), L["tests"]: card["tests"]}, L["test"])
+    if r.get("unavailable"):
+        return None
+    passed, total, failed = runner.tally(r["out"])
+    if total == 0:
+        tail = "\n".join(r["out"].strip().splitlines()[-6:])
+        return _g(0, f"It didn't build or run:\n\n```\n{tail}\n```", "code that compiles and runs")
+    score = 2 if passed == total else 1 if passed * 2 >= total else 0
+    return _g(score, f"{passed}/{total} tests pass." + (f" Failing: {', '.join(failed[:4])}." if failed else ""),
+              "; ".join(failed[:4]))
+
+
+def output(card: dict, answer) -> dict:
+    from . import runner
+    if runner.same_output(str(answer or ""), card["output_key"]):
+        return _g(2, "Exactly what it prints.")
+    want = card["output_key"].strip().splitlines()
+    got = str(answer or "").strip().splitlines()
+    k = next((i for i, (a, b) in enumerate(zip(got, want)) if a.rstrip() != b.rstrip()), min(len(got), len(want)))
+    return _g(1 if k and k * 2 >= len(want) else 0, f"The first {k} line{'s' if k != 1 else ''} match.",
+              f"line {k + 1} is: {want[k]}" if k < len(want) else "it prints fewer lines")
+
+
+def terminal(card: dict, answer) -> dict | None:
+    from . import runner
+    cmd = str(answer or "").strip()
+    if not cmd:
+        return _g(0, "No command given.", "a command")
+    r = runner.run({"setup.sh": card.get("setup", ""), "cmd.sh": cmd + "\n"}, "bash setup.sh >/dev/null 2>&1; bash cmd.sh")
+    if r.get("unavailable"):
+        return None
+    if runner.same_output(r["out"], card["expected_out"]):
+        return _g(2, "Right: it prints exactly the expected output.", evidence=cmd)
+    shown = "\n".join(r["out"].strip().splitlines()[:8]) or "(nothing)"
+    return _g(0, f"Yours printed:\n\n```\n{shown}\n```", f"expected output:\n{card['expected_out'][:300]}", evidence=cmd)
+
+
 GRADERS = {"cloze": cloze, "maths": maths, "boolean": boolean, "truthtable": truthtable, "sql": sql,
-           "parsons": parsons, "trace": trace}
+           "parsons": parsons, "trace": trace, "code": code, "output": output, "terminal": terminal}
+SLOW = {"code", "terminal"}   # run in the sandbox: marked in the background like written answers
 
 
 def grade(card: dict, answer) -> dict | None:
     f = GRADERS.get(card.get("type"))
-    if not f:
+    if not f or isinstance(answer, dict):   # a drawing: marked from the picture
         return None
     try:
         return f(card, answer)
@@ -200,7 +243,51 @@ def expected_text(card: dict) -> str:
         return "\n".join(card["order"])
     if t == "trace":
         return trace_expected(card)
+    if t == "code":
+        return f"```{card['lang']}\n{card['solution']}\n```"
+    if t == "output":
+        return f"```\n{card['output_key']}\n```"
+    if t == "terminal":
+        return f"`{card['expected_command']}`, which prints:\n\n```\n{card['expected_out'][:600]}\n```"
     return str(card.get("expected", ""))
+
+
+def verify_run(card: dict) -> bool:
+    """Run the generated key in the sandbox; keep the card only if it behaves. Stores the computed output keys."""
+    from . import runner
+    t = card["type"]
+    if t == "code":
+        L = runner.LANGS.get(card.get("lang", ""))
+        if not L or not card.get("tests") or not card.get("solution"):
+            return False
+        good = runner.run({L["file"]: card["solution"], L["tests"]: card["tests"]}, L["test"])
+        p, n, _ = runner.tally(good["out"])
+        if n < 2 or p != n:
+            return False
+        bare = runner.run({L["file"]: card.get("starter", ""), L["tests"]: card["tests"]}, L["test"])
+        p0, n0, _ = runner.tally(bare["out"])
+        return not (n0 and p0 == n0)   # tests the starter already passes test nothing
+    if t == "output":
+        L = runner.LANGS.get(card.get("lang", ""))
+        if not L or not card.get("program"):
+            return False
+        r = runner.run({runner.MAIN[card["lang"]]: card["program"]}, L["run"])
+        lines = r["out"].strip().splitlines()
+        if not r["ok"] or not lines or len(lines) > 15:
+            return False
+        card["output_key"] = r["out"].strip()
+        return True
+    if t == "terminal":
+        if not card.get("expected_command"):
+            return False
+        r = runner.run({"setup.sh": card.get("setup", ""), "cmd.sh": card["expected_command"] + "\n"},
+                       "bash setup.sh >/dev/null 2>&1; bash cmd.sh")
+        lines = r["out"].strip().splitlines()
+        if not r["ok"] or not lines or len(lines) > 40:
+            return False
+        card["expected_out"] = r["out"].strip()
+        return True
+    return False
 
 
 # ---------------------------------------------------------------- checking generated typed checks
@@ -230,6 +317,8 @@ def verify(card: dict, page: str) -> bool:
             import math_equiv
             math_equiv.read(card["expected"])
             return True
+        if t in ("code", "output", "terminal"):
+            return verify_run(card)
     except Exception:
         return False
     return False

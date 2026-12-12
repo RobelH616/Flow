@@ -135,6 +135,22 @@ export function createPlayer(root, shell) {
     P.enter = submit;
     P.widget.focus();
     if (c.mode === "cram" && c.cram?.pace) paceBar(el, c.cram.pace);
+    if (["written", "maths", "boolean"].includes(c.type)) {   // working, diagrams, K-maps: draw it instead of typing
+      const b = document.createElement("button");
+      b.className = "fl-btn"; b.dataset.go = "draw"; b.textContent = "✏ Draw instead";
+      el.querySelector(".fl-actions").insertBefore(b, el.querySelector(".fl-conf"));
+      b.onclick = async () => {
+        const WB = await widgetFor("whiteboard");
+        if (P.card !== c) return;
+        const host = el.querySelector(".fl-w");
+        const drawn = !host.dataset.drawing;
+        host.dataset.drawing = drawn ? "1" : "";
+        P.widget = (drawn ? WB : W).mount(host, c, { renderMd, module: shell.module, submit, changed: () => {},
+          draft: drawn ? "" : P.drafts[c.card_id] || "", saveDraft: (v) => { if (!drawn) P.drafts[c.card_id] = v; } });
+        b.textContent = drawn ? "⌨ Type instead" : "✏ Draw instead";
+        P.widget.focus();
+      };
+    }
   }
   function paceBar(el, secs) {   // exam pace: a quiet bar, not a hard limit
     const b = document.createElement("div"); b.className = "fl-pace"; b.innerHTML = "<i></i>";

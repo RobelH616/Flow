@@ -10,6 +10,10 @@ const loaders = {
   sql: () => import("./sql.js"),
   parsons: () => import("./parsons.js"),
   trace: () => import("./trace.js"),
+  code: () => import("./code.js"),
+  output: () => import("./output.js"),
+  terminal: () => import("./terminal.js"),
+  whiteboard: () => import("./whiteboard.js"),
 };
 const cache = {};
 
