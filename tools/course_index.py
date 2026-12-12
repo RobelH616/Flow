@@ -8,6 +8,7 @@ Each PDF page, and each ~60-line chunk of a text/code file, becomes one row in a
     python tools/course_index.py "two's complement overflow" --module "Computer Architecture"
 """
 from __future__ import annotations
+import os
 
 import argparse
 import json
@@ -19,7 +20,7 @@ from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 logging.getLogger("pypdf").setLevel(logging.ERROR)   # harmless "Multiple definitions in dictionary" noise
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 DB = VAULT / ".hub" / "course_index.sqlite"
 TEXT_EXT = {".md", ".txt", ".c", ".h", ".hs", ".sh", ".py", ".sql", ".js", ".html", ".css", ".java"}
 CHUNK_LINES = 60

@@ -12,6 +12,7 @@ Keyword ranking (SQLite FTS5, BM25), incremental by modification time: a rebuild
     python tools/vault_index.py "two's complement overflow" [--module "Computer Architecture"] [-k 8]
 """
 from __future__ import annotations
+import os
 
 import argparse
 import re
@@ -20,7 +21,7 @@ import sys
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 DB = VAULT / ".hub" / "vault_index.sqlite"
 SKIP = {"Sources", ".schemes", ".bank", ".tests", ".obsidian", ".git", ".hub", ".bin", "Whiteboards", "Templates", ".nlm",
         "node_modules", ".cache", "Past Papers"}

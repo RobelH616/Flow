@@ -13,6 +13,7 @@ sums them up: recurring lessons, hints and runs per solve, level per site, and w
     python tools/practice_log.py context "Coding/leetcode/two-sum"   # what the coach is given
 """
 from __future__ import annotations
+import os
 
 import argparse
 import datetime as dt
@@ -23,7 +24,7 @@ from collections import Counter
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 LESSONS = Path("Progress") / "coding_lessons.jsonl"
 PROFILE = Path("Progress") / "Coding profile.md"
 SECTIONS = ["Lessons", "Timeline", "Coach"]

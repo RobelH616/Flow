@@ -8,6 +8,7 @@ tools/config/modules.json instead, so it needs no new code:
 - `language`, `test_runner`, `aliases` (words that name the unit in chat), `skills` (Progress/Skills.md ids).
 """
 from __future__ import annotations
+import os
 
 import collections
 import html
@@ -19,7 +20,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlparse
 
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 REGISTRY = VAULT / "tools" / "config" / "modules.json"
 
 # files worth taking from a unit site (lecture PDFs, lab sheets, the lecturers' code)

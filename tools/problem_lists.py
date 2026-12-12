@@ -15,6 +15,7 @@ Ids match coding.parse_problem, so a problem picked here and one pasted as a lin
     python tools/problem_lists.py codeforces     # print the groups
 """
 from __future__ import annotations
+import os
 
 import csv
 import io
@@ -25,7 +26,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"}
 LIST_SITES = ["leetcode", "codeforces", "cses", "exercism", "euler", "aoc", "deepml", "codingame"]
 TRACKS = {"c": "C", "haskell": "Haskell", "python": "Python", "bash": "Bash"}

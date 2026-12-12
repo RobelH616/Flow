@@ -10,6 +10,7 @@ goes in the journal, so the portfolio shows the preparation.
     python tools/careers.py check "Careers/Tests/<name>.json"         # validate a test file a job wrote
 """
 from __future__ import annotations
+import os
 
 import argparse
 import datetime as dt
@@ -19,7 +20,7 @@ import sys
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 ROOT = Path("Careers")
 TEST_KINDS = {"numerical": "Numerical reasoning", "verbal": "Verbal reasoning", "logical": "Logical reasoning",
               "sjt": "Situational judgement"}

@@ -14,13 +14,14 @@ Everything uses ONE browser profile (PROFILE) and, as a backup for the session c
 straight after sign-in (STATE, outside the vault: it holds sign-in cookies; never commit or upload it).
 """
 from __future__ import annotations
+import os
 
 import json
 import time
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 PROFILE = Path.home() / ".uni-browser-profile"
 STATE = Path.home() / ".uni-browser-session.json"
 SERVICES = {"Blackboard": "www.ole.bris.ac.uk", "SharePoint": "uob.sharepoint.com"}

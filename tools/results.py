@@ -15,6 +15,7 @@ attempt sidecar the Study Hub saves while the student answers (Papers/<Module>/.
 Question types: mcq, short, define, explain, calculation, trace, proof, code, compare, long, truefalse.
 """
 from __future__ import annotations
+import os
 
 import argparse
 import datetime as dt
@@ -24,7 +25,7 @@ from collections import defaultdict
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 TYPES = ["mcq", "short", "define", "explain", "calculation", "trace", "proof", "code", "compare", "long", "truefalse"]
 CONFIDENCE = ["guess", "unsure", "sure"]
 RECALL = ["unprompted", "prompted"]

@@ -15,6 +15,7 @@ It:
 Never invents dates: `exam:` and `deadlines:` start empty and are filled from the unit site.
 """
 from __future__ import annotations
+import os
 
 import argparse
 import datetime as dt
@@ -27,7 +28,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.path.insert(0, str(Path(__file__).parent))
 import modules  # noqa: E402
 
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 
 
 def overview(name: str, a, runner: str) -> str:

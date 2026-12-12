@@ -12,6 +12,7 @@ notebook, for audio overviews; nothing depends on it → generate lecture + conc
     uv run tools/sync_materials.py
 """
 from __future__ import annotations
+import os
 
 import datetime as dt
 import html
@@ -24,7 +25,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 STATE_F = VAULT / ".hub" / "sync.json"
 NLM = str(Path.home() / ".local" / "bin" / "notebooklm")
 # NotebookLM is opt-in: off unless this file exists, so the sync neither uploads nor talks about it

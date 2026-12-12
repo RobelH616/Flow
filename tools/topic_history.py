@@ -9,6 +9,7 @@ in the vault) and puts this block in front of the message, with instructions to 
     python tools/topic_history.py --from-text "why does adding two positive numbers give a negative?"
 """
 from __future__ import annotations
+import os
 
 import argparse
 import json
@@ -17,7 +18,7 @@ import sys
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 sys.path.insert(0, str(VAULT / "tools"))
 import mistakes  # noqa: E402
 import results  # noqa: E402

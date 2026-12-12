@@ -7,11 +7,12 @@ Optional reading (HistoryOfHaskell, HowFPMattered, copro = Gibbons' "How to Desi
 
     python tools/catchup_haskell.py
 """
+import os
 import subprocess
 import sys
 from pathlib import Path
 
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 M = "Imperative and Functional Programming"
 CODE = f"Modules/{M}/Sources/Functional/Code/"
 UNITS = [

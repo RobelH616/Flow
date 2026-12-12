@@ -10,6 +10,7 @@ skill, project, book and month, so a personal statement or CV can be written fro
     python tools/journal.py portfolio      # rewrite Progress/Portfolio.md
 """
 from __future__ import annotations
+import os
 
 import argparse
 import datetime as dt
@@ -20,7 +21,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 LOG = Path("Progress") / "journal.jsonl"
 PORTFOLIO = Path("Progress") / "Portfolio.md"
 KIND_NAMES = {"lecture": "Studied", "reading": "Reading", "annotation": "Book note", "coding": "Coding", "project": "Project",

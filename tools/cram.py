@@ -30,6 +30,7 @@ or a lecture that went badly just reshuffles what's left. Settings: Progress/cra
     python tools/cram.py --write    # also rewrite Progress/Cram plan.md
 """
 from __future__ import annotations
+import os
 
 import datetime as dt
 import json
@@ -37,7 +38,7 @@ import re
 import sys
 from pathlib import Path
 
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 SETTINGS = "Progress/cram.json"
 NOTE = "Progress/Cram plan.md"
 ST, MA, IFP, CA = "Software Tools", "Mathematics A", "Imperative and Functional Programming", "Computer Architecture"

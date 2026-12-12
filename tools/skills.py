@@ -11,6 +11,7 @@ State: Progress/skills.json. Readable copy for Obsidian: Progress/Skills.md (reg
     python tools/skills.py list
 """
 from __future__ import annotations
+import os
 
 import argparse
 import datetime as dt
@@ -20,7 +21,7 @@ import threading
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 
 LEVELS = ["Not started", "Guided", "Independent", "Fluent", "Builder"]
 LEVEL_HELP = {

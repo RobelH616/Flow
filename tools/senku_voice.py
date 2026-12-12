@@ -8,6 +8,7 @@ server on this PC (port 8767, started on first use: about 8 s to load, then abou
     python tools/senku_voice.py "Right then, let's have a look."  out.wav
 """
 from __future__ import annotations
+import os
 
 import shutil
 import subprocess
@@ -15,7 +16,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 DIR = VAULT / "tools" / ".cache" / "piper"
 VOICE = "en_GB-alan-medium"
 BASE = "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_GB/alan/medium/"

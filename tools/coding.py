@@ -9,6 +9,7 @@ no passwords or tokens). A readable summary is written to Progress/Coding practi
     python tools/coding.py validate        # check the curated LeetCode slugs against LeetCode's problem list
 """
 from __future__ import annotations
+import os
 
 import datetime as dt
 import json
@@ -18,7 +19,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 DATA = "Progress/coding.json"
 UA = {"User-Agent": "Mozilla/5.0 (StudyHub; personal study tracker)", "Content-Type": "application/json",
       "Referer": "https://leetcode.com"}
@@ -397,7 +398,7 @@ STARTERS = {   # main file, extra file, run command, main body, extra body
              "#!/bin/bash\n# {title}: {url}\n# LeetCode's shell problems read file.txt; put the example input there.\n\n", ""),
 }
 MAIN_FILES = [v[0] for v in STARTERS.values()]
-SITE_LABEL = lambda site: SITE.get(site, {}).get("name") or folder_meta(Path(__file__).resolve().parents[1], site).get("title") or site  # noqa: E731
+SITE_LABEL = lambda site: SITE.get(site, {}).get("name") or folder_meta(VAULT, site).get("title") or site  # noqa: E731
 
 
 def _pattern_of(slug: str) -> str:
@@ -540,7 +541,7 @@ def repo_name(site: str) -> str:
 
 def repo_description(site: str) -> str:
     if site not in SITE:
-        m = folder_meta(Path(__file__).resolve().parents[1], site)
+        m = folder_meta(VAULT, site)
         return m.get("description") or f"{m.get('title', site)}: written while studying Computer Science at the University of Bristol"
     return f"My {SITE_LABEL(site)} solutions, written while studying Computer Science at the University of Bristol"
 

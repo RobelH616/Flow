@@ -35,7 +35,7 @@ import tempfile
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-VAULT = Path(__file__).resolve().parents[2]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[2])
 sys.path.insert(0, str(VAULT / "tools"))
 import course_index  # noqa: E402
 from learner import bank, model, patterns  # noqa: E402

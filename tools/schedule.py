@@ -13,6 +13,7 @@ Sources (no guessing: a lecture with no source for its timing is shown without a
     python tools/schedule.py          # where each module is up to this week
 """
 from __future__ import annotations
+import os
 
 import datetime as dt
 import re
@@ -20,7 +21,7 @@ import sys
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 TERM_START = dt.date(2026, 9, 21)   # Monday of teaching week 1 (TB1 2026/27)
 READING_WEEK = 6
 TB1_WEEKS = 12                      # week 12: Software Tools test; then the December exams

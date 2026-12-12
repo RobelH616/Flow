@@ -6,6 +6,7 @@ mistakes.json, Progress/results.jsonl); says plainly when there isn't enough dat
     python tools/learner_profile.py [--module "<Module>"]
 """
 from __future__ import annotations
+import os
 
 import argparse
 import json
@@ -19,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mistakes  # noqa: E402
 import results  # noqa: E402
 
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 
 
 def _num(fm: str, key: str) -> float | None:

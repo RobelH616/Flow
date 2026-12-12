@@ -13,6 +13,7 @@ A rewritten note gets `depth: full` in its frontmatter, so the run can be stoppe
     python tools/deepen_notes.py --jobs 3                 # lectures in parallel
 """
 from __future__ import annotations
+import os
 
 import argparse
 import json
@@ -29,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import course_index  # noqa: E402
 from gen_notes import CLAUDE, MODEL, obsidian_math  # noqa: E402
 
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 MAX_CHARS = 200_000
 _STR = {"type": "string"}
 SCHEMA = {"type": "object", "required": ["concepts"], "properties": {"concepts": {"type": "array", "items": {

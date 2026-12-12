@@ -90,7 +90,7 @@ for _s in (sys.stdout, sys.stderr):
     except AttributeError:
         pass
 
-VAULT = Path(__file__).resolve().parents[2]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[2])
 STATIC = Path(__file__).resolve().parent / "static"
 STATE = VAULT / ".hub"
 STATE.mkdir(exist_ok=True)

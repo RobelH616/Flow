@@ -9,6 +9,7 @@ themselves only for the few topics you actually write questions on.
     python tools/snapshot.py              # every module
 """
 from __future__ import annotations
+import os
 
 import argparse
 import datetime as dt
@@ -18,7 +19,7 @@ import sys
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 sys.path.insert(0, str(VAULT / "tools"))
 import learner_profile  # noqa: E402
 import skills  # noqa: E402

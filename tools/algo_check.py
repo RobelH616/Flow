@@ -19,6 +19,7 @@ its step count, run in the sandbox.
 Add --json for machine-readable output (the hub and make-paper use it).
 """
 from __future__ import annotations
+import os
 
 import argparse
 import json
@@ -29,7 +30,7 @@ import sys
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 SOURCES = {
     "selection": "IFP COMS10016_17_OR.pdf p.5-6; sort.c selectionSort",
     "insertion": "IFP COMS10016_17_OR.pdf p.7; sort.c insertionSort",

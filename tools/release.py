@@ -10,6 +10,7 @@ soon as its week arrives, so notes are never regenerated or lost.
     python tools/release.py --dry-run
 """
 from __future__ import annotations
+import os
 
 import datetime as dt
 import re
@@ -19,7 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import schedule as term  # noqa: E402
 
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 IFP = "Imperative and Functional Programming"
 WIKI = re.compile(r"\[\[([^\]|#]+)")
 

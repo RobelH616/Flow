@@ -15,6 +15,7 @@ unit site gave: never invent one.
     python tools/timetable.py deadline remove --module "Software Tools" --name "TB1 test"
 """
 from __future__ import annotations
+import os
 
 import argparse
 import datetime as dt
@@ -23,7 +24,7 @@ import sys
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 NOTE = Path("Progress") / "Timetable.md"
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 UNI_HEAD = "| Day | Time | What | Where | Source |\n|---|---|---|---|---|"

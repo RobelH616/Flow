@@ -8,6 +8,7 @@ never sees it before submitting). Marking records everything where the rest of t
 - Practice/Algorithms/Trace log.md in Obsidian: every attempt, the trace given vs expected.
 """
 from __future__ import annotations
+import os
 
 import datetime as dt
 import json
@@ -19,7 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import algo_check as ac  # noqa: E402
 
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 MODULE = "Imperative and Functional Programming"
 CONCEPTS = {"selection": ["Selection Sort"], "insertion": ["Insertion Sort"], "quick": ["Quick Sort", "Divide and Conquer Sorting"],
             "merge": ["Merge Sort", "Divide and Conquer Sorting"], "binary": ["Binary Search"], "linear": ["Linear Search"]}

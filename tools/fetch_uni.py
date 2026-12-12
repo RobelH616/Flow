@@ -12,6 +12,7 @@ Sign-in handling (one profile, silent renewal, honest checks) is in tools/uni_se
     uv run tools/fetch_uni.py
     uv run tools/fetch_uni.py --check     # no window, no downloads: is the saved sign-in still good?
 """
+import os
 import json
 import re
 import subprocess
@@ -24,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import uni_session as us  # noqa: E402
 from uni_session import PROFILE, subfolder  # noqa: E402,F401  (subfolder: the sync imports it from here too)
 
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 URLS = {m: list(dict.fromkeys(v)) for m, v in json.loads((VAULT / "tools" / "uni_urls.json").read_text(encoding="utf-8")).items()}   # deduplicated
 NLM = str(Path.home() / ".local" / "bin" / "notebooklm")
 SIGN_IN_PAGES = {"Blackboard": "https://www.ole.bris.ac.uk/", "SharePoint": None}   # SharePoint: a file we have

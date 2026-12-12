@@ -11,6 +11,7 @@ FSRS schedule is separate.
     uv run tools/anki_export.py [out.apkg]        # default: Progress/flashcards/Uni Vault.apkg
 """
 from __future__ import annotations
+import os
 
 import html
 import re
@@ -20,7 +21,7 @@ from pathlib import Path
 import genanki
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 sys.path.insert(0, str(VAULT / "tools" / "hub"))
 
 MODEL = genanki.Model(

@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import course_index  # noqa: E402
 import proposals  # noqa: E402  (AI cards wait for approval)
 
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 NLM = str(Path.home() / ".local" / "bin" / "notebooklm")
 CLAUDE = shutil.which("claude") or "claude"
 MODEL = os.environ.get("STUDY_NOTES_MODEL", "opus")

@@ -8,6 +8,7 @@ titles and attachments; the files themselves stay out of git (*.pdf is ignored),
     python tools/library.py --search "backpropagation chain rule"
 """
 from __future__ import annotations
+import os
 
 import argparse
 import datetime as dt
@@ -16,7 +17,7 @@ import re
 import sys
 from pathlib import Path
 
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 EXT = {".pdf", ".txt", ".md", ".html", ".htm", ".epub"}
 MAX_BYTES = 200 * 1024 * 1024
 

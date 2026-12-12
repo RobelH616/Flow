@@ -22,6 +22,7 @@ wrong idea), `root_concept` (the prerequisite it really came from, which the lea
     python tools/mistakes.py recheck           re-apply the fixed rule to old records (run once after upgrading)
 """
 from __future__ import annotations
+import os
 
 import argparse
 import datetime as dt
@@ -33,7 +34,7 @@ import threading
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 sys.path.insert(0, str(VAULT / "tools"))
 from cardgate import similar  # noqa: E402
 from learner import patterns  # noqa: E402

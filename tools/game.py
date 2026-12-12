@@ -12,6 +12,7 @@ civilisation, and finally a space age. The streak is the run of days with any XP
     python tools/game.py           # level, streak, XP by source
 """
 from __future__ import annotations
+import os
 
 import datetime as dt
 import json
@@ -20,7 +21,7 @@ import sys
 import time
 from pathlib import Path
 
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 sys.path.insert(0, str(Path(__file__).parent))
 
 # what each kind of real work is worth

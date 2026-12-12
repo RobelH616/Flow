@@ -11,12 +11,13 @@ Code runs only in the WSL sandbox (no network, Windows drives hidden), with NumP
 and longer limits than practice problems. Datasets go in the project's `data/` folder.
 """
 from __future__ import annotations
+import os
 
 import datetime as dt
 import re
 from pathlib import Path
 
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 ROOT = "Projects"
 TEXT = {".py", ".md", ".txt", ".c", ".h", ".hs", ".java", ".sh", ".sql", ".json", ".csv", ".toml", ".yaml", ".yml",
         ".ipynb", ".js", ".html", ".css", ".v", ".cfg", ".ini", ".gitignore"}

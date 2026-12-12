@@ -13,12 +13,13 @@ the tutor's own "Covered from your note:" and "Check later:" lines.
     python tools/note_items.py --module "Software Tools"                # every topic with gaps
 """
 from __future__ import annotations
+import os
 
 import re
 import sys
 from pathlib import Path
 
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 PLACEHOLDERS = {"command", "cmd", "cmd1", "cmd2", "file", "file1", "file2", "n", "string", "dir", "path",
                 "name", "args", "arg", "pattern", "user", "host", "...", "<file>", "<command>"}
 STOP = {"the", "and", "for", "with", "from", "into", "that", "this", "what", "which", "does", "how", "why", "when",

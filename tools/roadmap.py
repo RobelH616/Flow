@@ -7,13 +7,14 @@ task by position AND text, so an edit made in Obsidian meanwhile is never overwr
     python tools/roadmap.py            # progress per section and the current term's open tasks
 """
 from __future__ import annotations
+import os
 
 import datetime as dt
 import re
 import sys
 from pathlib import Path
 
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 NOTE = "Progress/Roadmap.md"
 TASK = re.compile(r"^(\s*[-*+] \[)([ xX])(\] )(.*)$")
 HEAD = re.compile(r"^(#{2,3}) +(.*?)\s*$")

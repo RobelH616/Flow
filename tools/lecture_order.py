@@ -14,6 +14,7 @@ Where the week comes from, per module (no guessing: if nothing below matches, th
     python tools/lecture_order.py            # update all modules
 """
 from __future__ import annotations
+import os
 
 import datetime as dt
 import re
@@ -25,7 +26,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.path.insert(0, str(Path(__file__).parent))
 import schedule as term  # noqa: E402  (term calendar + the Software Tools / Maths A unit schedules)
 import modules  # noqa: E402  (units added with tools/new_module.py)
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 IFP_SITE = "https://uob-coms10016.github.io/2026/"
 CACHE = VAULT / "tools" / ".cache" / "coms10016"
 

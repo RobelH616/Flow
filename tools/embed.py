@@ -3,6 +3,7 @@
 # dependencies = ["fastembed>=0.4", "numpy>=1.26"]
 # ///
 """Meaning-based search over the lecture pages, to back up keyword search when a question uses different words
+import os
 from the slides ("adding signed numbers gives a wrong answer" → the overflow pages).
 
 Runs locally on the CPU with fastembed (Apache-2.0, ONNX) and BAAI/bge-small-en-v1.5 (MIT, 384 dimensions); no API.
@@ -28,7 +29,7 @@ from pathlib import Path
 import numpy as np
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 DB = VAULT / ".hub" / "course_index.sqlite"
 MODEL = "BAAI/bge-small-en-v1.5"
 CACHE = VAULT / "tools" / ".cache" / "fastembed"

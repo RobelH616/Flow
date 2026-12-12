@@ -11,6 +11,7 @@ Only the lecturers' files are uploaded (no web pages).
 
     uv run tools/rebuild_notebook.py "Computer Architecture"
 """
+import os
 import json
 import re
 import subprocess
@@ -20,7 +21,7 @@ from pathlib import Path
 from pypdf import PdfWriter
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 NLM = str(Path.home() / ".local" / "bin" / "notebooklm")
 _dups = VAULT / "tools" / "duplicates.json"   # files another, more detailed file already contains (dedupe_sources.py)
 DUPLICATES = set(json.loads(_dups.read_text(encoding="utf-8"))["duplicates"]) if _dups.exists() else set()

@@ -46,7 +46,7 @@ import time
 import traceback
 from pathlib import Path
 
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 sys.path.insert(0, str(VAULT / "tools"))
 
 SHARES = {"fix": 0.45, "probe": 0.15, "maintain": 0.25, "sharpen": 0.15}

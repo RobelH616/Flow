@@ -14,6 +14,7 @@ Stored in Progress/learner/observations.json, shown in Progress/learner/How I le
 every message (through the learner model's summary).
 """
 from __future__ import annotations
+import os
 
 import argparse
 import datetime as dt
@@ -23,7 +24,7 @@ import re
 import sys
 from pathlib import Path
 
-VAULT = Path(__file__).resolve().parents[2]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[2])
 SECTIONS = {"worked": "Explanations that worked", "failed": "Explanations that didn't land",
             "habits": "How they work", "prefers": "What they've asked for"}
 REASONS = ("contradicted", "superseded", "stale", "low-signal")

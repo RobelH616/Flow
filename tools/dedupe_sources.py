@@ -14,6 +14,7 @@ The files stay in the vault and the hub (the Slides tab still opens them). What 
     python tools/dedupe_sources.py --nlm-delete    # remove the duplicates from NotebookLM (needs NotebookLM signed in)
 """
 from __future__ import annotations
+import os
 
 import argparse
 import json
@@ -23,7 +24,7 @@ import sys
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-VAULT = Path(__file__).resolve().parents[1]
+VAULT = Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[1])
 sys.path.insert(0, str(VAULT / "tools"))
 import course_index  # noqa: E402
 
