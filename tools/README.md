@@ -156,3 +156,7 @@ Everything, in one command (87 tests on 2026-10-26; Git Bash):
 ```
 uvx --with flask --with waitress --with python-frontmatter --with fsrs==6.3.2 --with sympy pytest -q -p no:cacheprovider $(ls tools/test_*.py tools/hub/test_*.py)
 ```
+
+## Study mode (2026-12-11)
+One mode replaces Learn and Cram: `tools/flow/planner.py` (what to learn next, by exam marks per minute; no state) and `tools/flow/study.py` (the next-card engine; state in `Progress/flow/study.json`, migrated once from `learn.json`, which is left untouched as a backup). Routes `/api/flow/study/next|advance|skip|break|plan|overview`; answers go through `/api/flow/answer` (cards carry `engine: "study"`) and `record.py`'s existing modes only (pretest = testout without a mistake row, check = learn, relearn/review = review, timed = cram). `FLOW_NOW=2026-12-11T14:00` fakes the clock (dev and tests). The old Learn/Cram routes still work.
+- **Rollback:** `git revert -m 1 <the Study merge commit>`, then delete `Progress/flow/study.json` (Learn's `learn.json` was never changed, so Learn resumes where it was).

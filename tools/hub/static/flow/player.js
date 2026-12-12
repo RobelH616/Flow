@@ -20,7 +20,9 @@ export function createPlayer(root, shell) {
   const renderMd = (md, el) => window.renderMd(md, el);
   const review = () => shell.mode === "review";
   const cramOn = () => shell.mode === "cram";
-  const qmod = () => (review() ? "*" : shell.module);   // Review is one queue across every module
+  const studyOn = () => shell.mode === "study";
+  const studyNext = async () => show(await post("/api/flow/study/next", { module: shell.pick || "auto" }));
+  const qmod = () => (review() ? "*" : studyOn() ? (P.card?.module || shell.module) : shell.module);   // Review is one queue across every module
   const REVIEW_LABEL = { card: "Flashcard", idea: "Due for review", mistake: "Mistake retest", retest: "Review" };
 
   async function show(card) {
@@ -28,7 +30,9 @@ export function createPlayer(root, shell) {
     // a reply that arrives after switching mode belongs to the other mode: drop it
     const isReview = card.mode === "review" || card.kind === "review-done";
     const isCram = card.mode === "cram";
-    if (card.cl) {   // a Cram-Learn card: Learn's loop on the plan's topic, shown in Cram (and in Learn if switched)
+    if (studyOn() || card.engine === "study") {   // Study mode: only its own cards, whichever record mode they use
+      if (!studyOn() || (card.engine !== "study" && !card.error)) return;
+    } else if (card.cl) {   // a Cram-Learn card: Learn's loop on the plan's topic, shown in Cram (and in Learn if switched)
       if (review()) return;
       if (card.module && card.module !== shell.module) shell.useModule(card.module);
     } else if (isReview !== review() || isCram !== cramOn()) return;
@@ -39,6 +43,7 @@ export function createPlayer(root, shell) {
     shell.onCard(card);
     const k = card.kind;
     if (k === "wait") return waitThenNext(card);
+    if (card.engine === "study" && card.module) shell.showModule?.(card.module);
     const el = document.createElement("div");
     el.className = "fl-card";
     el.dataset.kind = k; el.dataset.type = card.type || "";
@@ -53,6 +58,12 @@ export function createPlayer(root, shell) {
     if (k === "cram-learn" || k === "cram-reteach") return drawCramRead(el, card);
     if (k === "cram-done") return drawCramDone(el, card);
     if (k === "anchor") return drawAnchor(el, card);
+    if (k === "topic-start") return drawTopicStart(el, card);
+    if (k === "explain") return drawExplain(el, card);
+    if (k === "break") return drawBreak(el, card);
+    if (k === "bedtime") return drawBedtime(el, card);
+    if (k === "mock") return drawMock(el, card);
+    if (k === "study-done") return drawStudyDone(el, card);
     if (k === "cl-done") return drawClDone(el, card);
     el.innerHTML = `<div class="fl-body">${esc(card.text || card.error || "Nothing to show.")}</div>`;
   }
@@ -124,7 +135,7 @@ export function createPlayer(root, shell) {
   }
 
   async function drawCheck(el, c) {
-    const label = c.mode === "cram" ? `${c.cram_label || "Timed"} · exam pace ${Math.round(c.cram?.pace || 0)} s` : c.mode === "review" ? `${REVIEW_LABEL[c.review_kind] || "Review"}${c.summary ? ` · ${c.summary.total - c.summary.left}/${c.summary.total}` : ""}` : c.boss ? `Boss round ${c.boss_i}/${c.boss_n}` : c.mode === "testout" ? `Test-out ${c.testout_i}/3` : c.reask ? "Again, another way" : c.recall ? "Quick recall" : "Check";
+    const label = c.engine === "study" ? `${esc(c.label || "Check")}${c.pace ? ` · exam pace ${Math.round(c.pace)} s` : ""}` : c.mode === "cram" ? `${c.cram_label || "Timed"} · exam pace ${Math.round(c.cram?.pace || 0)} s` : c.mode === "review" ? `${REVIEW_LABEL[c.review_kind] || "Review"}${c.summary ? ` · ${c.summary.total - c.summary.left}/${c.summary.total}` : ""}` : c.boss ? `Boss round ${c.boss_i}/${c.boss_n}` : c.mode === "testout" ? `Test-out ${c.testout_i}/3` : c.reask ? "Again, another way" : c.recall ? "Quick recall" : "Check";
     el.innerHTML = kindLine(label, `<span class="pill">${esc(c.topic)}</span>`) + `<div class="fl-w"></div>
       <div class="fl-actions"><button class="fl-btn primary" data-go="submit">Check <kbd>Enter</kbd></button>
       <div class="fl-conf" role="group" aria-label="How sure are you?">sure? ${["guess", "unsure", "sure"].map((x) => `<button data-c="${x}">${x}</button>`).join("")}</div>
@@ -140,6 +151,7 @@ export function createPlayer(root, shell) {
     P.enter = submit;
     P.widget.focus();
     if (c.mode === "cram" && c.cram?.pace) paceBar(el, c.cram.pace);
+    if (c.engine === "study" && c.pace) paceBar(el, c.pace);
     if (["written", "maths", "boolean"].includes(c.type)) {   // working, diagrams, K-maps: draw it instead of typing
       const b = document.createElement("button");
       b.className = "fl-btn"; b.dataset.go = "draw"; b.textContent = "✏ Draw instead";
@@ -391,6 +403,7 @@ export function createPlayer(root, shell) {
   async function waitThenNext(card) {
     root.innerHTML = `<div class="fl-card"><div class="fl-body">${esc(card.text || "One moment…")}</div></div>`;
     await sleep(1500);
+    if (studyOn()) return studyNext();
     show(await post("/api/flow/next", { module: shell.module }));
   }
 
@@ -418,6 +431,65 @@ export function createPlayer(root, shell) {
     if (c.fresh) shell.celebrate();
   }
 
+  // ---------------------------------------------------------------- Study mode cards
+  const KIND_NAME = { claim: "The idea", example: "Example", why: "Why", trap: "Watch out", exam: "In the exam", reteach: "Another way to see it" };
+  function drawTopicStart(el, c) {
+    const ms = c.exam_days != null ? `Exam in ${c.exam_days} day${c.exam_days === 1 ? "" : "s"}` : "";
+    el.innerHTML = kindLine("Next topic", `<span class="pill">${esc(MOD_SHORT(c.module))}</span>${c.depth === "recognition" ? `<span class="pill">quick pass</span>` : ""}`)
+      + `<div class="fl-big"></div>
+      <div class="fl-strip"><span>~<b>${c.minutes}</b> min</span><span>${c.ideas_left} ideas</span><span>${ms}</span><span><b>${c.ready}%</b> ready</span></div>
+      <div class="fl-body fl-summary">${(c.triage || []).map((l) => `<div>${esc(l)}</div>`).join("")}${(c.warnings || []).map((w) => `<div class="fl-warn">${esc(w)}</div>`).join("")}</div>
+      <div class="fl-actions"><button class="fl-btn primary">Start <kbd>Enter</kbd></button>
+      <a class="fl-btn" href="#/legacy/note?path=${encodeURIComponent(c.note || "")}" target="_blank" rel="noopener">Open note</a></div>`;
+    el.querySelector(".fl-big").textContent = c.topic;
+    const go = async () => { P.enter = null; show(await post("/api/flow/study/advance", { card_id: "" })); };
+    el.querySelector("button").onclick = go; P.enter = go; el.querySelector("button").focus();
+  }
+  function drawExplain(el, c) {
+    const dots = Array.from({ length: c.of }, (_, k) => `<i class="${k < c.chunk - 1 ? "done" : k === c.chunk - 1 ? "doing" : ""}"></i>`).join("");
+    el.innerHTML = kindLine(c.reteach ? "Another way to see it" : KIND_NAME[c.k] || "Learn",
+      `<span class="pill">${esc(c.topic)}</span><span class="fl-chunkno">chunk ${c.chunk}/${c.of}</span>`)
+      + `<div class="fl-chunkdots">${dots}</div><div class="fl-body fl-explain"></div><div class="fl-tag"></div>
+      ${c.gen?.status === "making" ? `<div class="fl-hint fl-writing">A fuller explanation is being written: this one is from your note.</div>` : ""}
+      <div class="fl-actions"><button class="fl-btn primary">Continue <kbd>Enter</kbd></button>
+      <button class="fl-btn" data-go="skip">I know this: check me <kbd>K</kbd></button>
+      <span class="fl-hint"><kbd>/</kbd> ask</span></div>`;
+    renderMd(c.text || "", el.querySelector(".fl-explain"));
+    renderMd(c.tag || "", el.querySelector(".fl-tag"));
+    const t0 = performance.now();
+    const go = async () => { P.enter = null; show(await post("/api/flow/study/advance", { card_id: c.card_id, seconds: Math.round((performance.now() - t0) / 1000) })); };
+    const skip = async () => { P.enter = null; show(await post("/api/flow/study/skip", { card_id: c.card_id })); };
+    el.querySelector(".fl-btn.primary").onclick = go; P.enter = go;
+    el.querySelector('[data-go="skip"]').onclick = skip; P.skip = skip;
+    el.querySelector(".fl-btn.primary").focus();
+  }
+  function drawBreak(el, c) {
+    el.innerHTML = kindLine("Break") + `<div class="fl-big">${c.offer ? "Take five?" : `Break until ${esc(c.until)}`}</div>
+      <div class="fl-body">${esc(c.why || "Stand up, drink some water, look out of a window.")}</div>
+      <div class="fl-actions">${c.offer ? `<button class="fl-btn primary" data-go="start">Take 5 minutes <kbd>Enter</kbd></button><button class="fl-btn" data-go="end">Carry on</button>`
+        : `<button class="fl-btn primary" data-go="end">I'm back <kbd>Enter</kbd></button>`}</div>`;
+    const act = async (a) => { P.enter = null; show(await post("/api/flow/study/break", { action: a })); };
+    el.querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => act(b.dataset.go)));
+    P.enter = () => act(c.offer ? "start" : "end");
+  }
+  function drawBedtime(el, c) {
+    el.innerHTML = kindLine("Bedtime") + `<div class="fl-big">Sleep: it's part of learning.</div>
+      <div class="fl-body">Your brain files today's ideas while you sleep. Tomorrow starts with a short warm-up on them.${(c.tomorrow || []).length ? `<br>Tomorrow: ${c.tomorrow.map(esc).join(" · ")}` : ""}</div>
+      <div class="fl-actions"><button class="fl-btn" data-go="late">Keep going 30 more minutes</button></div>`;
+    el.querySelector('[data-go="late"]').onclick = async () => show(await post("/api/flow/study/break", { action: "late" }));
+  }
+  function drawMock(el, c) {
+    el.innerHTML = kindLine("Mock exam", `<span class="pill">${esc(MOD_SHORT(c.module))}</span>`) + `<div class="fl-big">Time for a full mock</div>
+      <div class="fl-body">The exam is close: one full timed mock now shows where you'll lose marks. It's on the Papers page.</div>
+      <div class="fl-actions"><a class="fl-btn primary" href="#/legacy/papers">Open Papers</a><button class="fl-btn" data-go="later">Not now <kbd>Enter</kbd></button></div>`;
+    el.querySelector('[data-go="later"]').onclick = studyNext; P.enter = studyNext;
+  }
+  function drawStudyDone(el, c) {
+    el.innerHTML = kindLine("Study") + `<div class="fl-big">Nothing more right now</div><div class="fl-body">${esc(c.why || "")}</div>
+      <div class="fl-actions"><button class="fl-btn primary">Check again <kbd>Enter</kbd></button></div>`;
+    el.querySelector("button").onclick = studyNext; P.enter = studyNext;
+  }
+
   function drawReviewDone(el, c) {
     const s = c.summary || {};
     el.innerHTML = kindLine("Review") + `<div class="fl-big">${s.total ? "Review done" : "Nothing due"}</div>
@@ -443,12 +515,15 @@ export function createPlayer(root, shell) {
       root.innerHTML = `<div class="fl-card"><div class="fl-body">Loading…</div></div>`;
       P.card = null; P.history = [];
       if (review()) { await post("/api/flow/review/start", { module: "*" }); return show(await post("/api/flow/review/next", { module: "*" })); }
+      if (studyOn()) return studyNext();
       if (cramOn()) return show(await post("/api/flow/cram/next", { module: shell.module }));   // carries on a running cram, else setup
       show(await post("/api/flow/next", { module: shell.module, topic }));
     },
     key(e) {
       if (e.key === "Enter" && !e.shiftKey && P.enter && !(e.target instanceof HTMLTextAreaElement)) { e.preventDefault(); P.enter(); return true; }
       if (P.card?.kind === "offer-testout" && e.key.toLowerCase() === "t") { testout(true); return true; }
+      if (P.card?.kind === "explain" && e.key.toLowerCase() === "k" && P.skip) { P.skip(); return true; }
+      if (P.card?.kind === "explain" && e.key === " ") { e.preventDefault(); P.enter?.(); return true; }
       if (P.phase === "answer" && P.widget && P.widget.key(e)) return true;
       return false;
     },

@@ -271,7 +271,8 @@ def public(item: dict) -> dict:
 
 
 def mark(vault: Path, module: str, qid: str, choice: str, confidence: str = "", seconds: float | None = None,
-         source: str = "drill", recall: str = "", check: str = "", mistake_source: str = "question bank") -> dict:
+         source: str = "drill", recall: str = "", check: str = "", mistake_source: str = "question bank",
+         add_mistake: bool = True) -> dict:
     """Mark one answer: log it, update the topic, and diagnose a wrong choice from the trap it fell into."""
     import mastery
     import mistakes
@@ -290,7 +291,10 @@ def mark(vault: Path, module: str, qid: str, choice: str, confidence: str = "", 
             mastery.update(vault, c, 100 * est["now"], absolute=True)
     out = {"id": qid, "correct": right, "answer": item["answer"], "explain": item["explain"], "concepts": item["concepts"],
            "source": item.get("source", {}), "origin": item.get("origin", ""), "diagnosis": "", "repeat": False}
-    if not right and choice in LETTERS:
+    if not right and choice in LETTERS and not add_mistake:   # a cold pretest: placement evidence, no mistake row
+        trap = (item.get("traps") or {}).get(choice, {})
+        out |= {"diagnosis": trap.get("why", "")}
+    elif not right and choice in LETTERS:
         trap = (item.get("traps") or {}).get(choice, {})
         m = mistakes.add(vault, item["concepts"][0], item["stem"], f"{choice}: {item['options'][choice]}",
                          f"{item['answer']}: {item['options'][item['answer']]}", trap.get("category", "concept"),

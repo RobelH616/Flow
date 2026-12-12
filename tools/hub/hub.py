@@ -4551,6 +4551,47 @@ def api_flow_testout():
     return jsonify(flow_session.testout(VAULT, str(b.get("module", "")), str(b.get("topic", "")), bool(b.get("take"))))
 
 
+@app.post("/api/flow/study/next")
+def api_flow_study_next():
+    """Study mode: the next card (module 'auto' = the planner picks; a module name pins it)."""
+    from flow import study
+    b = request.get_json(force=True) or {}
+    return jsonify(study.next_card(VAULT, str(b.get("module", "auto") or "auto")))
+
+
+@app.post("/api/flow/study/advance")
+def api_flow_study_advance():
+    from flow import study
+    b = request.get_json(force=True) or {}
+    return jsonify(study.advance(VAULT, str(b.get("card_id", "")), b.get("seconds")))
+
+
+@app.post("/api/flow/study/skip")
+def api_flow_study_skip():
+    from flow import study
+    b = request.get_json(force=True) or {}
+    return jsonify(study.skip(VAULT, str(b.get("card_id", ""))))
+
+
+@app.post("/api/flow/study/break")
+def api_flow_study_break():
+    from flow import study
+    b = request.get_json(force=True) or {}
+    return jsonify(study.take_break(VAULT, str(b.get("action", "end"))))
+
+
+@app.get("/api/flow/study/plan")
+def api_flow_study_plan():
+    from flow import study
+    return jsonify(study.plan_view(VAULT))
+
+
+@app.get("/api/flow/study/overview")
+def api_flow_study_overview():
+    from flow import study
+    return jsonify(study.overview(VAULT))
+
+
 @app.post("/api/flow/answer")
 def api_flow_answer():
     b = request.get_json(force=True) or {}

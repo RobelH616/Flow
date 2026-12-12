@@ -26,7 +26,8 @@ from learner import bank  # noqa: E402
 # Flow answer type -> results.TYPES (no new types needed)
 TYPE_MAP = {"mcq": "mcq", "predict": "short", "written": "explain", "cloze": "short", "maths": "calculation",
             "whiteboard": "calculation", "code": "code", "sql": "code", "terminal": "code", "parsons": "code",
-            "trace": "trace", "truthtable": "calculation", "boolean": "calculation"}
+            "trace": "trace", "truthtable": "calculation", "boolean": "calculation", "choice": "mcq",
+            "faded": "calculation"}
 MODES = {"learn": ("prompted", "check"), "testout": ("unprompted", "placement"), "boss": ("unprompted", "final"),
          "review": ("unprompted", "retest"), "cram": ("unprompted", "check")}
 
@@ -39,17 +40,18 @@ def how(mode: str, asked: bool) -> tuple[str, str, str]:
 
 
 def mcq(vault: Path, module: str, qid: str, choice: str, mode: str, asked: bool = False, confidence: str = "",
-        seconds: float | None = None, retest_of: str = "") -> dict:
+        seconds: float | None = None, retest_of: str = "", add_mistake: bool = True) -> dict:
     source, recall, check = how(mode, asked)
     r = bank.mark(vault, module, qid, choice, confidence, seconds, source, recall=recall, check=check,
-                  mistake_source=f"Flow ({mode})")
+                  mistake_source=f"Flow ({mode})", add_mistake=add_mistake)
     if retest_of:
         _retest(vault, retest_of, r["correct"])
     return r
 
 
 def written(vault: Path, module: str, card: dict, answer: str, g: dict, mode: str, asked: bool = False,
-            confidence: str = "", seconds: float | None = None, retest_of: str = "", log_row: bool = True) -> dict:
+            confidence: str = "", seconds: float | None = None, retest_of: str = "", log_row: bool = True,
+            add_mistake: bool = True) -> dict:
     """Log a graded written answer (g from grade.grade_written). Returns {row, mistake}.
     log_row=False: the answer's evidence goes in another log (a Flow idea review), so no results.jsonl row."""
     source, recall, check = how(mode, asked)
@@ -61,7 +63,7 @@ def written(vault: Path, module: str, card: dict, answer: str, g: dict, mode: st
                       module=module, source=source, confidence=confidence if confidence in results.CONFIDENCE else "",
                       seconds=seconds, recall=recall, check=check)
     m = None
-    if g["score"] < g["of"]:
+    if g["score"] < g["of"] and add_mistake:
         m = mistakes.add(vault, card["topic"], card["prompt"], answer or "(no answer)", card["expected"],
                          "incomplete" if g["score"] > 0 else ("recall" if not (answer or "").strip() else "concept"),
                          why=g.get("missing", ""), source=f"Flow ({mode})", module=module, confidence=confidence,

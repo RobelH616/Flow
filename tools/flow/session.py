@@ -434,6 +434,9 @@ def answer(vault: Path, module: str, card_id: str, given: str, seconds: float | 
             return {"error": "That card has expired: here's the current one.", "next": nxt}
         p["answered"] = True
     given = _save_drawing(vault, card_id, given)
+    if p.get("engine") == "study":
+        from . import study
+        return study.answer(vault, card_id, p, given, seconds, confidence, asked)
     if p["mode"] == "cram":
         return _cram_answer(vault, module, card_id, p, given, seconds, confidence, asked)
     if p["mode"] == "review":

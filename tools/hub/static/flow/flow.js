@@ -8,7 +8,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const get = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const set = (k, v) => localStorage.setItem(k, JSON.stringify(v));
 
-const MODES = [["learn", "Learn"], ["review", "Review"], ["cram", "Cram"]];
+const MODES = [["study", "Study"], ["review", "Review"]];
 const MODE_PAGES = {};
 const OLD_PAGES = [["home", "Today"], ["topics", "Topics"], ["topic", null], ["drill", "Drill"], ["cards", "Flashcards"],
   ["session", "Daily session"], ["mistakes", "Mistakes"], ["papers", "Papers"], ["cram", "Cram plan"], ["progress", "Progress"],
@@ -22,17 +22,18 @@ export async function mountFlow(view) {
   current?.destroy();
   document.body.classList.add("flow-on");
   if (get("flow-theme", "dark") === "light") document.body.classList.add("flow-light");
-  const S = { module: "", modules: [], overview: null, el: view, mode: "learn" };
+  const S = { module: "", modules: [], overview: null, el: view, mode: "study", pick: get("flow-study-pick", "auto") };
   const { modules, default: dflt } = await window.api("/api/flow/modules");
   S.modules = modules;
   S.module = modules.some((m) => m.name === get("flow-module", "")) ? get("flow-module", "") : dflt;
   view.innerHTML = `<div class="fl">
     <header class="fl-top">
       <span class="fl-brand">Flow</span>
-      <div class="fl-modes" role="tablist" aria-label="Mode">${MODES.map(([k, n]) => `<button role="tab" data-mode="${k}" class="${k === "learn" ? "on" : ""}" aria-selected="${k === "learn"}">${n}</button>`).join("")}</div>
-      <select class="fl-mod" aria-label="Module">${modules.map((m) => `<option value="${esc(m.name)}">${esc(m.name)}${m.exam ? ` · exam ${m.exam.slice(5)}` : ""}</option>`).join("")}</select>
+      <div class="fl-modes" role="tablist" aria-label="Mode">${MODES.map(([k, n]) => `<button role="tab" data-mode="${k}" class="${k === "study" ? "on" : ""}" aria-selected="${k === "study"}">${n}</button>`).join("")}</div>
+      <select class="fl-mod" aria-label="Module"><option value="auto">Auto: the plan picks</option>${modules.map((m) => `<option value="${esc(m.name)}">${esc(m.name)}${m.exam ? ` · exam ${m.exam.slice(5)}` : ""}</option>`).join("")}</select>
       <div class="fl-stats" aria-live="polite">
-        <span class="fl-stat" title="Ideas cleared in this topic">topic <b class="s-cov">–</b></span>
+        <span class="fl-stat" title="Ideas learned in this topic">topic <b class="s-cov">–</b></span>
+        <span class="fl-stat" title="Exam-ready: expected score if the exam were today">ready <b class="s-ready">–</b></span>
         <span class="fl-stat fl-combo" title="Right answers in a row">combo <b class="s-combo">0</b></span>
         <span class="fl-stat" title="Recent accuracy (aim: 75–85%)">acc <b class="s-acc">–</b></span>
       </div>
@@ -48,11 +49,13 @@ export async function mountFlow(view) {
   </div>`;
   let alive = true;   // async replies that arrive after leaving Flow must not touch the next page
   const $ = (s) => (alive && view.querySelector(s)) || document.createElement("div");
-  $(".fl-mod").value = S.module;
+  $(".fl-mod").value = S.pick === "auto" ? "auto" : S.module;
 
   const shell = {
     get module() { return S.module; },
     get mode() { return S.mode; },
+    get pick() { return S.pick; },
+    showModule(m) { if (m) S.module = m; },
     setMode: (m) => setMode(m),
     useModule(m) {   // Cram-Learn moves between modules as the plan does
       if (!m || m === S.module) return;
@@ -61,7 +64,8 @@ export async function mountFlow(view) {
       refreshStats();
     },
     onCard(card) {
-      if (card.coverage) drawCoverage(card);
+      if (S.mode === "study") drawStudy(card);
+      else if (card.coverage) drawCoverage(card);
       else if (S.mode === "review") drawReview(card);
       else if (S.mode === "cram") drawCram(card);
       if (card.topic && card.topic !== S.askTopic) resetAsk(card);
@@ -111,7 +115,20 @@ export async function mountFlow(view) {
     $(".s-cov").textContent = `${c.right}/${c.done}`;
     $(".s-bar").style.width = `${(100 * (c.step - 1)) / Math.max(1, c.steps)}%`;
   }
+  function drawStudy(card) {
+    if (card.coverage) drawCoverage(card);
+    else { $(".w-topic").textContent = card.kind === "bedtime" ? "Bedtime" : card.kind === "break" ? "Break" : "Study"; $(".fl-dots").innerHTML = ""; }
+    if (card.module) $(".w-topic").insertAdjacentHTML("beforeend", ` · <span>${esc(card.module)}</span>`);
+    if (card.ready != null) $(".s-ready").textContent = card.ready + "%";
+  }
   async function refreshStats() {
+    if (S.mode === "study") {
+      const o = await window.api("/api/flow/study/overview").catch(() => null);
+      if (!o || !alive) return;
+      $(".s-combo").textContent = o.combo;
+      $(".s-acc").textContent = o.accuracy == null ? "–" : o.accuracy + "%";
+      return;
+    }
     const o = await window.api(`/api/flow/overview?module=${encodeURIComponent(S.module)}`).catch(() => null);
     if (!o || !alive) return;
     S.overview = o;
@@ -190,12 +207,18 @@ export async function mountFlow(view) {
     S.mode = m;
     view.querySelectorAll("[data-mode]").forEach((b) => { b.classList.toggle("on", b.dataset.mode === m); b.setAttribute("aria-selected", String(b.dataset.mode === m)); });
     $(".fl-mod").disabled = m === "review";
+    $(".fl-mod").value = m === "study" && S.pick === "auto" ? "auto" : S.module;
     $(".w-topic").textContent = "";
     $(".s-bar").style.width = "0"; $(".s-cov").textContent = "–";
     $(".fl-dots").innerHTML = "";
     player.start();
   }
-  $(".fl-mod").onchange = (e) => { S.module = e.target.value; set("flow-module", S.module); refreshStats(); player.start(); };
+  $(".fl-mod").onchange = (e) => {
+    const v = e.target.value;
+    S.pick = v; set("flow-study-pick", v);
+    if (v !== "auto") { S.module = v; set("flow-module", v); }
+    refreshStats(); player.start();
+  };
   view.querySelector('[data-act="find"]').onclick = () => window.openFind();
   view.querySelector('[data-act="settings"]').onclick = () => openSettings(true);
 
@@ -204,7 +227,7 @@ export async function mountFlow(view) {
   help.className = "fl-help"; help.setAttribute("role", "dialog"); help.setAttribute("aria-label", "Keyboard");
   help.innerHTML = `<b>Keyboard</b><dl>${[
     ["1–4 / A–D", "pick an option"], ["Enter", "check · carry on"], ["Ctrl+Enter", "check (code, SQL, output, drawing)"],
-    ["/", "ask about this card"], ["Esc", "close"], ["J / K", "look back at earlier cards / return"], ["T", "switch Learn · Review · Cram"],
+    ["/", "ask about this card"], ["Esc", "close"], ["J / K", "look back at earlier cards / return"], ["T", "switch Study · Review"], ["Space", "continue (explanations)"], ["K", "skip to the check (explanations)"],
     ["0 / 1, ↑ ↓", "truth tables"], ["↑ ↓, Alt+↑ ↓", "choose / move a line"], ["Ctrl+Z", "undo a stroke (drawing)"],
     ["Ctrl+K", "find anything"], ["?", "this list"],
   ].map(([k, v]) => `<dt><kbd>${k}</kbd></dt><dd>${v}</dd>`).join("")}</dl><div class="fl-tag">Esc or ? to close</div>`;
