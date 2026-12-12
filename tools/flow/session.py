@@ -199,7 +199,7 @@ def _choose(vault: Path, module: str, ms: dict, entry: dict, tl: list[dict], ite
         ts["anchor"] = _anchor(vault, module, entry, items) or {}
         if ts["anchor"]:
             return head | {"kind": "anchor", "anchor": {k: v for k, v in ts["anchor"].items() if k not in ("answer", "explain")}}
-    if ts.get("cramlearn") and ts["anchor"] and "guess" not in ts["anchor"] and not touched:
+    if ts.get("cramlearn") and ts.get("anchor") and "guess" not in ts["anchor"] and not touched:
         return head | {"kind": "anchor", "anchor": {k: v for k, v in ts["anchor"].items() if k not in ("answer", "explain")}}
     if ts["testout"] is None and not touched and len(entry["ideas"]) >= 2:
         return head | {"kind": "offer-testout", "n": TESTOUT_N, "ideas": len(entry["ideas"])}

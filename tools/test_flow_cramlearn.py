@@ -175,3 +175,16 @@ def test_cram_learn_routes(tmp_path, monkeypatch):
     assert card["kind"] == "anchor"
     card = c.post("/api/flow/cramlearn/anchor", json={"module": M, "topic": card["topic"], "guess": "?"}).get_json()
     assert card["kind"] in ("offer-testout", "teach")
+
+
+def test_a_topic_started_before_cram_learn_still_opens(tmp_path):
+    """Regression (2026-12-11): a topic touched in Learn first had no anchor key, and every card crashed."""
+    v = vault(tmp_path)
+    card = session.next_card(v, M)                       # plain Learn: offer, then teach one idea
+    card = session.testout(v, M, card["topic"], False)
+    assert card["kind"] == "teach"
+    session.taught(v, M, card["card_id"])
+    session._cl_open(v, {"module": M, "topic": card["topic"], "depth": "full"})
+    nxt = session.next_card(v, M)
+    assert nxt["kind"] in ("check", "teach") and nxt["cl"]
+    assert session.cramlearn_start(v, [M], 60)["kind"] in ("check", "teach")
