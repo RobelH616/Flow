@@ -1,0 +1,42 @@
+// One keyboard table for Flow. The ? overlay is generated from KEYMAP, and scopeOf() says which keys apply now:
+// overlay / typing / check-answer / check-feedback / explain / stepthrough / gotit.
+export const KEYMAP = [
+  ["Enter / Space", "continue (explanations)", "explain"],
+  ["←", "back to the previous card", "explain"],
+  ["S", "explain it more simply", "explain"],
+  ["E", "another example", "explain"],
+  ["W", "why does it work?", "explain"],
+  ["D", "draw it as a diagram", "explain"],
+  ["[ / ]", "switch between versions of a chunk", "explain"],
+  ["K", "I know this: check me", "explain"],
+  ["T", "read it aloud", "explain"],
+  ["Y / N", "got it? (N = simpler)", "gotit"],
+  ["→ / ←", "next / previous line (step-through)", "stepthrough"],
+  ["1–4", "pick an option", "check-answer"],
+  ["Enter", "check · carry on", "check-answer"],
+  ["Ctrl+Enter", "check (code, SQL, output, drawing)", "typing"],
+  ["0 / 1, ↑ ↓", "truth tables", "check-answer"],
+  ["↑ ↓, Alt+↑ ↓", "choose / move a line", "check-answer"],
+  ["Ctrl+Z", "undo a stroke (drawing)", "check-answer"],
+  ["/", "ask about this card", "any"],
+  ["Esc", "close", "any"],
+  ["Ctrl+K", "find anything", "any"],
+  ["?", "this list", "any"],
+];
+
+export function helpHTML() {
+  return `<b>Keyboard</b><dl>${KEYMAP.map(([k, v]) => `<dt><kbd>${k}</kbd></dt><dd>${v}</dd>`).join("")}</dl><div class="fl-tag">Esc or ? to close</div>`;
+}
+
+export function scopeOf(P, e) {
+  const t = e.target;
+  if (t instanceof HTMLTextAreaElement || t instanceof HTMLInputElement || t instanceof HTMLSelectElement) return "typing";
+  const k = P.card?.kind;
+  if (k === "explain") {
+    if (P.gotit) return "gotit";
+    if (P.step && !P.step.done()) return "stepthrough";
+    return "explain";
+  }
+  if (k === "check") return P.phase === "answer" ? "check-answer" : "check-feedback";
+  return k || "";
+}

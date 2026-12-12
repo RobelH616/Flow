@@ -169,11 +169,11 @@ def _context(vault: Path, module: str, entry: dict, search=None) -> tuple[list[d
     return hits, note
 
 
-def stream_claude(system: str, prompt: str, timeout: int = 600):
+def stream_claude(system: str, prompt: str, timeout: int = 600, model: str = "", effort: str = ""):
     """Yield text deltas from `claude -p` as they arrive; the last item is the result dict (cost, usage)."""
     if os.environ.get("PYTEST_CURRENT_TEST"):
         raise RuntimeError("not run in tests")
-    cmd = [grade.CLAUDE, "-p", "--model", MODEL, "--effort", EFFORT, "--output-format", "stream-json", "--verbose",
+    cmd = [grade.CLAUDE, "-p", "--model", model or MODEL, "--effort", effort or EFFORT, "--output-format", "stream-json", "--verbose",
            "--include-partial-messages", "--system-prompt", system, "--tools", "", "--strict-mcp-config",
            "--disable-slash-commands", "--no-session-persistence"]
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
@@ -402,3 +402,117 @@ def wait_idle(timeout: float = 10):
                 return True
         time.sleep(0.02)
     return False
+
+
+# ---------------------------------------------------------------- variants on demand (S / E / W / D)
+VARIANTS = {"simpler": "Explain it again more simply: fewer symbols, everyday words, one concrete case.",
+            "example": "Give ONE new worked example not already given above, every step shown.",
+            "why": "Explain WHY it is true or why it works: the intuition, in plain words.",
+            "diagram": "Draw it as a small ASCII diagram (in a ``` code block, at most 15 lines, 60 columns) with one "
+                       "sentence saying what it shows.",
+            "deeper": "Go deeper: the formal definition or a proof sketch, as the lecture states it."}
+VARIANT_MODEL = {"deeper": ("opus", "medium")}
+VARIANT_DEFAULT = (os.environ.get("FLOW_VARIANT_MODEL", "haiku"), "low")
+VARIANT_SYSTEM = (
+    "You re-explain ONE idea of a university Computer Science topic for a student who didn't get it the first time. "
+    "Use the lecture's notation. You get the note, lecture excerpts, the idea and the chunks already shown. Output "
+    "NDJSON ONLY, one line per chunk, 1-3 lines: {\"k\":\"" + "variant" + "\",\"text\":...,\"excerpt\":n,\"quote\":...} "
+    "where text is AT MOST 70 words (markdown allowed, `code`, $maths$), and excerpt + quote = 8-25 words copied "
+    "EXACTLY from that excerpt (-1 if copied from the note, 0 and \"\" if nothing supports it). Never add content "
+    "that isn't in the excerpts or the note.")
+_vjobs: dict[str, dict] = {}
+
+
+def variant_file(vault: Path, module: str, entry: dict, iid: str, kind: str, n: int = 0) -> Path:
+    return topic_dir(vault, module, entry["topic"]) / f"{iid}.v-{kind}{'-' + str(n) if n else ''}.json"
+
+
+def load_variant(vault: Path, module: str, entry: dict, iid: str, kind: str, n: int = 0) -> dict | None:
+    d = _read(variant_file(vault, module, entry, iid, kind, n))
+    return d if d and d.get("hash") == entry["hash"] else None
+
+
+def make_variant(vault: Path, module: str, entry: dict, idea: dict, kind: str, n: int = 0, runner=None, search=None) -> dict:
+    hits, note = _context(vault, module, entry, search)
+    stem = Path(entry["note"]).stem
+    src = _words(note) | (set().union(*[_words(h["text"]) for h in hits]) if hits else set())
+    shown = load_idea(vault, module, entry, idea["id"]) or {"chunks": []}
+    before = [c["text"] for c in shown["chunks"]]
+    for k in range(n):   # earlier examples too, so a new one is new
+        prev = load_variant(vault, module, entry, idea["id"], kind, k)
+        before += [c["text"] for c in (prev or {}).get("chunks", [])]
+    ex = "\n\n".join(f"<excerpt n={k}> {h['file']} p.{h['page']}\n{h['text'][:3000]}\n</excerpt>" for k, h in enumerate(hits, 1))
+    already = "\n".join(f"- {b}" for b in before) or "(nothing yet)"
+    prompt = (f"{ex}\n\n<note>\n{note[:6000]}\n</note>\n\nTopic: {entry['topic']} ({module})\n"
+              f"Already shown:\n{already}\n\nIDEA: {idea['label']}\nVARIANT: {VARIANTS[kind]}")
+    model, effort = VARIANT_MODEL.get(kind, VARIANT_DEFAULT)
+    text = ""
+    run = runner or (lambda s, p: _stream_with(s, p, model, effort))
+    t0 = time.time()
+    cost = 0.0
+    for piece in run(VARIANT_SYSTEM, prompt):
+        if isinstance(piece, dict):
+            cost = piece.get("total_cost_usd") or 0.0
+            if not text and piece.get("result"):
+                text = piece["result"]
+            continue
+        text += piece
+    chunks = []
+    for line in text.splitlines():
+        line = line.strip().strip("`")
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if (obj.get("text") or "").strip():
+            g = ground(obj | {"k": "example" if kind == "example" else kind}, hits, note, stem)
+            g["lexical"] = round(lexical(g["text"], src), 2)
+            chunks.append(g)
+    out = {"version": VERSION, "hash": entry["hash"], "kind": kind, "n": n, "model": model, "chunks": chunks[:3],
+           "made": f"{dt.datetime.now():%Y-%m-%d %H:%M}"}
+    if chunks:
+        _write(variant_file(vault, module, entry, idea["id"], kind, n), out)
+    _log(vault, f"variant {kind}{'-' + str(n) if n else ''} {module}|{entry['topic']}|{idea['id']}: {len(chunks)} chunks, "
+                f"{time.time() - t0:.1f} s, ${cost:.4f}")
+    return out
+
+
+def _stream_with(system: str, prompt: str, model: str, effort: str):
+    yield from stream_claude(system, prompt, timeout=240, model=model, effort=effort)
+
+
+def variant(vault: Path, module: str, entry: dict, idea: dict, kind: str, n: int = 0) -> dict:
+    """Start (or reuse) a variant: {'status': 'ready', 'chunks': [...]} | {'status': 'making', 'job': id}."""
+    if kind not in VARIANTS:
+        return {"status": "error", "error": f"unknown variant {kind}"}
+    n = max(0, min(int(n), 2))
+    have = load_variant(vault, module, entry, idea["id"], kind, n)
+    if have:
+        return {"status": "ready", "chunks": have["chunks"], "kind": kind, "n": n}
+    if off():
+        return {"status": "off"}
+    job = f"{module}|{entry['topic']}|{idea['id']}|{kind}|{n}"
+    with _lock:
+        j = _vjobs.get(job)
+        if j and j["status"] == "making":
+            return {"status": "making", "job": job}
+        _vjobs[job] = {"status": "making", "started": time.time()}
+
+    def work():
+        try:
+            out = make_variant(vault, module, entry, idea, kind, n, runner=RUNNER, search=SEARCH)
+            res = {"status": "ready", "chunks": out["chunks"], "kind": kind, "n": n} if out["chunks"] else \
+                {"status": "error", "error": "Nothing usable came back; try again."}
+        except Exception as e:
+            res = {"status": "error", "error": str(e)[:200]}
+        with _lock:
+            _vjobs[job] = res
+    threading.Thread(target=work, daemon=True).start()
+    return {"status": "making", "job": job}
+
+
+def variant_job(job: str) -> dict:
+    with _lock:
+        return dict(_vjobs.get(job) or {"status": "error", "error": "no such job"})

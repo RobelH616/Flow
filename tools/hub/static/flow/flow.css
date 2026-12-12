@@ -2,7 +2,7 @@
 :root {
   --f-bg: #0f1012; --f-surface: #17181b; --f-raised: #1e2024; --f-line: #2a2d33; --f-text: #e8e8ea;
   --f-dim: #9a9ca3; --f-faint: #6b6e76; --f-accent: #7c9cff; --f-accent-ink: #0f1012;
-  --f-good: #4fbf8b; --f-bad: #ef6b6b; --f-warn: #e6b450;
+  --f-good: #4fbf8b; --f-bad: #e3a04f; --f-warn: #e6b450;   /* never red: a miss is amber */
   --f-r: 14px; --f-r-s: 9px; --f-gap: 18px; --f-t: 180ms; --f-ease: cubic-bezier(.2, .7, .2, 1);
   --f-font: "Inter", system-ui, sans-serif; --f-mono: "JetBrains Mono", ui-monospace, monospace;
   --f-measure: 66ch;
@@ -196,3 +196,19 @@ body.flow-on .fl-askbox .msg { color: var(--f-text); }
 .fl-term b { color: var(--f-accent); } .fl-term small { grid-column: 2; color: var(--f-dim); font-size: 11px; }
 .fl-preq { border-left: 3px solid var(--f-accent); padding: 8px 12px; margin-bottom: 12px; color: var(--f-dim); }
 .fl-preq-q { color: var(--f-text, inherit); margin-top: 4px; }
+
+.fl-vers { font-size: 12px; color: var(--f-dim); margin-bottom: 6px; }
+.fl-vers button { background: none; border: 0; color: var(--f-dim); cursor: pointer; padding: 2px 4px; font: inherit; }
+.fl-vers button.on { color: var(--f-accent); font-weight: 600; }
+.fl-pulse { color: var(--f-dim); animation: flpulse 1.4s ease-in-out infinite; }
+@keyframes flpulse { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .fl-pulse { animation: none; } }
+.fl-vwait { margin-top: 8px; font-size: 13px; color: var(--f-dim); }
+.fl-gotit { margin-top: 12px; display: flex; gap: 8px; align-items: center; color: var(--f-dim); }
+.fl-vkeys { font-size: 12px; }
+.fl-step { list-style: none; padding: 10px 14px; margin: 8px 0; background: var(--f-bg2, rgba(255,255,255,.03)); border-radius: 8px; font-family: var(--f-mono); font-size: 15px; }
+.fl-step li { opacity: .18; transition: opacity .15s; white-space: pre; }
+.fl-step li.on { opacity: 1; } .fl-step li.now code { background: color-mix(in srgb, var(--f-accent) 18%, transparent); }
+.fl-step-note { display: block; font-family: inherit; font-size: 13px; color: var(--f-dim); white-space: normal; }
+.fl-say { background: color-mix(in srgb, var(--f-accent) 22%, transparent); border-radius: 3px; }
+.fl-explain { max-width: 65ch; }

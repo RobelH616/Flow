@@ -4556,7 +4556,21 @@ def api_flow_study_next():
     """Study mode: the next card (module 'auto' = the planner picks; a module name pins it)."""
     from flow import study
     b = request.get_json(force=True) or {}
-    return jsonify(study.next_card(VAULT, str(b.get("module", "auto") or "auto")))
+    return jsonify(study.next_card(VAULT, str(b.get("module", "auto") or "auto"), bool(b.get("resume"))))
+
+
+@app.post("/api/flow/variant")
+def api_flow_variant():
+    """S / E / W / D on an explain card: {card_id, kind, n} -> ready chunks or a job to poll."""
+    from flow import study
+    b = request.get_json(force=True) or {}
+    return jsonify(study.variant(VAULT, str(b.get("card_id", "")), str(b.get("kind", "")), int(b.get("n") or 0)))
+
+
+@app.get("/api/flow/variant/job")
+def api_flow_variant_job():
+    from flow import explain
+    return jsonify(explain.variant_job(request.args.get("job", "")))
 
 
 @app.post("/api/flow/study/advance")

@@ -2,6 +2,9 @@
 // the answer's mark, so nothing waits between cards; written answers are marked in the background and their
 // result lands in the tray (bottom right) when it's ready.
 import { widgetFor } from "./widgets/index.js";
+import * as tts from "./tts.js";
+import { mountStep, steppable } from "./step.js";
+import { scopeOf } from "./keys.js";
 
 const post = (path, body) => window.api(path, body);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
@@ -11,6 +14,7 @@ export function createPlayer(root, shell) {
   const P = {
     card: null, next: null, widget: null, started: 0, confidence: "", asked: new Set(), drafts: {},
     history: [], back: 0, phase: "answer",   // answer | feedback
+    variants: {}, writes: 0,
   };
   const tray = document.createElement("div");
   tray.className = "fl-tray";
@@ -21,7 +25,7 @@ export function createPlayer(root, shell) {
   const review = () => shell.mode === "review";
   const cramOn = () => shell.mode === "cram";
   const studyOn = () => shell.mode === "study";
-  const studyNext = async () => show(await post("/api/flow/study/next", { module: shell.pick || "auto" }));
+  const studyNext = async (resume = false) => show(await post("/api/flow/study/next", { module: shell.pick || "auto", resume }));
   const qmod = () => (review() ? "*" : studyOn() ? (P.card?.module || shell.module) : shell.module);   // Review is one queue across every module
   const REVIEW_LABEL = { card: "Flashcard", idea: "Due for review", mistake: "Mistake retest", retest: "Review" };
 
@@ -36,7 +40,9 @@ export function createPlayer(root, shell) {
       if (review()) return;
       if (card.module && card.module !== shell.module) shell.useModule(card.module);
     } else if (isReview !== review() || isCram !== cramOn()) return;
-    if (P.card && P.card.kind !== "wait") { P.history.push(root.querySelector(".fl-card")?.outerHTML || ""); P.history = P.history.slice(-30); }
+    tts.stop(); P.gotit = null; P.step = null; P.vkey = null; P.skip = null; clearTimeout(P.poll);
+    if (card.kind !== "writing") P.writes = 0;
+    if (P.card && !["wait", "writing"].includes(P.card.kind)) { P.history.push(root.querySelector(".fl-card")?.outerHTML || ""); P.history = P.history.slice(-30); }
     P.back = 0; P.live = null;
     P.card = card; P.next = null; P.widget = null; P.phase = "answer"; P.confidence = "";
     P.started = performance.now();
@@ -59,6 +65,8 @@ export function createPlayer(root, shell) {
     if (k === "cram-done") return drawCramDone(el, card);
     if (k === "anchor") return drawAnchor(el, card);
     if (k === "topic-start") return drawTopicStart(el, card);
+    if (k === "writing") return drawWriting(el, card);
+    if (k === "resume") return drawResume(el, card);
     if (k === "pretrain") return drawPretrain(el, card);
     if (k === "explain") return drawExplain(el, card);
     if (k === "break") return drawBreak(el, card);
@@ -447,23 +455,90 @@ export function createPlayer(root, shell) {
     const go = async () => { P.enter = null; show(await post("/api/flow/study/advance", { card_id: "" })); };
     el.querySelector("button").onclick = go; P.enter = go; el.querySelector("button").focus();
   }
+  const VNAME = { simpler: "simpler", example: "example", why: "why", diagram: "diagram", deeper: "deeper" };
+  const dense = (t) => (t || "").split(/\s+/).length > 45 || /\$|```/.test(t || "");
   function drawExplain(el, c) {
     const dots = Array.from({ length: c.of }, (_, k) => `<i class="${k < c.chunk - 1 ? "done" : k === c.chunk - 1 ? "doing" : ""}"></i>`).join("");
     el.innerHTML = kindLine(c.reteach ? "Another way to see it" : KIND_NAME[c.k] || "Learn",
       `<span class="pill">${esc(c.topic)}</span><span class="fl-chunkno">chunk ${c.chunk}/${c.of}</span>`)
-      + `<div class="fl-chunkdots">${dots}</div><div class="fl-body fl-explain"></div><div class="fl-tag"></div>
+      + `<div class="fl-chunkdots">${dots}</div><div class="fl-vers" hidden></div><div class="fl-body fl-explain"></div><div class="fl-tag"></div>
+      <div class="fl-vwait" hidden><span class="fl-pulse">writing…</span></div>
       ${c.gen?.status === "making" ? `<div class="fl-hint fl-writing">A fuller explanation is being written: this one is from your note.</div>` : ""}
-      <div class="fl-actions"><button class="fl-btn primary">Continue <kbd>Enter</kbd></button>
-      <button class="fl-btn" data-go="skip">I know this: check me <kbd>K</kbd></button>
-      <span class="fl-hint"><kbd>/</kbd> ask</span></div>`;
-    renderMd(c.text || "", el.querySelector(".fl-explain"));
-    renderMd(c.tag || "", el.querySelector(".fl-tag"));
+      <div class="fl-gotit" hidden>Got it? <button class="fl-btn" data-g="y">Yes <kbd>Y</kbd></button><button class="fl-btn" data-g="n">Not yet, simpler <kbd>N</kbd></button></div>
+      <div class="fl-actions"><button class="fl-btn" data-go="back">← Back</button><button class="fl-btn primary">Continue <kbd>Enter</kbd></button>
+      <span class="fl-hint fl-vkeys"><kbd>S</kbd> simpler · <kbd>E</kbd> example · <kbd>W</kbd> why · <kbd>D</kbd> diagram · <kbd>K</kbd> check me · <kbd>T</kbd> read aloud</span></div>`;
+    const body = el.querySelector(".fl-explain");
+    const vers = P.variants[c.card_id] = P.variants[c.card_id] || [{ label: "v1", text: c.text || "", tag: c.tag || "" }];
+    let cur = 0;
+    const paint = () => {
+      const v = vers[cur];
+      renderMd(v.text, body);
+      renderMd(v.tag || "", el.querySelector(".fl-tag"));
+      const vb = el.querySelector(".fl-vers");
+      vb.hidden = vers.length < 2;
+      vb.innerHTML = vers.map((x, i) => `<button class="${i === cur ? "on" : ""}" data-v="${i}">${esc(x.label)}</button>`).join(" | ") + ` <span class="fl-hint"><kbd>[</kbd> <kbd>]</kbd></span>`;
+      vb.querySelectorAll("[data-v]").forEach((b) => (b.onclick = () => { cur = +b.dataset.v; paint(); }));
+      const st = steppable(body);   // code or a derivation: one line per →
+      P.step = st ? mountStep(st.pre, { lang: st.lang, lines: st.lines, render: (ol) => window.renderMathInElement?.(ol) }) : null;
+      P.gotit = !P.step && dense(v.text) && !v.seenGot ? v : null;
+      el.querySelector(".fl-gotit").hidden = !P.gotit;
+    };
+    paint();
     const t0 = performance.now();
-    const go = async () => { P.enter = null; show(await post("/api/flow/study/advance", { card_id: c.card_id, seconds: Math.round((performance.now() - t0) / 1000) })); };
+    const go = async () => {
+      if (P.step && !P.step.done()) { P.step.next(); return; }
+      P.enter = null; tts.stop();
+      show(await post("/api/flow/study/advance", { card_id: c.card_id, seconds: Math.round((performance.now() - t0) / 1000) }));
+    };
     const skip = async () => { P.enter = null; show(await post("/api/flow/study/skip", { card_id: c.card_id })); };
-    el.querySelector(".fl-btn.primary").onclick = go; P.enter = go;
-    el.querySelector('[data-go="skip"]').onclick = skip; P.skip = skip;
+    const counts = {};
+    const ask = async (kind) => {
+      const n = kind === "example" ? Math.min(2, counts.example ?? 0) : 0;
+      if (kind === "example") counts.example = (counts.example ?? 0) + 1;
+      const label = `v${vers.length + 1} (${VNAME[kind]}${n ? " " + (n + 1) : ""})`;
+      const have = vers.findIndex((x) => x.label === label);
+      if (have >= 0) { cur = have; return paint(); }
+      const wait = el.querySelector(".fl-vwait"); wait.hidden = false;
+      let r = await post("/api/flow/variant", { card_id: c.card_id, kind, n });
+      const job = r.job;
+      for (let tries = 0; r.status === "making" && P.card === c && tries < 80; tries++) {
+        await sleep(tries < 4 ? 1500 : 3000);
+        r = await window.api(`/api/flow/variant/job?job=${encodeURIComponent(job)}`);
+      }
+      if (P.card !== c) return;
+      wait.hidden = true;
+      if (r.status !== "ready") { el.querySelector(".fl-vwait").hidden = false; el.querySelector(".fl-vwait").textContent = r.error || (r.status === "off" ? "Variants are off on this hub." : "Couldn't write that just now."); return; }
+      vers.push({ label, text: r.chunks.map((x) => x.text).join("\n\n"), tag: r.chunks.map((x) => x.tag).filter((x, i, a) => a.indexOf(x) === i).join(" ") });
+      cur = vers.length - 1; paint();
+    };
+    P.vkey = (k) => {
+      const kind = { s: "simpler", e: "example", w: "why", d: "diagram" }[k];
+      if (kind) { ask(kind); return true; }
+      if (k === "[") { if (cur > 0) { cur--; paint(); } return true; }
+      if (k === "]") { if (cur < vers.length - 1) { cur++; paint(); } return true; }
+      if (k === "t") { tts.speaking() ? tts.stop() : tts.speak(body, go); return true; }
+      if (k === "y" && P.gotit) { P.gotit.seenGot = true; P.gotit = null; el.querySelector(".fl-gotit").hidden = true; go(); return true; }
+      if (k === "n" && P.gotit) { P.gotit.seenGot = true; P.gotit = null; el.querySelector(".fl-gotit").hidden = true; ask("simpler"); return true; }
+      return false;
+    };
+    el.querySelector('[data-g="y"]').onclick = () => P.vkey("y");
+    el.querySelector('[data-g="n"]').onclick = () => P.vkey("n");
+    el.querySelector('[data-go="back"]').onclick = () => fwdBack(-1);
+    el.querySelector(".fl-btn.primary").onclick = go; P.enter = go; P.skip = skip;
     el.querySelector(".fl-btn.primary").focus();
+  }
+  function fwdBack(d) { if (d < 0) { if (P.back < P.history.length) { P.back++; peek(); } } else if (P.back > 0) { P.back--; P.back ? peek() : restore(); } }
+  function drawWriting(el, c) {   // the explanation is streaming in: ask again soon (600 ms x 10, then every 1.5 s)
+    el.innerHTML = kindLine("Learn") + `<div class="fl-body fl-explain"><span class="fl-pulse">${esc(c.text || "Writing your explanation…")}</span></div>`;
+    P.writes = (P.writes || 0) + 1;
+    P.poll = setTimeout(() => studyNext(), P.writes <= 10 ? 600 : 1500);
+  }
+  function drawResume(el, c) {
+    el.innerHTML = kindLine("Welcome back") + `<div class="fl-big">Resume where you left off</div>
+      <div class="fl-body">${esc(c.topic)}${c.learned_today ? ` · ${c.learned_today} idea${c.learned_today === 1 ? "" : "s"} learned today` : ""}${c.away_min ? ` · away ${c.away_min < 120 ? c.away_min + " min" : Math.round(c.away_min / 60) + " h"}` : ""}.
+      ${c.recap ? "<br>One quick recap question first, to warm back up." : ""}</div>
+      <div class="fl-actions"><button class="fl-btn primary">Carry on <kbd>Enter</kbd></button></div>`;
+    el.querySelector("button").onclick = () => studyNext(); P.enter = () => studyNext(); el.querySelector("button").focus();
   }
   function drawPretrain(el, c) {
     el.innerHTML = kindLine("Key words first", `<span class="pill">${esc(c.topic)}</span>`)
@@ -532,15 +607,26 @@ export function createPlayer(root, shell) {
       root.innerHTML = `<div class="fl-card"><div class="fl-body">Loading…</div></div>`;
       P.card = null; P.history = [];
       if (review()) { await post("/api/flow/review/start", { module: "*" }); return show(await post("/api/flow/review/next", { module: "*" })); }
-      if (studyOn()) return studyNext();
+      if (studyOn()) return studyNext(true);
       if (cramOn()) return show(await post("/api/flow/cram/next", { module: shell.module }));   // carries on a running cram, else setup
       show(await post("/api/flow/next", { module: shell.module, topic }));
     },
     key(e) {
       if (e.key === "Enter" && !e.shiftKey && P.enter && !(e.target instanceof HTMLTextAreaElement)) { e.preventDefault(); P.enter(); return true; }
       if (P.card?.kind === "offer-testout" && e.key.toLowerCase() === "t") { testout(true); return true; }
-      if (P.card?.kind === "explain" && e.key.toLowerCase() === "k" && P.skip) { P.skip(); return true; }
-      if (P.card?.kind === "explain" && e.key === " ") { e.preventDefault(); P.enter?.(); return true; }
+      const scope = scopeOf(P, e);
+      const lk = e.key.toLowerCase();
+      if (scope === "stepthrough") {
+        if (e.key === "ArrowRight" || e.key === " ") { e.preventDefault(); P.step.next(); return true; }
+        if (e.key === "ArrowLeft") { e.preventDefault(); P.step.prev(); return true; }
+      }
+      if (P.card?.kind === "explain" && scope !== "typing") {
+        if (lk === "k" && P.skip) { P.skip(); return true; }
+        if (e.key === " ") { e.preventDefault(); P.enter?.(); return true; }
+        if (e.key === "ArrowLeft") { fwdBack(-1); return true; }
+        if (e.key === "ArrowRight" && P.back > 0) { fwdBack(1); return true; }
+        if (P.vkey && P.vkey(e.key === "[" || e.key === "]" ? e.key : lk)) return true;
+      }
       if (P.phase === "answer" && P.widget && P.widget.key(e)) return true;
       return false;
     },

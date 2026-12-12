@@ -292,3 +292,49 @@ def test_queue_priority_and_budget(tmp_path, monkeypatch):
     explain._calls[:] = [__import__("time").time()] * 3
     assert not explain._budget_ok(v, 0)   # the daily cap holds even for the idea you're on
     explain._calls[:] = []
+
+
+# ---------------------------------------------------------------- Phase C: variants, resume
+def fake_variant(system, prompt):
+    assert "VARIANT:" in prompt and "IDEA:" in prompt
+    yield json.dumps({"k": "variant", "text": "Think of [ ] as a menu: you pick exactly one.", "excerpt": 1,
+                      "quote": "matches exactly one character from the set"}) + "\n"
+    yield {"type": "result", "total_cost_usd": 0.001}
+
+
+def test_variant_is_made_once_then_cached(tmp_path, monkeypatch):
+    v = vault(tmp_path)
+    monkeypatch.setattr(explain, "RUNNER", fake_variant)
+    monkeypatch.setattr(explain, "SEARCH", lambda m, q, n: [PAGE])
+    c = study.next_card(v)
+    c = study.advance(v, "", 10)
+    while c["kind"] != "explain":
+        c = session.answer(v, M, c["card_id"], tf.right_answer(c), seconds=60)["next"] if c["kind"] == "check" else study.advance(v, c.get("card_id", ""), 5)
+    r = study.variant(v, c["card_id"], "simpler")
+    assert r["status"] == "making"
+    for _ in range(200):
+        j = explain.variant_job(r["job"])
+        if j["status"] != "making":
+            break
+        __import__("time").sleep(0.02)
+    assert j["status"] == "ready" and j["chunks"][0]["tag"].startswith("[course ✓")
+    again = study.variant(v, c["card_id"], "simpler")
+    assert again["status"] == "ready"   # cached per idea + kind
+    assert study.variant(v, "nope", "simpler")["status"] == "error"
+
+
+def test_resume_after_a_gap_then_one_recap_question(tmp_path):
+    v = vault(tmp_path)
+    st = study.load(v)
+    iid = ideas.topic_entry(v, M, A)["ideas"][0]["id"]
+    st["ideas"][iid] = study._idea_rec(M, A, state="learned", learned_on="2026-12-11")
+    study.save(v, st)
+    study.next_card(v)   # sets last_at 14:00
+    planner.CLOCK = Clock(dt.datetime(2026, 12, 11, 15, 0))
+    c = study.next_card(v, "auto", resume=True)
+    assert c["kind"] == "resume" and c["recap"] and c["learned_today"] == 1
+    c = study.next_card(v)
+    assert c["kind"] == "check" and c["role"] == "recap" and c["iid"] == iid
+    session.answer(v, M, c["card_id"], tf.right_answer(c), seconds=5)
+    assert study.load(v)["ideas"][iid]["state"] == "learned" and study.load(v)["ideas"][iid]["relearn"] == []
+    assert study.next_card(v, "auto", resume=True)["kind"] != "resume"   # no gap: straight on

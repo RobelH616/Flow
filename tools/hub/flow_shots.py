@@ -72,8 +72,11 @@ with sync_playwright() as pw:
                 pg.wait_for_selector(".fl-card textarea")
                 pg.locator(".fl-card textarea").fill("I don't know" if wrong else "It matches one character from the set.")
                 pg.keyboard.press("Enter")
-        elif kind in ("topic-start", "explain", "mock", "study-done", "break"):   # Study mode cards
+        elif kind in ("topic-start", "explain", "pretrain", "resume", "mock", "study-done", "break"):   # Study mode cards
             pg.keyboard.press("Enter")
+        elif kind == "writing":
+            time.sleep(1)
+            continue
         elif kind in ("cleared", "boss-failed"):
             pg.keyboard.press("Enter")
         else:

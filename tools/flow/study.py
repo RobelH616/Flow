@@ -28,7 +28,7 @@ from learner import bank, events, model  # noqa: E402
 from . import cards, cram_flow, explain, ideas, planner, record, review, session  # noqa: E402
 
 STATE = "Progress/flow/study.json"
-MODE_FOR = {"pretest": "testout", "check": "learn", "relearn": "review", "review": "review", "timed": "cram",
+MODE_FOR = {"pretest": "testout", "check": "learn", "relearn": "review", "review": "review", "timed": "cram", "recap": "review",
             "prereq": "review"}
 EXPECT_S = {"mcq": 30, "written": 60}
 FAST_S = {"mcq": 20, "written": 45}
@@ -200,7 +200,10 @@ def _tick(s: dict, topic: str):
 
 
 # ---------------------------------------------------------------- the next card
-def next_card(vault: Path, module: str = "auto") -> dict:
+RESUME_GAP_MIN = 20
+
+
+def next_card(vault: Path, module: str = "auto", resume: bool = False) -> dict:
     t = planner.now()
     with _lock:
         st = load(vault)
@@ -209,7 +212,9 @@ def next_card(vault: Path, module: str = "auto") -> dict:
             s["pick"] = module
         elif module == "auto":
             s["pick"] = "auto"
-        card = _choose(vault, st, s, t)
+        card = _resume_card(vault, st, s, t) if resume else None
+        card = card or _choose(vault, st, s, t)
+        s["last_at"] = t.isoformat(timespec="seconds")
         save(vault, st)
         return card
 
@@ -239,6 +244,16 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
     late = s.get("late_until") and t < dt.datetime.fromisoformat(s["late_until"])
     if t >= bed - dt.timedelta(minutes=10) and not late:
         return {"kind": "bedtime", "engine": "study", "bedtime": bed.strftime("%H:%M"), "tomorrow": _tomorrow(vault, t)}
+    # a recap question after "Resume where you left off"
+    if s.get("recap_due"):
+        iid = s.pop("recap_due")
+        rec = st["ideas"].get(iid)
+        c = review._fresh_check(vault, rec["module"], rec["topic"], idea_id=iid) if rec else None
+        if c:
+            entry = _entry(vault, rec["module"], rec["topic"])
+            _tick(s, rec["topic"])
+            return _serve(c | {"idea": iid}, rec["module"], "recap", _head(vault, rec["module"], rec["topic"], entry, st),
+                          {"iid": iid, "label": "Recap: where you left off"})
     # 2. a break
     if s.get("break_until") and t < dt.datetime.fromisoformat(s["break_until"]):
         return {"kind": "break", "engine": "study", "until": s["break_until"][11:16],
@@ -456,7 +471,40 @@ def _wait(holder: dict, t: dt.datetime, key: str = "wait_since") -> dict | None:
     if explain.CLOCK_FREE and holder.get(key + "_n", 0) >= explain.WAIT_POLLS:
         return None
     holder[key + "_n"] = holder.get(key + "_n", 0) + 1
-    return {"kind": "wait", "engine": "study", "text": "Writing your explanation… the first one takes about 15 seconds."}
+    return {"kind": "writing", "engine": "study", "text": "Writing your explanation… the first one takes about 15 seconds."}
+
+
+def _resume_card(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict | None:
+    """Back after a gap (or a reload): where you were, then one recap question on the last idea learned."""
+    last = s.get("last_at")
+    if not last or (t - dt.datetime.fromisoformat(last)).total_seconds() < RESUME_GAP_MIN * 60:
+        return None
+    today = _day(t)
+    learned = [(r.get("learned_on", ""), iid) for iid, r in st["ideas"].items() if r.get("learned_on") == today]
+    cur = s.get("current")
+    if not learned and not cur:
+        return None
+    iid = learned[-1][1] if learned else None
+    rec = st["ideas"].get(iid) if iid else None
+    where = cur or {"module": rec["module"], "topic": rec["topic"]}
+    entry = _entry(vault, where["module"], where["topic"])
+    if iid:
+        s["recap_due"] = iid
+    return _head(vault, where["module"], where["topic"], entry, st) | {
+        "kind": "resume", "learned_today": len(learned), "recap": bool(iid),
+        "away_min": round((t - dt.datetime.fromisoformat(last)).total_seconds() / 60)}
+
+
+def variant(vault: Path, card_id: str, kind: str, n: int = 0) -> dict:
+    """S / E / W / D on an explain card: the same idea another way, cached per idea + kind."""
+    p = session.PENDING.get(card_id)
+    if not p or p.get("role") != "explain":
+        return {"status": "error", "error": "That card has moved on."}
+    entry = _entry(vault, p["module"], p["topic"])
+    idea = _idea(entry, p["idea"]) if entry else None
+    if not idea:
+        return {"status": "error", "error": "Couldn't find that idea."}
+    return explain.variant(vault, p["module"], entry, idea, kind, n)
 
 
 def _due(vault: Path, st: dict, s: dict, t: dt.datetime, plan: dict) -> list[dict]:
@@ -745,6 +793,9 @@ def _apply(vault: Path, p: dict, correct: bool, seconds, asked: bool, fb: dict) 
                         s.setdefault("requeue", []).append({"iid": iid, "module": m, "topic": rec["topic"], "after": 1, "phase": "check", "full": False})
                 else:
                     _missed(vault, st, s, rec, iid, m, fb, same)
+            elif role == "recap":
+                if not correct:
+                    _missed(vault, st, s, rec, iid, m, fb, False)
             elif role in ("relearn", "review"):
                 if correct:
                     rec.setdefault("relearn", []).append(_day(t))

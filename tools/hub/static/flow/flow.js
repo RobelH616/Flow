@@ -3,6 +3,7 @@
 // Keys: 1-4 answer · Enter submit/continue · / Ask · Esc close · J/K back/forward · T switch mode · Ctrl+K Find · ? help.
 import { createPlayer } from "./player.js";
 import { confetti, sound } from "./juice.js";
+import { helpHTML } from "./keys.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const get = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
@@ -173,6 +174,9 @@ export async function mountFlow(view) {
     <label><input type="checkbox" data-s="light"> Light theme</label>
     <label><input type="checkbox" data-s="motion"> Motion and celebrations (confetti, pulses)</label>
     <label><input type="checkbox" data-s="sound"> Sound</label>
+    <h3>Read aloud (<kbd>T</kbd>)</h3>
+    <label>Speed <input type="range" min="0.8" max="1.6" step="0.1" data-s="ttsrate"> <span class="fl-ttsv"></span></label>
+    <label><input type="checkbox" data-s="ttsnext"> Move on by itself when it finishes reading</label>
     <p class="fl-tag">Press <kbd>?</kbd> for every key.</p>
     <h3>This topic</h3><ul class="fl-cov"></ul>
     <h3>Materials and jobs</h3>
@@ -186,6 +190,9 @@ export async function mountFlow(view) {
       drawer.querySelector('[data-s="light"]').checked = document.body.classList.contains("flow-light");
       drawer.querySelector('[data-s="motion"]').checked = get("flow-motion", true);
       drawer.querySelector('[data-s="sound"]').checked = get("flow-sound", false);
+      drawer.querySelector('[data-s="ttsrate"]').value = localStorage.getItem("flow-tts-rate") || "1";
+      drawer.querySelector(".fl-ttsv").textContent = (localStorage.getItem("flow-tts-rate") || "1") + "×";
+      drawer.querySelector('[data-s="ttsnext"]').checked = localStorage.getItem("flow-tts-next") === "1";
       const cov = (S.overview?.coverage) || [];
       drawer.querySelector(".fl-cov").innerHTML = cov.map((c) => `<li><span>${c.state === "done" ? "✓" : c.state === "doing" ? "◐" : "○"}</span><span>${window.marked.parseInline(esc(c.label))}</span></li>`).join("") || "<li>–</li>";
       drawer.querySelector("[data-x]").focus();
@@ -195,6 +202,8 @@ export async function mountFlow(view) {
   shade.onclick = () => openSettings(false);
   drawer.querySelector("[data-x]").onclick = () => openSettings(false);
   drawer.querySelector('[data-s="light"]').onchange = (e) => { document.body.classList.toggle("flow-light", e.target.checked); set("flow-theme", e.target.checked ? "light" : "dark"); };
+  drawer.querySelector('[data-s="ttsrate"]').oninput = (e) => { localStorage.setItem("flow-tts-rate", e.target.value); drawer.querySelector(".fl-ttsv").textContent = e.target.value + "×"; };
+  drawer.querySelector('[data-s="ttsnext"]').onchange = (e) => localStorage.setItem("flow-tts-next", e.target.checked ? "1" : "0");
   drawer.querySelector('[data-s="motion"]').onchange = (e) => set("flow-motion", e.target.checked);
   drawer.querySelector('[data-s="sound"]').onchange = (e) => { set("flow-sound", e.target.checked); if (e.target.checked) sound.right(); };
   drawer.querySelectorAll("a").forEach((a) => a.addEventListener("click", () => openSettings(false)));
@@ -225,12 +234,7 @@ export async function mountFlow(view) {
   // keyboard (? shows this list)
   const help = document.createElement("div");
   help.className = "fl-help"; help.setAttribute("role", "dialog"); help.setAttribute("aria-label", "Keyboard");
-  help.innerHTML = `<b>Keyboard</b><dl>${[
-    ["1–4 / A–D", "pick an option"], ["Enter", "check · carry on"], ["Ctrl+Enter", "check (code, SQL, output, drawing)"],
-    ["/", "ask about this card"], ["Esc", "close"], ["J / K", "look back at earlier cards / return"], ["T", "switch Study · Review"], ["Space", "continue (explanations)"], ["K", "skip to the check (explanations)"],
-    ["0 / 1, ↑ ↓", "truth tables"], ["↑ ↓, Alt+↑ ↓", "choose / move a line"], ["Ctrl+Z", "undo a stroke (drawing)"],
-    ["Ctrl+K", "find anything"], ["?", "this list"],
-  ].map(([k, v]) => `<dt><kbd>${k}</kbd></dt><dd>${v}</dd>`).join("")}</dl><div class="fl-tag">Esc or ? to close</div>`;
+  help.innerHTML = helpHTML();
   help.onclick = () => help.remove();
 
   const onKey = (e) => {
@@ -250,9 +254,7 @@ export async function mountFlow(view) {
     if (typing) return;
     const k = e.key.toLowerCase();
     if (e.key === "?") { help.isConnected ? help.remove() : document.body.appendChild(help); return; }
-    if (k === "j") player.backward();
-    else if (k === "k") player.forward();
-    else if (k === "t") { const i = MODES.findIndex(([m]) => m === S.mode); setMode(MODES[(i + 1) % MODES.length][0]); }
+    void k;
   };
   document.addEventListener("keydown", onKey);
 

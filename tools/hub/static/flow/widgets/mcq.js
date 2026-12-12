@@ -25,7 +25,7 @@ export function mount(el, card, ctx) {
     focus: () => el.querySelector(".fl-opt")?.focus(),
     key(e) {
       const k = e.key.toUpperCase();
-      const i = "1234".indexOf(k) >= 0 ? "1234".indexOf(k) : LETTERS.indexOf(k);
+      const i = "1234".indexOf(k);   // numbers only: S, E, W, D mean something else on explain cards
       if (i >= 0 && q.options[LETTERS[i]] !== undefined) { pick(LETTERS[i]); return true; }
       return false;
     },
