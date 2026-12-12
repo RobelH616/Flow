@@ -472,3 +472,53 @@ def test_due_flashcards_are_reviewed_through_the_deck(tmp_path, monkeypatch):
     log = [json.loads(x) for x in (v / "Progress" / "flashcards" / "reviews.jsonl").read_text().splitlines()]
     assert len([e for e in log if e["type"] == "review"]) == 2
     assert not results.load(v)                    # flashcards reach the model through their own log
+
+
+# ---------------------------------------------------------------- Cram mode (phase 3)
+def test_cram_bedtime_cuts_the_time():
+    import datetime as dt
+    from flow import cram_flow
+    now = dt.datetime(2026, 12, 15, 22, 0)
+    assert cram_flow.minutes_left(120, "23:00", now) == 60
+    assert cram_flow.minutes_left(120, "01:00", now) == 120          # after midnight = the same night
+    assert cram_flow.minutes_left(30, "", now) == 30
+
+
+def test_cram_ranks_by_gain_and_runs_timed_blocks(tmp_path):
+    from flow import cram_flow
+    v = make_vault(tmp_path)
+    r = cram_flow.rank(v, M)
+    assert r and all(x["gain"] > 0 for x in r) and r == sorted(r, key=lambda x: -x["gain"])
+    # "Character Classes" unlocks "Capture Groups": an untested prerequisite is boosted above it
+    assert r[0]["topic"] == "Character Classes and Anchors"
+    plan = session.cram_start(v, M, 60)
+    assert plan["steps"] and plan["budget"] == 60
+    card, seen = session.cram_next(v, M), []
+    for _ in range(30):
+        seen.append(card["kind"])
+        if card["kind"] == "cram-done":
+            break
+        if card["kind"] == "check":
+            assert "qid" not in card and card["cram"]["pace"] > 0
+            if card["type"] == "written":
+                session.GRADER = fake_grader(0)
+            card = session.answer(v, M, card["card_id"], "A", seconds=200)["next"]   # wrong (answer is B), slow
+            continue
+        card = session.cram_next(v, M)
+    assert "check" in seen and "cram-reteach" in seen and seen[-1] == "cram-done"
+    # Capture Groups has no bank questions: it still gets written checks from the note, not just a read
+    assert any(r["type"] == "explain" for r in results.load(v)) or "Capture Groups" not in [x["topic"] for x in session.cram_flow.rank(v, M)]
+    rows = results.load(v)
+    assert rows and all(r["source"] == "flow-cram" for r in rows)
+    assert any(m["source"].startswith("Flow (cram)") for m in mistakes.load(v))
+
+
+def test_cram_route_setup(tmp_path, monkeypatch):
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "hub"))
+    import hub
+    monkeypatch.setattr(hub, "VAULT", tmp_path)
+    make_vault(tmp_path)
+    c = hub.app.test_client()
+    s = c.get("/api/flow/cram/setup", query_string={"module": M}).get_json()
+    assert s["bedtime"] and s["top"] and s["pace"] > 0
+    assert c.post("/api/flow/cram/next", json={"module": "nope"}).get_json()["kind"] == "cram-setup"

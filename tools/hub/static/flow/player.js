@@ -19,6 +19,7 @@ export function createPlayer(root, shell) {
 
   const renderMd = (md, el) => window.renderMd(md, el);
   const review = () => shell.mode === "review";
+  const cramOn = () => shell.mode === "cram";
   const qmod = () => (review() ? "*" : shell.module);   // Review is one queue across every module
   const REVIEW_LABEL = { card: "Flashcard", idea: "Due for review", mistake: "Mistake retest", retest: "Review" };
 
@@ -26,7 +27,8 @@ export function createPlayer(root, shell) {
     if (!card || P.stopped) return;
     // a reply that arrives after switching mode belongs to the other mode: drop it
     const isReview = card.mode === "review" || card.kind === "review-done";
-    if (isReview !== review()) return;
+    const isCram = card.mode === "cram";
+    if (isReview !== review() || isCram !== cramOn()) return;
     if (P.card && P.card.kind !== "wait") { P.history.push(root.querySelector(".fl-card")?.outerHTML || ""); P.history = P.history.slice(-30); }
     P.back = 0; P.live = null;
     P.card = card; P.next = null; P.widget = null; P.phase = "answer"; P.confidence = "";
@@ -44,6 +46,9 @@ export function createPlayer(root, shell) {
     if (k === "cleared") return drawCleared(el, card);
     if (k === "boss-failed") return drawBossFailed(el, card);
     if (k === "review-done") return drawReviewDone(el, card);
+    if (k === "cram-setup") return drawCramSetup(el);
+    if (k === "cram-learn" || k === "cram-reteach") return drawCramRead(el, card);
+    if (k === "cram-done") return drawCramDone(el, card);
     el.innerHTML = `<div class="fl-body">${esc(card.text || card.error || "Nothing to show.")}</div>`;
   }
 
@@ -114,7 +119,7 @@ export function createPlayer(root, shell) {
   }
 
   async function drawCheck(el, c) {
-    const label = c.mode === "review" ? `${REVIEW_LABEL[c.review_kind] || "Review"}${c.summary ? ` · ${c.summary.total - c.summary.left}/${c.summary.total}` : ""}` : c.boss ? `Boss round ${c.boss_i}/${c.boss_n}` : c.mode === "testout" ? `Test-out ${c.testout_i}/3` : c.reask ? "Again, another way" : c.recall ? "Quick recall" : "Check";
+    const label = c.mode === "cram" ? `${c.cram_label || "Timed"} · exam pace ${Math.round(c.cram?.pace || 0)} s` : c.mode === "review" ? `${REVIEW_LABEL[c.review_kind] || "Review"}${c.summary ? ` · ${c.summary.total - c.summary.left}/${c.summary.total}` : ""}` : c.boss ? `Boss round ${c.boss_i}/${c.boss_n}` : c.mode === "testout" ? `Test-out ${c.testout_i}/3` : c.reask ? "Again, another way" : c.recall ? "Quick recall" : "Check";
     el.innerHTML = kindLine(label, `<span class="pill">${esc(c.topic)}</span>`) + `<div class="fl-w"></div>
       <div class="fl-actions"><button class="fl-btn primary" data-go="submit">Check <kbd>Enter</kbd></button>
       <div class="fl-conf" role="group" aria-label="How sure are you?">sure? ${["guess", "unsure", "sure"].map((x) => `<button data-c="${x}">${x}</button>`).join("")}</div>
@@ -129,7 +134,55 @@ export function createPlayer(root, shell) {
     el.querySelector('[data-go="submit"]').onclick = submit;
     P.enter = submit;
     P.widget.focus();
+    if (c.mode === "cram" && c.cram?.pace) paceBar(el, c.cram.pace);
   }
+  function paceBar(el, secs) {   // exam pace: a quiet bar, not a hard limit
+    const b = document.createElement("div"); b.className = "fl-pace"; b.innerHTML = "<i></i>";
+    el.prepend(b);
+    const i = b.firstElementChild; i.style.transition = `width ${secs}s linear`;
+    requestAnimationFrame(() => requestAnimationFrame(() => (i.style.width = "100%")));
+  }
+  async function cramNext() { show(await post("/api/flow/cram/next", { module: shell.module })); }
+  async function drawCramSetup(el) {
+    el.innerHTML = kindLine("Cram") + `<div class="fl-big">Most marks per minute</div><div class="fl-body">Loading…</div>`;
+    const s = await window.api(`/api/flow/cram/setup?module=${encodeURIComponent(shell.module)}`).catch((e) => ({ error: e.message }));
+    if (P.card?.kind !== "cram-setup") return;
+    if (s.error) { el.querySelector(".fl-body").textContent = s.error; return; }
+    const days = s.exam ? Math.round((new Date(s.exam) - new Date(new Date().toDateString())) / 864e5) : null;
+    el.querySelector(".fl-body").innerHTML = `${s.exam ? `Exam <b>${esc(s.exam)}</b>${days != null ? ` (${days <= 0 ? "today" : days === 1 ? "tomorrow" : `in ${days} days`})` : ""}. ` : "No exam date set. "}
+      Questions closed book at exam pace (${Math.round(s.pace)} s each), a re-teach after every miss, until the time or bedtime runs out.
+      <div class="fl-cramform"><label>Time <input type="number" min="10" max="600" step="5" value="${store("flow-cram-min", 60)}" data-f="min"> min</label>
+      <label>Bedtime <input type="time" value="${esc(store("flow-cram-bed", s.bedtime))}" data-f="bed"></label></div>
+      ${s.top.length ? `<div class="fl-tag">First up (marks gained per minute): ${s.top.slice(0, 5).map((t) => `${esc(t.topic)} <span class="pill">${t.untested ? "new" : Math.round(100 * t.at_exam) + "% at exam"}</span>`).join(" · ")}</div>` : `<div class="fl-tag">Everything is above 85% at the exam. Do a mock instead.</div>`}
+      <div class="fl-actions"><button class="fl-btn primary" data-go="start">Start <kbd>Enter</kbd></button></div>`;
+    const go = async () => {
+      const min = +el.querySelector('[data-f="min"]').value || 60, bed = el.querySelector('[data-f="bed"]').value;
+      localStorage.setItem("flow-cram-min", JSON.stringify(min)); localStorage.setItem("flow-cram-bed", JSON.stringify(bed));
+      const plan = await post("/api/flow/cram/start", { module: shell.module, minutes: min, bedtime: bed });
+      if (!plan.budget) return window.toast("It's past bedtime: sleep is worth more marks now.", 6000);
+      cramNext();
+    };
+    el.querySelector('[data-go="start"]').onclick = go; P.enter = go;
+  }
+  function drawCramRead(el, c) {
+    el.innerHTML = kindLine(c.kind === "cram-reteach" ? "Another way to see it" : "Quick first pass", `<span class="pill">${esc(c.topic)}</span>`)
+      + `<div class="fl-body fl-lines"></div><div class="fl-tag"></div><div class="fl-actions"><button class="fl-btn primary">Carry on <kbd>Enter</kbd></button>
+      ${c.note ? `<a class="fl-btn" href="#/legacy/note?path=${encodeURIComponent(c.note)}" target="_blank" rel="noopener">Open note</a>` : ""}</div>`;
+    renderMd((c.lines || []).map((l) => (c.lines.length > 1 ? "- " : "") + l).join("\n"), el.querySelector(".fl-lines"));
+    renderMd(c.tag || "", el.querySelector(".fl-tag"));
+    el.querySelector("button").onclick = cramNext; P.enter = cramNext; el.querySelector("button").focus();
+  }
+  function drawCramDone(el, c) {
+    const pct = c.done ? Math.round((100 * c.right) / c.done) : null;
+    el.innerHTML = kindLine("Cram") + `<div class="fl-big">${c.why === "time" ? "Time's up" : "Plan done"}${pct != null ? `: ${pct}%` : ""}</div>
+      <div class="fl-body">${c.done ? `${c.right}/${c.done} right. Misses are in your mistakes list and come back in Review.` : "Nothing was answered."}
+      When every lecture is studied, the full mock is on the <a href="#/legacy/papers">Papers page</a>.</div>
+      ${(c.where || []).length ? `<h3 style="margin:14px 0 6px;font-size:14px">Where to look (open book): your slowest questions</h3><ul class="fl-where-list">${c.where.map((w) => `<li><b>${esc(w.topic)}</b>: ${esc(w.stem)}… <span class="pill">${w.seconds}s${w.wrong ? ", missed" : ""}</span> → <a href="/file/${encodeURI(w.file)}#page=${w.page}" target="_blank" rel="noopener">${esc(w.file.split("/").pop())} p.${w.page}</a></li>`).join("")}</ul>` : ""}
+      <div class="fl-actions"><button class="fl-btn primary">New cram <kbd>Enter</kbd></button></div>`;
+    const go = () => show({ kind: "cram-setup", mode: "cram" });
+    el.querySelector("button").onclick = go; P.enter = go;
+  }
+  function store(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }
 
   async function submit() {
     const c = P.card;
@@ -186,6 +239,7 @@ export function createPlayer(root, shell) {
     if (fb.explain) parts.push(fb.explain);
     if (fb.relapse) parts.push("⚠ This mistake had been fixed and has come back.");
     if (!fb.correct && fb.reteach?.length) parts.push(`<div class="re">\n\n**Another way to see it:**\n\n${fb.reteach.map((l) => (fb.reteach.length > 1 ? "- " : "") + l).join("\n")}\n\n${fb.reteach_tag || ""}\n\n</div>`);
+    if (fb.over_pace) parts.push(`_Slower than exam pace (${Math.round(fb.pace)} s)._`);
     if (fb.fsrs_grade) parts.push(`_Counted as **${fb.fsrs_grade}** (right/wrong and time)${fb.next_due ? `: next review ${fb.next_due}` : ""}._`);
     else if (fb.retest) parts.push(fb.correct ? "_Retest recorded. A mistake counts as fixed after right answers on two separate days._" : "_Retest recorded: this one stays on your list._");
     else if (!fb.correct && shell.mode !== "review") parts.push("_A different question on this comes back in a few cards._");
@@ -259,6 +313,7 @@ export function createPlayer(root, shell) {
       root.innerHTML = `<div class="fl-card"><div class="fl-body">Loading…</div></div>`;
       P.card = null; P.history = [];
       if (review()) { await post("/api/flow/review/start", { module: "*" }); return show(await post("/api/flow/review/next", { module: "*" })); }
+      if (cramOn()) return show(await post("/api/flow/cram/next", { module: shell.module }));   // carries on a running cram, else setup
       show(await post("/api/flow/next", { module: shell.module, topic }));
     },
     key(e) {

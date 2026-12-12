@@ -26,7 +26,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 from learner import bank  # noqa: E402
 
-from . import cards, grade, ideas, record, review  # noqa: E402
+from . import cards, cram_flow, grade, ideas, record, review  # noqa: E402
 
 STATE = "Progress/flow/learn.json"
 FAST = {"mcq": 25, "written": 60}          # seconds: right AND this quick on the first try clears an idea at once
@@ -360,6 +360,8 @@ def answer(vault: Path, module: str, card_id: str, given: str, seconds: float | 
             nxt = review_next(vault, (p or {}).get("queue", module)) if module == "*" or (p or {}).get("mode") == "review" else next_card(vault, module)
             return {"error": "That card has expired: here's the current one.", "next": nxt}
         p["answered"] = True
+    if p["mode"] == "cram":
+        return _cram_answer(vault, module, card_id, p, given, seconds, confidence, asked)
     if p["mode"] == "review":
         return _review_answer(vault, module, card_id, p, given, seconds, confidence, asked)
     if p["type"] == "mcq":
@@ -545,3 +547,145 @@ def _review_answer(vault, module, card_id, p, given, seconds, confidence, asked)
         t.join()
         return {"feedback": RESULTS.get(card_id), "next": review_next(vault, queue)}
     return {"feedback": {"status": "marking", "card_id": card_id}, "next": review_next(vault, queue)}
+
+
+# ---------------------------------------------------------------- Cram mode
+CRAM: dict[str, dict] = {}   # module -> {"plan", "step", "q", "right", "done", "reteach": [...]}
+
+
+def cram_start(vault: Path, module: str, minutes: int, bedtime: str = "") -> dict:
+    plan = cram_flow.build(vault, module, minutes, bedtime)
+    with _lock:
+        CRAM[module] = {"plan": plan, "step": 0, "q": 0, "right": 0, "done": 0, "reteach": [], "t0": time.time()}
+    return plan
+
+
+def _cram_head(c: dict, step: dict | None) -> dict:
+    p = c["plan"]
+    left = max(0, p["budget"] - round((time.time() - c["t0"]) / 60))
+    return {"cram": {"step": c["step"] + 1, "steps": len(p["steps"]), "done": c["done"], "right": c["right"],
+                     "minutes_left": left, "pace": p["pace"], "exam": p["exam"],
+                     "why": ({"topic": step.get("topic", ""), "at_exam": step.get("at_exam"), "weight": step.get("weight")}
+                             if step else {})}}
+
+
+def cram_next(vault: Path, module: str) -> dict:
+    with _lock:
+        c = CRAM.get(module)
+    if not c:
+        return {"kind": "cram-setup", "mode": "cram"}
+    if c["reteach"]:   # a wrong answer: the re-teach card comes straight after it
+        r = c["reteach"].pop(0)
+        return {"kind": "cram-reteach", "mode": "cram", "topic": r["topic"], "lines": r["lines"], "tag": r["tag"]} | _cram_head(c, None)
+    head = c["plan"]
+    elapsed = (time.time() - c["t0"]) / 60
+    if elapsed >= head["budget"] and head["budget"]:
+        return _cram_done(vault, module, c, "time")
+    items = {i["id"]: i for i in bank.load(vault, module)}
+    while c["step"] < len(head["steps"]):
+        step = head["steps"][c["step"]]
+        if step.get("learn") and not step.get("taught"):
+            step["taught"] = True
+            entry = ideas.topic_entry(vault, module, step["topic"])
+            if entry and entry["ideas"]:
+                lines = [i["label"] for i in entry["ideas"]][:8]
+                return {"kind": "cram-learn", "mode": "cram", "topic": step["topic"], "note": entry["note"],
+                        "lines": lines} | _cram_head(c, step)
+        qids = step.get("qids", [])
+        if not qids and step["kind"] == "block" and "written" not in step:   # no bank questions: checks from the note
+            entry = ideas.topic_entry(vault, module, step["topic"])
+            step["written"] = []
+            for idea in (entry or {}).get("ideas", [])[:6]:
+                cs = [x for x in cards.checks_for(vault, module, entry, idea, []) if x["type"] == "written"]
+                if cs:
+                    step["written"].append(cs[0] | {"kind": "check"})
+            step["written"] = step["written"][:2]
+        if not qids and c["q"] < len(step.get("written", [])):
+            card = step["written"][c["q"]]
+            c["q"] += 1
+            return _serve(card, module, "cram", {"cram_label": "Check"}) | {"cram_label": "Check"} | _cram_head(c, step)
+        if c["q"] < len(qids):
+            it = items.get(qids[c["q"]])
+            c["q"] += 1
+            if not it:
+                continue
+            card = cards.mcq_card(it, {"id": "", "topic": step.get("topic") or (it.get("concepts") or [""])[0]}) | {
+                "kind": "check", "idea": "", "key": it["id"]}
+            label = "Diagnostic" if step["kind"] == "diagnostic" else "Timed"
+            return _serve(card, module, "cram", {"cram_label": label}) | {"cram_label": label} | _cram_head(c, step)
+        c["step"] += 1
+        c["q"] = 0
+    return _cram_done(vault, module, c, "plan")
+
+
+def _cram_done(vault, module, c, why):
+    out = {"kind": "cram-done", "mode": "cram", "why": why, "right": c["right"], "done": c["done"],
+           "where": cram_flow.where_to_look(vault, module) if mock_open_book(vault, module) else []}
+    with _lock:
+        CRAM.pop(module, None)
+    return out
+
+
+def mock_open_book(vault: Path, module: str) -> bool:
+    return "open" in cram_flow.mock_design.blueprint(vault, module).get("book", "").lower()
+
+
+def _cram_answer(vault, module, card_id, p, given, seconds, confidence, asked):
+    if p["type"] != "mcq":
+        return _cram_written(vault, module, card_id, p, given, seconds, confidence, asked)
+    r = record.mcq(vault, module, p["qid"], given, "cram", asked, confidence, seconds)
+    pace_s = (CRAM.get(module) or {}).get("plan", {}).get("pace")
+    fb = {"correct": r["correct"], "answer": r["answer"], "explain": r["explain"], "diagnosis": r.get("diagnosis", ""),
+          "source": r.get("source", {}), "mistake": r.get("mistake", ""),
+          "over_pace": bool(pace_s and seconds and seconds > pace_s), "pace": pace_s}
+    with _lock:
+        c = CRAM.get(module)
+        if c:
+            c["done"] += 1
+            c["right"] += 1 if r["correct"] else 0
+    if c and not r["correct"]:
+        entry = ideas.topic_entry(vault, module, p["topic"])
+        if entry and entry["ideas"]:
+            idea = max(entry["ideas"], key=lambda i: cards._overlap(i, (p.get("public") or {}).get("stem", "")))
+            lines, tag = cards.reteach_lines(vault, module, entry, idea)
+            c["reteach"].append({"topic": p["topic"], "lines": lines, "tag": tag})
+    PENDING.pop(card_id, None)
+    return {"feedback": fb, "next": cram_next(vault, module)}
+
+
+def _cram_written(vault, module, card_id, p, given, seconds, confidence, asked):
+    """A written check in Cram: marked in the background like Learn, logged as flow-cram; a miss queues a re-teach."""
+    def work():
+        try:
+            g = (GRADER or grade.grade_written)(p, given)
+        except Exception as e:
+            with _lock:
+                RESULTS[card_id] = {"status": "error", "error": f"Couldn't mark it just now ({str(e)[:120]}).", "expected": p["expected"]}
+                PENDING.pop(card_id, None)
+            return
+        rec = record.written(vault, module, p, given, g, "cram", asked, confidence, seconds)
+        correct = g["score"] == g["of"]
+        with _lock:
+            c = CRAM.get(module)
+            if c:
+                c["done"] += 1
+                c["right"] += 1 if correct else 0
+            if c and not correct:
+                entry = ideas.topic_entry(vault, module, p["topic"])
+                idea = next((i for i in (entry or {}).get("ideas", []) if i["id"] == p.get("idea")), None)
+                if entry and idea:
+                    lines, tag = cards.reteach_lines(vault, module, entry, idea)
+                    c["reteach"].append({"topic": p["topic"], "lines": lines, "tag": tag})
+            RESULTS[card_id] = {"status": "done", "correct": correct, "score": g["score"], "of": g["of"],
+                                "expected": p["expected"], "feedback": g["feedback"], "missing": g["missing"],
+                                "diagnosis": g.get("misconception", ""), "mistake": (rec["mistake"] or {}).get("id", "")}
+            PENDING.pop(card_id, None)
+
+    with _lock:
+        p["grading"] = True
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    if GRADER is not None:
+        t.join()
+        return {"feedback": RESULTS.get(card_id), "next": cram_next(vault, module)}
+    return {"feedback": {"status": "marking", "card_id": card_id}, "next": cram_next(vault, module)}

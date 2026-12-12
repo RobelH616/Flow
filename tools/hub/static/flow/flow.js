@@ -8,8 +8,7 @@ const get = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; }
 const set = (k, v) => localStorage.setItem(k, JSON.stringify(v));
 
 const MODES = [["learn", "Learn"], ["review", "Review"], ["cram", "Cram"]];
-// Cram opens the page that does that job until it's built into Flow.
-const MODE_PAGES = { cram: "#/legacy/cram" };
+const MODE_PAGES = {};
 const OLD_PAGES = [["home", "Today"], ["topics", "Topics"], ["topic", null], ["drill", "Drill"], ["cards", "Flashcards"],
   ["session", "Daily session"], ["mistakes", "Mistakes"], ["papers", "Papers"], ["cram", "Cram plan"], ["progress", "Progress"],
   ["skills", "Skills"], ["tutor", "Tutor"], ["teachback", "Teach-back"], ["notes-sheet", "Notes sheet"], ["slides", "Slides"],
@@ -57,6 +56,7 @@ export async function mountFlow(view) {
     onCard(card) {
       if (card.coverage) drawCoverage(card);
       else if (S.mode === "review") drawReview(card);
+      else if (S.mode === "cram") drawCram(card);
       if (card.topic && card.topic !== S.askTopic) resetAsk(card);
     },
     onMark(fb) {
@@ -86,6 +86,14 @@ export async function mountFlow(view) {
     $(".fl-dots").innerHTML = "";
     $(".s-cov").textContent = s.total ? `${s.total - s.left}/${s.total}` : "–";
     $(".s-bar").style.width = s.total ? `${(100 * (s.total - s.left)) / s.total}%` : "0";
+  }
+  function drawCram(card) {
+    const c = card.cram;
+    $(".fl-dots").innerHTML = "";
+    if (!c) { $(".w-topic").textContent = `Cram · ${S.module}`; return; }
+    $(".w-topic").innerHTML = `Cram · ${esc(S.module)} · ${c.minutes_left} min left${c.why?.topic ? ` · <span title="Chosen for the marks it can gain: ${Math.round(100 * (c.why.weight || 0))}% of the exam, ${Math.round(100 * (c.why.at_exam || 0))}% expected on the day">why this topic?</span>` : ""}`;
+    $(".s-cov").textContent = `${c.right}/${c.done}`;
+    $(".s-bar").style.width = `${(100 * (c.step - 1)) / Math.max(1, c.steps)}%`;
   }
   async function refreshStats() {
     const o = await window.api(`/api/flow/overview?module=${encodeURIComponent(S.module)}`).catch(() => null);
@@ -162,6 +170,8 @@ export async function mountFlow(view) {
     S.mode = m;
     view.querySelectorAll("[data-mode]").forEach((b) => { b.classList.toggle("on", b.dataset.mode === m); b.setAttribute("aria-selected", String(b.dataset.mode === m)); });
     $(".fl-mod").disabled = m === "review";
+    $(".w-topic").textContent = "";
+    $(".s-bar").style.width = "0"; $(".s-cov").textContent = "–";
     $(".fl-dots").innerHTML = "";
     player.start();
   }

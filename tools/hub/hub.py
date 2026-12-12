@@ -4559,6 +4559,30 @@ def api_flow_review_next():
     return jsonify(flow_session.review_next(VAULT, str(b.get("module", "*")) or "*"))
 
 
+@app.get("/api/flow/cram/setup")
+def api_flow_cram_setup():
+    """What Cram needs to ask: the exam date, a default bedtime (cram settings end_of_day), and the top of the ranking."""
+    from flow import cram_flow
+    module = request.args.get("module", "")
+    eod = float(cram.load_settings(VAULT).get("end_of_day", 23.5))
+    return jsonify({"module": module, "exam": str(cram_flow.exam_date(VAULT, module) or ""),
+                    "bedtime": f"{int(eod):02d}:{int(round((eod % 1) * 60)):02d}", "pace": cram_flow.pace(VAULT, module),
+                    "top": cram_flow.rank(VAULT, module)[:8]})
+
+
+@app.post("/api/flow/cram/start")
+def api_flow_cram_start():
+    b = request.get_json(force=True) or {}
+    return jsonify(flow_session.cram_start(VAULT, str(b.get("module", "")), int(b.get("minutes") or 60),
+                                           str(b.get("bedtime", ""))))
+
+
+@app.post("/api/flow/cram/next")
+def api_flow_cram_next():
+    b = request.get_json(force=True) or {}
+    return jsonify(flow_session.cram_next(VAULT, str(b.get("module", ""))))
+
+
 @app.get("/api/flow/result/<card_id>")
 def api_flow_result(card_id):
     return jsonify(flow_session.result(card_id))

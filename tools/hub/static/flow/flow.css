@@ -120,3 +120,10 @@ body.flow-on .fl-iconbtn, body.flow-on .fl-iconbtn:focus, body.flow-on .fl-iconb
 body.flow-on .fl-iconbtn:hover { color: var(--f-text); }
 body.flow-on .fl-askbox textarea { background: var(--f-bg); color: var(--f-text); border-color: var(--f-line); }
 body.flow-on .fl-askbox .msg { color: var(--f-text); }
+
+/* Cram */
+.fl-pace { height: 3px; margin: -6px 0 12px; background: var(--f-line, #2a2d33); border-radius: 2px; overflow: hidden; }
+.fl-pace i { display: block; height: 100%; width: 0; background: var(--f-accent, #7aa2ff); opacity: .7; }
+.fl-cramform { display: flex; gap: 18px; margin: 14px 0 6px; flex-wrap: wrap; }
+.fl-cramform input { margin-left: 6px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--f-line, #2a2d33); background: transparent; color: inherit; font: inherit; width: 7em; }
+.fl-where-list { margin: 0; padding-left: 18px; font-size: 14px; line-height: 1.6; }
