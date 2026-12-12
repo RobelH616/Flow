@@ -25,7 +25,16 @@ export function createPlayer(root, shell) {
   const review = () => shell.mode === "review";
   const cramOn = () => shell.mode === "cram";
   const studyOn = () => shell.mode === "study";
-  const studyNext = async (resume = false) => show(await post("/api/flow/study/next", { module: shell.pick || "auto", resume }));
+  const studyNext = (resume = false) => safeShow(() => post("/api/flow/study/next", { module: shell.pick || "auto", resume }));
+  async function safeShow(fn, tries = 0) {   // a failed request draws a Retry card instead of a dead screen
+    try { return show(await fn()); } catch (e) {
+      if (tries < 3) { await sleep(1000 * 2 ** tries); return safeShow(fn, tries + 1); }
+      P.card = { kind: "error" }; P.enter = () => safeShow(fn);
+      root.innerHTML = `<div class="fl-card" data-kind="error"><div class="fl-kind">Connection</div><div class="fl-body">The hub didn't answer (${esc(e.message || "")}). Your progress is saved.</div>
+        <div class="fl-actions"><button class="fl-btn primary">Retry <kbd>Enter</kbd></button></div></div>`;
+      root.querySelector("button").onclick = P.enter;
+    }
+  }
   const qmod = () => (review() ? "*" : studyOn() ? (P.card?.module || shell.module) : shell.module);   // Review is one queue across every module
   const REVIEW_LABEL = { card: "Flashcard", idea: "Due for review", mistake: "Mistake retest", retest: "Review" };
 
@@ -40,8 +49,9 @@ export function createPlayer(root, shell) {
       if (review()) return;
       if (card.module && card.module !== shell.module) shell.useModule(card.module);
     } else if (isReview !== review() || isCram !== cramOn()) return;
-    tts.stop(); P.gotit = null; P.step = null; P.vkey = null; P.skip = null; clearTimeout(P.poll);
+    tts.stop(); P.gotit = null; P.step = null; P.vkey = null; P.skip = null; P.enter = null; clearTimeout(P.poll);
     if (card.kind !== "writing") P.writes = 0;
+    if (card.kind !== "wait") P.waits = 0;
     if (P.card && !["wait", "writing"].includes(P.card.kind)) { P.history.push(root.querySelector(".fl-card")?.outerHTML || ""); P.history = P.history.slice(-30); }
     P.back = 0; P.live = null;
     P.card = card; P.next = null; P.widget = null; P.phase = "answer"; P.confidence = "";
@@ -326,19 +336,46 @@ export function createPlayer(root, shell) {
     let out;
     try {
       out = await post("/api/flow/answer", { module: qmod(), card_id: c.card_id, answer: given, seconds,
-        confidence: P.confidence, asked: P.asked.has(c.card_id) });
+        confidence: P.confidence, asked: P.asked.has(c.card_id), nowait: localStorage.getItem("flow-nowait") === "1" });
     } catch (e) { P.phase = "answer"; if (btn) { btn.removeAttribute("aria-disabled"); btn.textContent = "Check"; } return window.toast(e.message, 5000); }
     delete P.drafts[c.card_id];
     if (out.error) { window.toast(out.error, 4000); return show(out.next); }
     P.next = out.next;
     const fb = out.feedback || {};
-    if (fb.status === "marking") {   // written: the mark comes later; carry straight on
+    if (fb.status === "marking" && fb.wait) return waitForMark(c, fb.card_id);   // stay on the card until it's marked
+    if (fb.status === "marking") {   // "don't wait for written marks": the mark comes later; carry straight on
       trayWait(fb.card_id, c);
       return show(P.next);
     }
     showFeedback(c, fb);
   }
 
+  async function waitForMark(c, cardId) {
+    const card = root.querySelector(".fl-card");
+    card.querySelector(".fl-actions")?.remove();
+    const line = document.createElement("div");
+    line.className = "fl-marking"; line.innerHTML = `<span class="fl-pulse">Marking…</span> <i class="fl-spin"></i>`;
+    card.appendChild(line);
+    card.querySelectorAll(".fl-w textarea, .fl-w input").forEach((x) => (x.readOnly = true));
+    const t0 = performance.now();
+    while (P.card === c && performance.now() - t0 < 15000) {
+      await sleep(300);
+      const r = await window.api(`/api/flow/result/${cardId}`).catch(() => null);
+      if (r && (r.status === "done" || r.status === "error")) {
+        line.remove();
+        if (r.status === "error") { window.toast(r.error || "Couldn't mark it.", 5000); }
+        return showFeedback(c, r.status === "error" ? { correct: false, feedback: r.error, expected: r.expected } : r);
+      }
+    }
+    if (P.card !== c) return;
+    line.innerHTML = "Couldn't mark it just now. Continue, and it'll be marked in the background (it'll show in the tray).";
+    trayWait(cardId, c);
+    const act = document.createElement("div"); act.className = "fl-actions";
+    act.innerHTML = `<button class="fl-btn primary">Continue <kbd>Enter</kbd></button>`;
+    card.appendChild(act);
+    const go = () => { P.enter = null; studyOn() ? studyNext() : show(P.next); };
+    act.querySelector("button").onclick = go; P.enter = go;
+  }
   function showFeedback(c, fb) {
     P.phase = "feedback";
     P.widget?.showResult?.(fb);
@@ -359,7 +396,7 @@ export function createPlayer(root, shell) {
     act.className = "fl-actions";
     act.innerHTML = `<button class="fl-btn primary">Next <kbd>Enter</kbd></button>`;
     card.appendChild(act);
-    const go = () => { P.enter = null; show(P.next); };
+    const go = () => { P.enter = null; P.next ? show(P.next) : studyOn() ? studyNext() : null; };
     act.querySelector("button").onclick = go;
     P.enter = go;
     act.querySelector("button").focus();
@@ -411,6 +448,14 @@ export function createPlayer(root, shell) {
   }
 
   async function waitThenNext(card) {
+    P.waits = (P.waits || 0) + 1;
+    if (P.waits > 20) {   // stuck: offer a way on instead of polling for ever
+      P.waits = 0;
+      root.innerHTML = `<div class="fl-card" data-kind="error"><div class="fl-body">This is taking too long.</div><div class="fl-actions"><button class="fl-btn primary">Carry on <kbd>Enter</kbd></button></div></div>`;
+      P.enter = () => (studyOn() ? studyNext() : safeShow(() => post("/api/flow/next", { module: shell.module })));
+      root.querySelector("button").onclick = P.enter;
+      return;
+    }
     root.innerHTML = `<div class="fl-card"><div class="fl-body">${esc(card.text || "One moment…")}</div></div>`;
     await sleep(1500);
     if (studyOn()) return studyNext();
@@ -452,7 +497,7 @@ export function createPlayer(root, shell) {
       <div class="fl-actions"><button class="fl-btn primary">Start <kbd>Enter</kbd></button>
       <a class="fl-btn" href="#/legacy/note?path=${encodeURIComponent(c.note || "")}" target="_blank" rel="noopener">Open note</a></div>`;
     el.querySelector(".fl-big").textContent = c.topic;
-    const go = async () => { P.enter = null; show(await post("/api/flow/study/advance", { card_id: "" })); };
+    const go = async () => { P.enter = null; safeShow(() => post("/api/flow/study/advance", { card_id: "" })); };
     el.querySelector("button").onclick = go; P.enter = go; el.querySelector("button").focus();
   }
   const VNAME = { simpler: "simpler", example: "example", why: "why", diagram: "diagram", deeper: "deeper" };
@@ -488,9 +533,9 @@ export function createPlayer(root, shell) {
     const go = async () => {
       if (P.step && !P.step.done()) { P.step.next(); return; }
       P.enter = null; tts.stop();
-      show(await post("/api/flow/study/advance", { card_id: c.card_id, seconds: Math.round((performance.now() - t0) / 1000) }));
+      safeShow(() => post("/api/flow/study/advance", { card_id: c.card_id, seconds: Math.round((performance.now() - t0) / 1000) }));
     };
-    const skip = async () => { P.enter = null; show(await post("/api/flow/study/skip", { card_id: c.card_id })); };
+    const skip = async () => { P.enter = null; safeShow(() => post("/api/flow/study/skip", { card_id: c.card_id })); };
     const counts = {};
     const ask = async (kind) => {
       const n = kind === "example" ? Math.min(2, counts.example ?? 0) : 0;
@@ -552,7 +597,7 @@ export function createPlayer(root, shell) {
       box.appendChild(d);
     }
     if (c.prequestion) renderMd(c.prequestion, el.querySelector(".fl-preq-q"));
-    const go = async () => { P.enter = null; show(await post("/api/flow/study/advance", { card_id: "" })); };
+    const go = async () => { P.enter = null; safeShow(() => post("/api/flow/study/advance", { card_id: "" })); };
     el.querySelector("button").onclick = go; P.enter = go; el.querySelector("button").focus();
   }
   function drawBreak(el, c) {
@@ -560,7 +605,7 @@ export function createPlayer(root, shell) {
       <div class="fl-body">${esc(c.why || "Stand up, drink some water, look out of a window.")}</div>
       <div class="fl-actions">${c.offer ? `<button class="fl-btn primary" data-go="start">Take 5 minutes <kbd>Enter</kbd></button><button class="fl-btn" data-go="end">Carry on</button>`
         : `<button class="fl-btn primary" data-go="end">I'm back <kbd>Enter</kbd></button>`}</div>`;
-    const act = async (a) => { P.enter = null; show(await post("/api/flow/study/break", { action: a })); };
+    const act = async (a) => { P.enter = null; safeShow(() => post("/api/flow/study/break", { action: a })); };
     el.querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => act(b.dataset.go)));
     P.enter = () => act(c.offer ? "start" : "end");
   }
@@ -568,7 +613,7 @@ export function createPlayer(root, shell) {
     el.innerHTML = kindLine("Bedtime") + `<div class="fl-big">Sleep: it's part of learning.</div>
       <div class="fl-body">Your brain files today's ideas while you sleep. Tomorrow starts with a short warm-up on them.${(c.tomorrow || []).length ? `<br>Tomorrow: ${c.tomorrow.map(esc).join(" · ")}` : ""}</div>
       <div class="fl-actions"><button class="fl-btn" data-go="late">Keep going 30 more minutes</button></div>`;
-    el.querySelector('[data-go="late"]').onclick = async () => show(await post("/api/flow/study/break", { action: "late" }));
+    el.querySelector('[data-go="late"]').onclick = async () => safeShow(() => post("/api/flow/study/break", { action: "late" }));
   }
   function drawMock(el, c) {
     el.innerHTML = kindLine("Mock exam", `<span class="pill">${esc(MOD_SHORT(c.module))}</span>`) + `<div class="fl-big">Time for a full mock</div>
@@ -603,6 +648,7 @@ export function createPlayer(root, shell) {
   return {
     show,
     stop() { P.stopped = true; P.enter = null; },
+    studyTopic(module, topic) { P.card = null; P.history = []; return safeShow(() => post("/api/flow/study/next", { module, topic })); },
     async start(topic) {
       root.innerHTML = `<div class="fl-card"><div class="fl-body">Loading…</div></div>`;
       P.card = null; P.history = [];
@@ -612,6 +658,8 @@ export function createPlayer(root, shell) {
       show(await post("/api/flow/next", { module: shell.module, topic }));
     },
     key(e) {
+      if (e.key === "Enter" && e.repeat) { e.preventDefault(); return true; }
+      if (e.key === "Enter" && P.back > 0) { e.preventDefault(); P.back = 0; restore(); return true; }
       if (e.key === "Enter" && !e.shiftKey && P.enter && !(e.target instanceof HTMLTextAreaElement)) { e.preventDefault(); P.enter(); return true; }
       if (P.card?.kind === "offer-testout" && e.key.toLowerCase() === "t") { testout(true); return true; }
       const scope = scopeOf(P, e);

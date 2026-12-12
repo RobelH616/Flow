@@ -42,10 +42,10 @@ SYSTEM = (
 BLANK = re.compile(r"^\s*(|\?+|idk|i don'?t know|dunno|no idea|not sure|pass|skip|-+)\s*\.?\s*$", re.I)
 
 
-def claude_json(system: str, prompt: str, schema: dict, model: str, timeout: int = 120) -> dict:
+def claude_json(system: str, prompt: str, schema: dict, model: str, timeout: int = 120, effort: str = "") -> dict:
     if os.environ.get("PYTEST_CURRENT_TEST"):
         raise RuntimeError("not run in tests")
-    cmd = [CLAUDE, "-p", "--model", model, "--output-format", "json", "--json-schema", json.dumps(schema),
+    cmd = [CLAUDE, "-p", "--model", model] + (["--effort", effort] if effort else []) + ["--output-format", "json", "--json-schema", json.dumps(schema),
            "--system-prompt", system, "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
            "--no-session-persistence"]
     r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -89,6 +89,29 @@ def _prompt(card: dict, answer: str) -> str:
     pts = "\n".join(f"- {p}" for p in card.get("key_points") or [])
     return (f"Question: {card['prompt']}\n\nExpected answer (from the lecture notes): {card['expected']}\n"
             + (f"Key points:\n{pts}\n" if pts else "") + f"\nStudent's answer: {answer}")
+
+
+def grade_fast(card: dict, answer: str, caller=None) -> dict:
+    """Study: one quick vote (Haiku, effort low) shown at once; a second opinion (Sonnet) only when the first is
+    borderline (partial credit or abstained), and the stricter of the two is kept if they disagree."""
+    if BLANK.match(answer or ""):
+        return grade_written(card, answer, caller)
+    call = caller or (lambda s, p, sc, m: claude_json(s, p, sc, m, 60, "low"))
+    prompt = _prompt(card, answer)
+    first = call(SYSTEM, prompt, SCHEMA, QUICK)
+    votes = [first]
+    best = first
+    if int(first["score"]) == 1 or first.get("abstain"):
+        try:
+            second = call(SYSTEM, prompt, SCHEMA, DECIDER)
+            votes.append(second)
+            if not second.get("abstain"):
+                best = second if first.get("abstain") else min((first, second), key=lambda v: int(v["score"]))
+        except Exception:
+            pass
+    return {"score": int(best["score"]), "of": 2, "evidence": best.get("evidence", ""), "missing": best.get("missing", ""),
+            "misconception": best.get("misconception", ""), "feedback": best.get("feedback", ""),
+            "abstain": bool(best.get("abstain")), "votes": len(votes), "second": len(votes) > 1}
 
 
 def grade_written(card: dict, answer: str, caller=None) -> dict:

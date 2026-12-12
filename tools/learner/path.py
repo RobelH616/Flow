@@ -34,6 +34,11 @@ SLIPPING = 0.7
 INDEPENDENT = ("exam", "drill", "retry")
 
 
+def natural(s: str) -> tuple:
+    """'2' before '10': digit runs compare as numbers (an `order:` of 10 used to sort before 2)."""
+    return tuple((0, int(x), "") if x.isdigit() else (1, 0, x.lower()) for x in re.findall(r"\d+|\D+", s or ""))
+
+
 def lecture_order(vault: Path, module: str) -> dict[str, tuple[str, list[str]]]:
     """lecture name -> (its `order:` key, the topics it lists under 'Concepts covered', in teaching order)."""
     out = {}
@@ -53,7 +58,7 @@ def ordered(vault: Path, module: str, topics: dict[str, dict]) -> list[tuple[str
     (topic names are shared across modules, so e.g. Truth Tables can be taught in Maths A with its note elsewhere)."""
     lec = lecture_order(vault, module)
     home: dict[str, str] = {}
-    for name, (order, listed) in sorted(lec.items(), key=lambda kv: kv[1][0]):
+    for name, (order, listed) in sorted(lec.items(), key=lambda kv: natural(kv[1][0])):
         for n in listed:
             if n in topics:
                 home.setdefault(n, name)
@@ -63,7 +68,7 @@ def ordered(vault: Path, module: str, topics: dict[str, dict]) -> list[tuple[str
 
     def key(n):
         order, listed = lec.get(home[n], ("zzz", []))
-        return (order, listed.index(n) if n in listed else 999, n)
+        return (natural(order), listed.index(n) if n in listed else 999, n)
 
     out, placed = [], set()
 

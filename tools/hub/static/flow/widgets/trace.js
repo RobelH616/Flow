@@ -11,13 +11,13 @@ export function mount(el, card, ctx) {
     x.value = draft[i] || "";
     x.oninput = () => { ctx.saveDraft(ins.map((y) => y.value).join("\n")); ctx.changed(); };
     x.onkeydown = (e) => {
-      if (e.key === "Enter") { e.preventDefault(); i < n - 1 ? ins[i + 1].focus() : ctx.submit(); }
+      if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); i < n - 1 ? ins[i + 1].focus() : ctx.submit(); }
       if (e.key === "ArrowDown" && i < n - 1) ins[i + 1].focus();
       if (e.key === "ArrowUp" && i > 0) ins[i - 1].focus();
     };
   });
   return {
-    getAnswer: () => ins.map((x) => x.value.trim()).filter(Boolean),
+    getAnswer: () => { const v = ins.map((x) => x.value.trim()); while (v.length && !v[v.length - 1]) v.pop(); return v; },
     ready: () => true,
     focus: () => ins.find((x) => !x.value)?.focus() || ins[0].focus(),
     key: () => false,

@@ -425,7 +425,7 @@ def taught(vault: Path, module: str, card_id: str) -> dict:
 
 
 def answer(vault: Path, module: str, card_id: str, given: str, seconds: float | None = None, confidence: str = "",
-           asked: bool = False) -> dict:
+           asked: bool = False, wait: bool = True) -> dict:
     """Mark (MCQ now, written in the background), record, update the gating, and return the next card with it."""
     with _lock:
         p = PENDING.get(card_id)
@@ -436,7 +436,7 @@ def answer(vault: Path, module: str, card_id: str, given: str, seconds: float | 
     given = _save_drawing(vault, card_id, given)
     if p.get("engine") == "study":
         from . import study
-        return study.answer(vault, card_id, p, given, seconds, confidence, asked)
+        return study.answer(vault, card_id, p, given, seconds, confidence, asked, wait)
     if p["mode"] == "cram":
         return _cram_answer(vault, module, card_id, p, given, seconds, confidence, asked)
     if p["mode"] == "review":
@@ -472,10 +472,10 @@ def _instant(p: dict, given) -> bool:
     return bool(g)
 
 
-def _mark(p: dict, given) -> dict:
+def _mark(p: dict, given, fast: bool = False) -> dict:
     if isinstance(given, dict) and given.get("drawing"):
         return (GRADER(p, "(drawing)") if GRADER else grade.grade_drawing(p, given["drawing"]))
-    return p.pop("_pre", None) or answers.grade(p, given) or (GRADER or grade.grade_written)(p, given)
+    return p.pop("_pre", None) or answers.grade(p, given) or (GRADER or (grade.grade_fast if fast else grade.grade_written))(p, given)
 
 
 def _save_drawing(vault: Path, card_id: str, given):

@@ -212,3 +212,27 @@ body.flow-on .fl-askbox .msg { color: var(--f-text); }
 .fl-step-note { display: block; font-family: inherit; font-size: 13px; color: var(--f-dim); white-space: normal; }
 .fl-say { background: color-mix(in srgb, var(--f-accent) 22%, transparent); border-radius: 3px; }
 .fl-explain { max-width: 65ch; }
+
+.fl-marking { margin-top: 14px; color: var(--f-dim); display: flex; align-items: center; gap: 8px; }
+.fl-spin { width: 12px; height: 12px; border: 2px solid var(--f-line); border-top-color: var(--f-accent); border-radius: 50%; animation: flspin .8s linear infinite; display: inline-block; }
+@keyframes flspin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .fl-spin { animation: none; } }
+
+.fl-topics { width: min(720px, 100vw); }
+.fl-tophead { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; } .fl-tophead .fl-tsearch { flex: 1; }
+.fl-tprob { border: 1px dashed var(--f-warn); border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; font-size: 14px; }
+.fl-tprob ul { margin: 6px 0 0; padding-left: 18px; } .fl-tprob .fl-btn { padding: 2px 8px; font-size: 12px; }
+.fl-tok { color: var(--f-good); font-size: 13px; margin-bottom: 10px; }
+.fl-tbar { display: flex; height: 6px; border-radius: 3px; background: var(--f-line); overflow: hidden; margin-bottom: 8px; }
+.fl-tbar i.r { background: var(--f-good); } .fl-tbar i.l { background: color-mix(in srgb, var(--f-good) 60%, var(--f-line)); } .fl-tbar i.t { background: var(--f-accent); }
+.fl-topics h4 { margin: 12px 0 4px; font-size: 12px; color: var(--f-dim); text-transform: uppercase; letter-spacing: .04em; }
+.fl-tlist { list-style: none; padding: 0; margin: 0; } .fl-tlist > li { border-bottom: 1px solid var(--f-line); padding: 4px 0; }
+.fl-tlist summary { display: flex; gap: 8px; align-items: center; cursor: pointer; flex-wrap: wrap; }
+.fl-tname { flex: 1; min-width: 160px; } .fl-tact { display: flex; gap: 4px; } .fl-tact .fl-btn { padding: 2px 8px; font-size: 12px; }
+.fl-chip { font-size: 11px; border: 1px solid var(--f-line); border-radius: 10px; padding: 1px 7px; color: var(--f-dim); }
+.fl-chip.warn { border-color: var(--f-warn); color: var(--f-warn); }
+.st-learned .fl-chip, .st-fully-learned .fl-chip { color: var(--f-good); border-color: var(--f-good); }
+.st-skipped .fl-tname { text-decoration: line-through; color: var(--f-dim); }
+.fl-why { font-size: 12px; color: var(--f-dim); margin: 4px 0; }
+.fl-tideas { font-size: 13px; color: var(--f-dim); margin: 4px 0 6px; padding-left: 20px; }
+.fl-tideas li.s-learned, .fl-tideas li.s-retired { color: var(--f-good); } .fl-tideas li.s-taught { color: var(--f-accent); }

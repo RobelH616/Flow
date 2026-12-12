@@ -1,0 +1,55 @@
+// Topics drawer (G): every topic of each exam module in course order, with its status, why it's where it is,
+// Study / Catch up / Skip, and the guard's problems at the top. Nothing is ever skipped silently.
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const SHORT = { "Mathematics A": "Maths A", "Imperative and Functional Programming": "IFP" };
+const CODE = { DONE_UNCHECKED: "learned without a check", ZERO_IDEAS: "no ideas in the note", NOT_ON_PATH: "not on the course path", UNCOVERED_AT_STOP: "never taught" };
+
+export function createTopics({ onStudy }) {
+  const el = document.createElement("aside");
+  el.className = "fl-drawer fl-topics"; el.setAttribute("aria-label", "Topics"); el.setAttribute("role", "dialog");
+  el.innerHTML = `<div class="fl-tophead"><b>Topics</b><input class="fl-in fl-tsearch" placeholder="Search topics and ideas" aria-label="Search topics">
+    <button class="fl-iconbtn" data-x>Close <kbd>Esc</kbd></button></div><div class="fl-tbody">Loading…</div>`;
+  let data = null;
+  const body = el.querySelector(".fl-tbody");
+  const render = () => {
+    if (!data) return;
+    const q = el.querySelector(".fl-tsearch").value.trim().toLowerCase();
+    const hit = (t) => !q || t.topic.toLowerCase().includes(q) || t.idea_list.some((i) => i.label.toLowerCase().includes(q));
+    const probs = data.items.filter((v) => v.code !== "NOT_ON_PATH" || !q);
+    body.innerHTML = (probs.length ? `<div class="fl-tprob"><b>${probs.length} problem${probs.length === 1 ? "" : "s"}</b><ul>${probs.slice(0, 12).map((v) =>
+      `<li>${esc(SHORT[v.module] || v.module)} · ${esc(v.topic)}: ${esc(CODE[v.code] || v.code)} <button class="fl-btn" data-catch="${esc(v.module)}|${esc(v.topic)}">Catch up</button></li>`).join("")}</ul></div>` : `<div class="fl-tok">No skipped or unchecked topics.</div>`)
+      + data.modules.map((m) => {
+        const b = m.bar, pct = (n) => (b.ideas ? (100 * n) / b.ideas : 0);
+        return `<section><h3>${esc(SHORT[m.module] || m.module)} <span class="fl-hint">${b.learned}/${b.ideas} ideas learned · ${b.taught} taught</span></h3>
+        <div class="fl-tbar"><i style="width:${pct(b.retired)}%" class="r"></i><i style="width:${pct(b.learned - b.retired)}%" class="l"></i><i style="width:${pct(b.taught - b.learned)}%" class="t"></i></div>
+        ${m.lectures.map((L) => {
+          const ts = L.topics.filter(hit);
+          if (!ts.length) return "";
+          return `<h4>${esc(L.lecture)}</h4><ul class="fl-tlist">${ts.map((t) => `<li class="st-${t.status.replace(/ /g, "-")}">
+            <details><summary><span class="fl-tname">${esc(t.topic)}</span> <span class="fl-chip">${esc(t.status)}</span>${t.flag ? `<span class="fl-chip warn">${esc(CODE[t.flag] || t.flag)}</span>` : ""}
+            <span class="fl-hint">${t.ideas.learned}/${t.ideas.total}</span>
+            <span class="fl-tact"><button class="fl-btn" data-study="${esc(m.module)}|${esc(t.topic)}">Study</button>
+            ${t.skip ? `<button class="fl-btn" data-unskip="${esc(m.module)}|${esc(t.topic)}">Unskip</button>` : `<button class="fl-btn" data-skip="${esc(m.module)}|${esc(t.topic)}">Skip</button>`}</span></summary>
+            <div class="fl-why">ⓘ ${esc(t.why)}</div>
+            <ol class="fl-tideas">${t.idea_list.map((i) => `<li class="s-${i.state}">${esc(i.label.replace(/\*\*/g, ""))}</li>`).join("")}</ol></details></li>`).join("")}</ul>`;
+        }).join("")}</section>`;
+      }).join("");
+    const pair = (s) => s.split("|");
+    body.querySelectorAll("[data-study]").forEach((b) => (b.onclick = (e) => { e.preventDefault(); const [m, t] = pair(b.dataset.study); close(); onStudy(m, t); }));
+    body.querySelectorAll("[data-catch]").forEach((b) => (b.onclick = async () => { const [m, t] = pair(b.dataset.catch); await window.api("/api/flow/topics/catchup", { module: m, topic: t }); close(); onStudy(m, t); }));
+    body.querySelectorAll("[data-skip]").forEach((b) => (b.onclick = async (e) => {
+      e.preventDefault(); const [m, t] = pair(b.dataset.skip);
+      await window.api("/api/flow/topics/skip", { module: m, topic: t, reason: "skipped by you" });
+      window.toast?.(`Skipped ${t}. Undo: Unskip in Topics (G).`, 10000); load();
+    }));
+    body.querySelectorAll("[data-unskip]").forEach((b) => (b.onclick = async (e) => { e.preventDefault(); const [m, t] = pair(b.dataset.unskip); await window.api("/api/flow/topics/unskip", { module: m, topic: t }); load(); }));
+  };
+  const load = async () => { data = await window.api("/api/flow/topics?module=*").catch((e) => { body.textContent = e.message; return null; }); render(); };
+  el.querySelector(".fl-tsearch").oninput = render;
+  el.querySelector("[data-x]").onclick = () => close();
+  let back = null;
+  function open() { back = document.activeElement; el.classList.add("open"); load(); el.querySelector(".fl-tsearch").focus(); }
+  function close() { el.classList.remove("open"); back?.focus?.(); }
+  document.body.appendChild(el);
+  return { open, close, toggle: () => (el.classList.contains("open") ? close() : open()), isOpen: () => el.classList.contains("open"), el };
+}

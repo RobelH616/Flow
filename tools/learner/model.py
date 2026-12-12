@@ -105,7 +105,7 @@ LINK = re.compile(r"\[\[([^\]|#]+)")
 def graph(vault: Path) -> dict[str, dict]:
     """Every concept note: its module, lecture and prerequisite links (only links that resolve to a note)."""
     notes = {}
-    for p in sorted(vault.glob("Modules/*/Concepts/*.md")):
+    for p in sorted(vault.glob("Modules/*/Concepts/**/*.md")):   # notes in sub-folders count too
         t = p.read_text(encoding="utf-8", errors="replace")
         fm = t[4:t.find("\n---", 4)] if t.startswith("---\n") and "\n---" in t[4:] else ""
         m = re.search(r"^prereqs:(.*?)(?=^\w[\w-]*:|\Z)", fm, re.M | re.S)

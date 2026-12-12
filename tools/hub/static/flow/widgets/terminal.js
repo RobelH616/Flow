@@ -12,7 +12,7 @@ export function mount(el, card, ctx) {
   const x = el.querySelector("input");
   x.value = ctx.draft || "";
   x.oninput = () => { ctx.saveDraft(x.value); ctx.changed(); };
-  x.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); ctx.submit(); } };
+  x.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); if (!e.repeat) ctx.submit(); } };
   return {
     getAnswer: () => x.value.trim(),
     ready: () => !!x.value.trim(),

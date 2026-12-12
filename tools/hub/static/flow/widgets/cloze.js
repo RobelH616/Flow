@@ -16,7 +16,7 @@ export function mount(el, card, ctx) {
     const fit = () => (x.style.width = `${Math.max(6, x.value.length + 2)}ch`);
     fit();
     x.oninput = () => { fit(); ctx.saveDraft(inputs.map((y) => y.value).join("\n")); ctx.changed(); };
-    x.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); ctx.submit(); } };
+    x.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); if (!e.repeat) ctx.submit(); } };
   });
   return {
     getAnswer: () => inputs.map((x) => x.value.trim()),

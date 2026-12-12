@@ -213,6 +213,8 @@ def module_plan(vault: Path, m: str, t: dt.datetime, mdl: dict | None = None) ->
     ex = exam_dt(vault, m) or (t + dt.timedelta(days=7))
     days = max(0, (ex.date() - study_day(t)).days)
     ewma = (st.get("modules", {}).get(m) or {}).get("ewma_min") or settings(vault)["study"]["ewma_start"]
+    skipped = {k.split("|", 1)[1] for k, v in (st.get("topics") or {}).items() if k.startswith(m + "|") and v.get("skip")}
+    entries = [e for e in entries if e["topic"] not in skipped]   # skipped by you: out of the plan, listed in Topics
     names = {e["topic"] for e in entries}
 
     def topic_learned(e):

@@ -4556,7 +4556,35 @@ def api_flow_study_next():
     """Study mode: the next card (module 'auto' = the planner picks; a module name pins it)."""
     from flow import study
     b = request.get_json(force=True) or {}
-    return jsonify(study.next_card(VAULT, str(b.get("module", "auto") or "auto"), bool(b.get("resume"))))
+    return jsonify(study.next_card(VAULT, str(b.get("module", "auto") or "auto"), bool(b.get("resume")), str(b.get("topic") or "")))
+
+
+@app.get("/api/flow/topics")
+def api_flow_topics():
+    """Every topic of each exam module in course order, with its status, why it is where it is, and links."""
+    from flow import study
+    return jsonify(study.topics_view(VAULT, request.args.get("module", "*")))
+
+
+@app.post("/api/flow/topics/skip")
+def api_flow_topics_skip():
+    from flow import study
+    b = request.get_json(force=True) or {}
+    return jsonify(study.topic_skip(VAULT, str(b.get("module", "")), str(b.get("topic", "")), str(b.get("reason", ""))) | {"undo": "/api/flow/topics/unskip"})
+
+
+@app.post("/api/flow/topics/unskip")
+def api_flow_topics_unskip():
+    from flow import study
+    b = request.get_json(force=True) or {}
+    return jsonify(study.topic_skip(VAULT, str(b.get("module", "")), str(b.get("topic", "")), undo=True))
+
+
+@app.post("/api/flow/topics/catchup")
+def api_flow_topics_catchup():
+    from flow import study
+    b = request.get_json(force=True) or {}
+    return jsonify(study.catch_up(VAULT, str(b.get("module", "")), str(b.get("topic", ""))))
 
 
 @app.post("/api/flow/variant")
@@ -4613,7 +4641,7 @@ def api_flow_answer():
     return jsonify(flow_session.answer(VAULT, str(b.get("module", "")), str(b.get("card_id", "")),
                                        b["answer"] if isinstance(b.get("answer"), (list, dict)) else str(b.get("answer", "")),
                                        float(secs) if secs not in (None, "") else None, str(b.get("confidence", "")),
-                                       bool(b.get("asked"))))
+                                       bool(b.get("asked")), not b.get("nowait")))
 
 
 @app.post("/api/flow/review/start")

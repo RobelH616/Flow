@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
@@ -73,7 +74,7 @@ def migrate(vault: Path) -> dict:
                 if iid.startswith("__"):
                     continue
                 if passed or s.get("cleared"):
-                    st["ideas"][iid] = _idea_rec(m, topic, state="learned", ok=2, learned_on=today)
+                    st["ideas"][iid] = _idea_rec(m, topic, state="learned", ok=2, learned_on=today, migrated=True)
                 elif s.get("taught"):
                     st["ideas"][iid] = _idea_rec(m, topic, state="taught", ok=min(s.get("streak", 0), 1))
             for r in ts.get("requeue") or []:
@@ -203,17 +204,29 @@ def _tick(s: dict, topic: str):
 RESUME_GAP_MIN = 20
 
 
-def next_card(vault: Path, module: str = "auto", resume: bool = False) -> dict:
+def next_card(vault: Path, module: str = "auto", resume: bool = False, topic: str = "") -> dict:
     t = planner.now()
     with _lock:
         st = load(vault)
         s = _sess(st, t)
+        before = s.get("pick")
         if module and module != "auto" and module != "*":
             s["pick"] = module
         elif module == "auto":
             s["pick"] = "auto"
+        if topic and module not in ("", "auto", "*"):   # Study this topic now (deep link / Topics drawer)
+            s["pin"] = {"module": module, "topic": topic}
+            s["live"] = {}
+            if s.get("current") and s["current"]["topic"] != topic:
+                s["current"] = None
         card = _resume_card(vault, st, s, t) if resume else None
-        card = card or _choose(vault, st, s, t)
+        live = s.get("live") or {}
+        lp = session.PENDING.get(live.get("card_id", ""))
+        if not card and lp and not lp.get("answered") and not lp.get("grading") and s.get("pick") == before:
+            card = live["card"]   # a refresh or mode switch: the same card again (no question burned)
+        if not card:
+            card = _choose(vault, st, s, t)
+            s["live"] = {"card_id": card["card_id"], "card": card} if card.get("card_id") and card.get("kind") in ("check", "explain") else {}
         s["last_at"] = t.isoformat(timespec="seconds")
         save(vault, st)
         return card
@@ -326,8 +339,17 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
         if past_stop:
             return {"kind": "study-done", "engine": "study", "module": m,
                     "why": "New learning has stopped for this exam: reviews and timed practice only, and nothing is due right now."}
-    # 11. the best idea on the frontier
-    for r in planner.rank_ideas(vault, m, t):
+    # 11. the best idea on the frontier (a topic pinned from the Topics drawer goes first)
+    ranked = planner.rank_ideas(vault, m, t)
+    pin = s.get("pin")
+    if pin and pin.get("module") == m:
+        entry = _entry(vault, m, pin["topic"])
+        left = [i for i in (entry or {}).get("ideas", []) if (st["ideas"].get(i["id"]) or {}).get("state") not in planner.LEARNED]
+        if left:
+            ranked = [{"iid": i["id"], "topic": pin["topic"], "module": m} for i in left] + ranked
+        else:
+            s["pin"] = None
+    for r in ranked:
         rec = st["ideas"].get(r["iid"]) or {}
         if rec.get("state") in planner.LEARNED or any(q["iid"] == r["iid"] for q in s.get("requeue", [])):
             continue
@@ -676,7 +698,11 @@ def _sync(vault: Path, st: dict):
         print("flow: study schedule:", e)
 
 
-def answer(vault: Path, card_id: str, p: dict, given, seconds=None, confidence: str = "", asked: bool = False) -> dict:
+MARK_WAIT_S = 4.0   # a written answer: the card stays up; if the mark takes longer the page polls /result
+
+
+def answer(vault: Path, card_id: str, p: dict, given, seconds=None, confidence: str = "", asked: bool = False,
+           wait: bool = True) -> dict:
     m = p["module"]
     role = p.get("role", "check")
     mode = MODE_FOR.get(role, "learn")
@@ -695,7 +721,7 @@ def answer(vault: Path, card_id: str, p: dict, given, seconds=None, confidence: 
 
     def work():
         try:
-            g = session._mark(p, given)
+            g = session._mark(p, given, fast=True)
         except Exception as e:
             with session._lock:
                 session.RESULTS[card_id] = {"status": "error", "error": f"Couldn't mark it just now ({str(e)[:120]}).",
@@ -723,8 +749,17 @@ def answer(vault: Path, card_id: str, p: dict, given, seconds=None, confidence: 
     with session._lock:
         p["grading"] = True
     now = session.GRADER is not None or session._instant(p, given)
+    if not now and wait:   # stay on the card: wait a few seconds, then the page polls for the mark
+        th = threading.Thread(target=work, daemon=True)
+        th.start()
+        th.join(MARK_WAIT_S)
+        with session._lock:
+            done = session.RESULTS.get(card_id)
+        if done:
+            return {"feedback": done, "next": next_card(vault, "")}
+        return {"feedback": {"status": "marking", "card_id": card_id, "wait": True}}
     if not now:
-        with _lock:   # the idea waits for its mark; studying carries on with the next one
+        with _lock:   # "don't wait for written marks": the idea waits for its mark; studying carries on
             st = load(vault)
             if p.get("idea") in st["ideas"]:
                 st["ideas"][p["idea"]]["grading"] = True
@@ -773,14 +808,20 @@ def _apply(vault: Path, p: dict, correct: bool, seconds, asked: bool, fb: dict) 
                 if correct and not asked:
                     rec["ok"] += 1
                 group = cur.get("members") if same else None
-                if correct and group and rec["ok"] >= 1:   # fast pace: the group counts as learned; later days check each
-                    for x in group:
+                need = 1 if rec.get("depth") == "fast" else 2
+                if correct:
+                    rec["checked"] = rec.get("checked") or t.isoformat(timespec="minutes")
+                if correct and group:   # fast pace: this idea is learned; the others on its card get their own check next
+                    rec.update(state="learned", learned_on=_day(t), relearn=[])
+                    for k, x in enumerate(group):
                         r2 = st["ideas"].get(x)
-                        if r2 and r2["state"] not in planner.LEARNED:
-                            r2.update(state="learned", learned_on=_day(t), relearn=[], depth=r2.get("depth") or "fast")
+                        if x != iid and r2 and r2["state"] not in planner.LEARNED:
+                            r2["depth"] = "fast"
+                            s.setdefault("requeue", []).append({"iid": x, "module": m, "topic": r2["topic"], "after": 0,
+                                                                "phase": "check", "full": False})
                     out["idea_cleared"] = True
                     s["current"] = None
-                elif correct and rec["ok"] >= 2:
+                elif correct and rec["ok"] >= need:
                     rec["state"], rec["learned_on"] = "learned", _day(t)
                     rec["relearn"] = []
                     out["idea_cleared"] = True
@@ -891,3 +932,81 @@ def overview(vault: Path) -> dict:
     r = s.get("recent", [])[-10:]
     return {"combo": _combo(vault), "accuracy": round(100 * sum(r) / len(r)) if len(r) >= 4 else None,
             "learned": sum(1 for x in st["ideas"].values() if x["state"] in planner.LEARNED)}
+
+
+# ---------------------------------------------------------------- Topics drawer: every topic, in course order
+def topics_view(vault: Path, module: str = "*") -> dict:
+    from . import guard
+    t = planner.now()
+    with _lock:
+        st = load(vault)
+    sti = st.get("ideas", {})
+    mods = planner.exam_modules(vault, t) if module in ("*", "", "auto") else [module]
+    mdl = model.build(vault, events.load(vault), planner.study_day(t))
+    viol = guard.invariants(vault, st, t)
+    flagged = {(v["module"], v["topic"]): v["code"] for v in viol}
+    out = {"generated": t.isoformat(timespec="minutes"), "violations": len(viol), "items": viol, "modules": []}
+    for m in mods:
+        entries = {e["topic"]: e for e in ideas.module_ideas(vault, m)}
+        rows = {r["topic"]: r for r in sorted(planner.module_plan(vault, m, t, mdl)["rows"], key=lambda r: -r["gain"])}
+        rank = {tp: k + 1 for k, tp in enumerate(dict.fromkeys(r["topic"] for r in sorted(planner.module_plan(vault, m, t, mdl)["rows"], key=lambda r: -r["gain"])))}
+        bar = {"ideas": 0, "taught": 0, "learned": 0, "retired": 0}
+        lectures: dict[str, dict] = {}
+        for pos, (n, lec) in enumerate(guard.course(vault, m, mdl), 1):
+            e = entries.get(n) or {"ideas": [], "note": ""}
+            st_t = (st.get("topics") or {}).get(f"{m}|{n}") or {}
+            states = [(sti.get(i["id"]) or {}).get("state", "new") for i in e["ideas"]]
+            c = {"total": len(states), "taught": sum(s in guard.TAUGHT for s in states),
+                 "learned": sum(s in ("learned", "retired") for s in states), "retired": sum(s == "retired" for s in states)}
+            for k in ("taught", "learned", "retired"):
+                bar[k] += c[k]
+            bar["ideas"] += c["total"]
+            if st_t.get("skip"):
+                status = "skipped"
+            elif not c["total"]:
+                status = "gap"
+            elif c["retired"] == c["total"]:
+                status = "fully learned"
+            elif c["learned"] == c["total"]:
+                status = "learned"
+            elif c["taught"]:
+                status = "in progress"
+            else:
+                status = "not started"
+            r = rows.get(n)
+            why = (f"Plan rank {rank.get(n, '–')} of {len(rank)}: ~{r['q']:.1f} exam questions, {round(r['p'] * 100)}% likely right now."
+                   if r else "Not in the plan (skipped, or no ideas).")
+            q = f"module={quote(m)}&topic={quote(n)}"
+            lectures.setdefault(lec or "(no lecture)", {"lecture": lec or "(no lecture)", "topics": []})["topics"].append({
+                "topic": n, "pos": pos, "note": e.get("note", ""), "status": status, "flag": flagged.get((m, n), ""),
+                "ideas": c, "why": why, "skip": st_t.get("skip"),
+                "idea_list": [{"id": i["id"], "label": i["label"][:140], "state": (sti.get(i["id"]) or {}).get("state", "new")} for i in e["ideas"]],
+                "links": {"study": f"#/flow?{q}&view=study"}})
+        out["modules"].append({"module": m, "exam": planner.exam_dt(vault, m).isoformat(timespec="minutes") if planner.exam_dt(vault, m) else "",
+                               "bar": bar, "lectures": list(lectures.values())})
+    return out
+
+
+def topic_skip(vault: Path, module: str, topic: str, reason: str = "", undo: bool = False) -> dict:
+    with _lock:
+        st = load(vault)
+        tt = st.setdefault("topics", {}).setdefault(f"{module}|{topic}", {})
+        if undo:
+            tt.pop("skip", None)
+        else:
+            tt["skip"] = {"reason": reason or "skipped by you", "at": planner.now().isoformat(timespec="minutes")}
+        save(vault, st)
+    planner._memo.clear()
+    return {"ok": True, "skipped": not undo}
+
+
+def catch_up(vault: Path, module: str, topic: str) -> dict:
+    with _lock:
+        st = load(vault)
+        s = _sess(st, planner.now())
+        s["pin"] = {"module": module, "topic": topic}
+        s["live"] = {}
+        save(vault, st)
+    entry = _entry(vault, module, topic)
+    n = sum(1 for i in (entry or {}).get("ideas", []) if (st["ideas"].get(i["id"]) or {}).get("state") not in planner.LEARNED)
+    return {"ok": True, "queued": n, "message": f"{topic}: {n} idea(s) next."}

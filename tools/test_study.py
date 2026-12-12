@@ -216,9 +216,10 @@ def test_cover_everything_groups_ideas_when_time_is_short(tmp_path):
     assert c["kind"] == "explain" and c.get("group", 1) >= 2   # several ideas on one card, no pretest
     c = study.advance(v, c["card_id"], 20)
     assert c["kind"] == "check"
-    session.answer(v, M, c["card_id"], tf.right_answer(c), seconds=6)
+    nxt = session.answer(v, M, c["card_id"], tf.right_answer(c), seconds=6)["next"]
     st = study.load(v)
-    assert sum(1 for r in st["ideas"].values() if r["state"] == "learned") >= 2
+    assert sum(1 for r in st["ideas"].values() if r["state"] == "learned") == 1   # the others need their own check
+    assert nxt["kind"] == "check" and nxt["iid"] != c["iid"]
 
 
 # ---------------------------------------------------------------- Phase B: AI explanations (v4)
@@ -338,3 +339,141 @@ def test_resume_after_a_gap_then_one_recap_question(tmp_path):
     session.answer(v, M, c["card_id"], tf.right_answer(c), seconds=5)
     assert study.load(v)["ideas"][iid]["state"] == "learned" and study.load(v)["ideas"][iid]["relearn"] == []
     assert study.next_card(v, "auto", resume=True)["kind"] != "resume"   # no gap: straight on
+
+
+# ---------------------------------------------------------------- 8b + 8h.1: stay on the card, refresh-safe
+def test_a_refresh_returns_the_same_card(tmp_path):
+    v = vault(tmp_path)
+    c = study.next_card(v)
+    c = study.advance(v, "", 10)
+    again = study.next_card(v, "")
+    assert again["card_id"] == c["card_id"] and again["kind"] == c["kind"]
+    n = study.load(v)["session"]["n"]
+    study.next_card(v, "")
+    assert study.load(v)["session"]["n"] == n   # nothing burned or counted twice
+
+
+def test_written_answer_stays_on_the_card_until_marked(tmp_path, monkeypatch):
+    v = vault(tmp_path)
+    import time as _t
+    session.GRADER = None
+    monkeypatch.setattr(study, "MARK_WAIT_S", 0.05)
+    monkeypatch.setattr(session, "_instant", lambda p, g: None)
+
+    def slow(p, given, fast=False):
+        _t.sleep(0.3)
+        return {"score": 2, "of": 2, "feedback": "ok", "missing": "", "evidence": "", "misconception": ""}
+    monkeypatch.setattr(session, "_mark", slow)
+    c = study.next_card(v)
+    for _ in range(30):
+        if c["kind"] == "check" and c["type"] != "mcq":
+            break
+        c = session.answer(v, M, c["card_id"], tf.right_answer(c), seconds=50)["next"] if c["kind"] == "check" else study.advance(v, c.get("card_id", ""), 5)
+    assert c["kind"] == "check" and c["type"] != "mcq"
+    out = session.answer(v, M, c["card_id"], "an answer", seconds=20)
+    assert out["feedback"]["status"] == "marking" and "next" not in out   # no next card before Continue
+    for _ in range(100):
+        r = session.result(c["card_id"])
+        if r.get("status") == "done":
+            break
+        _t.sleep(0.02)
+    assert r["status"] == "done" and r["correct"]
+    out2 = session.answer(v, M, c["card_id"], "again", seconds=1)
+    assert out2.get("error")   # answered once only
+
+
+def test_nowait_brings_back_the_old_behaviour(tmp_path, monkeypatch):
+    v = vault(tmp_path)
+    session.GRADER = None
+    monkeypatch.setattr(session, "_instant", lambda p, g: None)
+    monkeypatch.setattr(session, "_mark", lambda p, g, fast=False: {"score": 2, "of": 2, "feedback": "", "missing": "", "evidence": "", "misconception": ""})
+    c = study.next_card(v)
+    for _ in range(30):
+        if c["kind"] == "check" and c["type"] != "mcq":
+            break
+        c = session.answer(v, M, c["card_id"], tf.right_answer(c), seconds=50)["next"] if c["kind"] == "check" else study.advance(v, c.get("card_id", ""), 5)
+    out = session.answer(v, M, c["card_id"], "an answer", seconds=20, wait=False)
+    assert out["feedback"]["status"] == "marking" and out["next"]
+
+
+def test_fast_grader_second_vote_only_when_borderline():
+    from flow import grade
+    calls = []
+
+    def fake(score):
+        def call(system, prompt, schema, model):
+            calls.append(model)
+            return {"score": score if model == grade.QUICK else 0, "abstain": False, "evidence": "", "missing": "", "misconception": "", "feedback": ""}
+        return call
+    card = {"prompt": "q", "expected": "e"}
+    assert grade.grade_fast(card, "x", fake(2))["votes"] == 1 and calls == [grade.QUICK]
+    calls.clear()
+    g = grade.grade_fast(card, "x", fake(1))
+    assert g["votes"] == 2 and g["score"] == 0 and calls == [grade.QUICK, grade.DECIDER]   # stricter kept
+
+
+# ---------------------------------------------------------------- A2: never skip a topic
+from flow import guard  # noqa: E402
+
+
+def test_fast_pace_checks_every_idea_on_the_card(tmp_path):
+    v = vault(tmp_path, hours=0.2, stop_new="2026-12-11T15:00")
+    c = study.next_card(v)
+    c = study.advance(v, "", 20)
+    assert c["kind"] == "explain" and c.get("group", 1) >= 2
+    members = study.load(v)["session"]["current"]["members"]
+    c = study.advance(v, c["card_id"], 20)
+    seen = []
+    for _ in range(12):
+        if c["kind"] != "check":
+            break
+        seen.append(c["iid"])
+        c = session.answer(v, M, c["card_id"], tf.right_answer(c), seconds=6)["next"]
+    st = study.load(v)
+    for x in members:
+        assert st["ideas"][x]["state"] == "learned" and st["ideas"][x].get("checked"), x   # each one checked
+    assert set(members) <= set(seen)
+    assert not [x for x in guard.invariants(v, write=False) if x["code"] == "DONE_UNCHECKED"]
+
+
+def test_k_skip_never_marks_taught(tmp_path):
+    v = vault(tmp_path)
+    c = study.next_card(v)
+    c = study.advance(v, "", 10)
+    while c["kind"] == "check" and c.get("role") == "pretest":
+        c = session.answer(v, M, c["card_id"], "A", seconds=60)["next"]
+    assert c["kind"] == "explain"
+    iid = c["iid"]
+    c = study.skip(v, c["card_id"])
+    assert c["kind"] == "check" and study.load(v)["ideas"][iid]["state"] not in ("taught", "learned")
+
+
+def test_guard_flags_unchecked_and_uncovered_and_zero_ideas(tmp_path):
+    v = vault(tmp_path)
+    st = study.load(v)
+    iid = ideas.topic_entry(v, M, A)["ideas"][0]["id"]
+    st["ideas"][iid] = study._idea_rec(M, A, state="learned")   # forced: never checked
+    study.save(v, st)
+    codes = {x["code"] for x in guard.invariants(v)}
+    assert "DONE_UNCHECKED" in codes and (v / "Progress" / "flow" / "violations.json").exists()
+    planner.CLOCK = Clock(dt.datetime(2026, 12, 15, 22, 0))
+    assert any(x["code"] == "UNCOVERED_AT_STOP" and x["topic"] == B for x in guard.invariants(v, write=False))
+
+
+def test_skip_unskip_and_study_a_pinned_topic(tmp_path):
+    v = vault(tmp_path)
+    study.topic_skip(v, M, A)
+    assert {r["topic"] for r in planner.module_plan(v, M, planner.now())["rows"]} == {B}
+    view = study.topics_view(v)
+    rows = [t for L in view["modules"][0]["lectures"] for t in L["topics"]]
+    assert [t["topic"] for t in rows] == [A, B] and rows[0]["status"] == "skipped"
+    study.topic_skip(v, M, A, undo=True)
+    planner._memo.clear()
+    c = study.next_card(v, M, topic=B)   # Study B now, past the frontier
+    assert c["topic"] == B
+
+
+def test_natural_lecture_order():
+    from learner import path
+    assert sorted(["10", "2", "1"], key=path.natural) == ["1", "2", "10"]
+    assert path.natural("W02") < path.natural("W10")

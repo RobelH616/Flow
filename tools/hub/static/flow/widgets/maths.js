@@ -19,7 +19,7 @@ export function mount(el, card, ctx) {
   };
   preview();
   x.oninput = () => { preview(); ctx.saveDraft(x.value); ctx.changed(); };
-  x.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); ctx.submit(); } };
+  x.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); if (!e.repeat) ctx.submit(); } };
   return {
     getAnswer: () => x.value.trim(),
     ready: () => true,

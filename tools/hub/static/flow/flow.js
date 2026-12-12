@@ -4,6 +4,7 @@
 import { createPlayer } from "./player.js";
 import { confetti, sound } from "./juice.js";
 import { helpHTML } from "./keys.js";
+import { createTopics } from "./topics.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const get = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
@@ -39,6 +40,7 @@ export async function mountFlow(view) {
         <span class="fl-stat" title="Recent accuracy (aim: 75–85%)">acc <b class="s-acc">–</b></span>
       </div>
       <button class="fl-iconbtn" data-act="find" title="Find anything (Ctrl+K)">Find <kbd>Ctrl K</kbd></button>
+      <button class="fl-iconbtn" data-act="topics" title="Every topic (G)">Topics <kbd>G</kbd></button>
       <button class="fl-iconbtn" data-act="settings" title="Settings">Settings</button>
     </header>
     <div class="fl-bar" aria-hidden="true"><i class="s-bar" style="width:0"></i></div>
@@ -177,6 +179,8 @@ export async function mountFlow(view) {
     <h3>Read aloud (<kbd>T</kbd>)</h3>
     <label>Speed <input type="range" min="0.8" max="1.6" step="0.1" data-s="ttsrate"> <span class="fl-ttsv"></span></label>
     <label><input type="checkbox" data-s="ttsnext"> Move on by itself when it finishes reading</label>
+    <h3>Marking</h3>
+    <label><input type="checkbox" data-s="nowait"> Don't wait for written marks (move on; the mark shows in the tray)</label>
     <p class="fl-tag">Press <kbd>?</kbd> for every key.</p>
     <h3>This topic</h3><ul class="fl-cov"></ul>
     <h3>Materials and jobs</h3>
@@ -193,6 +197,7 @@ export async function mountFlow(view) {
       drawer.querySelector('[data-s="ttsrate"]').value = localStorage.getItem("flow-tts-rate") || "1";
       drawer.querySelector(".fl-ttsv").textContent = (localStorage.getItem("flow-tts-rate") || "1") + "×";
       drawer.querySelector('[data-s="ttsnext"]').checked = localStorage.getItem("flow-tts-next") === "1";
+      drawer.querySelector('[data-s="nowait"]').checked = localStorage.getItem("flow-nowait") === "1";
       const cov = (S.overview?.coverage) || [];
       drawer.querySelector(".fl-cov").innerHTML = cov.map((c) => `<li><span>${c.state === "done" ? "✓" : c.state === "doing" ? "◐" : "○"}</span><span>${window.marked.parseInline(esc(c.label))}</span></li>`).join("") || "<li>–</li>";
       drawer.querySelector("[data-x]").focus();
@@ -203,6 +208,7 @@ export async function mountFlow(view) {
   drawer.querySelector("[data-x]").onclick = () => openSettings(false);
   drawer.querySelector('[data-s="light"]').onchange = (e) => { document.body.classList.toggle("flow-light", e.target.checked); set("flow-theme", e.target.checked ? "light" : "dark"); };
   drawer.querySelector('[data-s="ttsrate"]').oninput = (e) => { localStorage.setItem("flow-tts-rate", e.target.value); drawer.querySelector(".fl-ttsv").textContent = e.target.value + "×"; };
+  drawer.querySelector('[data-s="nowait"]').onchange = (e) => localStorage.setItem("flow-nowait", e.target.checked ? "1" : "0");
   drawer.querySelector('[data-s="ttsnext"]').onchange = (e) => localStorage.setItem("flow-tts-next", e.target.checked ? "1" : "0");
   drawer.querySelector('[data-s="motion"]').onchange = (e) => set("flow-motion", e.target.checked);
   drawer.querySelector('[data-s="sound"]').onchange = (e) => { set("flow-sound", e.target.checked); if (e.target.checked) sound.right(); };
@@ -230,6 +236,8 @@ export async function mountFlow(view) {
   };
   view.querySelector('[data-act="find"]').onclick = () => window.openFind();
   view.querySelector('[data-act="settings"]').onclick = () => openSettings(true);
+  const topics = createTopics({ onStudy: (m, t) => { if (S.mode !== "study") setMode("study"); player.studyTopic(m, t); } });
+  view.querySelector('[data-act="topics"]').onclick = () => topics.toggle();
 
   // keyboard (? shows this list)
   const help = document.createElement("div");
@@ -243,17 +251,19 @@ export async function mountFlow(view) {
     const typing = e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement;
     if (e.key === "Escape") {
       if (help.isConnected) return help.remove();
+      if (topics.isOpen()) return topics.close();
       if (drawer.classList.contains("open")) return openSettings(false);
       if ($(".fl-ask").open) { $(".fl-ask").open = false; return; }
       return;
     }
-    if (drawer.classList.contains("open")) return;
+    if (drawer.classList.contains("open") || topics.isOpen()) return;
     if (!typing && e.key === "/") { e.preventDefault(); $(".fl-ask").open = true; return; }
     if (typing && !e.target.closest(".fl-cardroot")) return;   // typing in Ask: keys are text, not answers
     if (player.key(e)) return;
     if (typing) return;
     const k = e.key.toLowerCase();
     if (e.key === "?") { help.isConnected ? help.remove() : document.body.appendChild(help); return; }
+    if (k === "g") { e.preventDefault(); topics.open(); return; }
     void k;
   };
   document.addEventListener("keydown", onKey);
@@ -263,12 +273,14 @@ export async function mountFlow(view) {
       alive = false;
       player.stop();
       document.removeEventListener("keydown", onKey);
-      drawer.remove(); shade.remove(); help.remove();
+      drawer.remove(); shade.remove(); help.remove(); topics.el.remove();
       document.querySelector(".fl-tray")?.remove();
       document.body.classList.remove("flow-on", "flow-light");
     },
   };
   refreshStats();
+  const link = new URLSearchParams((location.hash.split("?")[1]) || "");   // #/flow?module=&topic=&view=study
+  if (link.get("topic") && link.get("module")) { if (S.mode !== "study") setMode("study"); return player.studyTopic(link.get("module"), link.get("topic")); }
   await player.start();
 }
 
