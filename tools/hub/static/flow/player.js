@@ -28,7 +28,10 @@ export function createPlayer(root, shell) {
     // a reply that arrives after switching mode belongs to the other mode: drop it
     const isReview = card.mode === "review" || card.kind === "review-done";
     const isCram = card.mode === "cram";
-    if (isReview !== review() || isCram !== cramOn()) return;
+    if (card.cl) {   // a Cram-Learn card: Learn's loop on the plan's topic, shown in Cram (and in Learn if switched)
+      if (review()) return;
+      if (card.module && card.module !== shell.module) shell.useModule(card.module);
+    } else if (isReview !== review() || isCram !== cramOn()) return;
     if (P.card && P.card.kind !== "wait") { P.history.push(root.querySelector(".fl-card")?.outerHTML || ""); P.history = P.history.slice(-30); }
     P.back = 0; P.live = null;
     P.card = card; P.next = null; P.widget = null; P.phase = "answer"; P.confidence = "";
@@ -49,6 +52,8 @@ export function createPlayer(root, shell) {
     if (k === "cram-setup") return drawCramSetup(el);
     if (k === "cram-learn" || k === "cram-reteach") return drawCramRead(el, card);
     if (k === "cram-done") return drawCramDone(el, card);
+    if (k === "anchor") return drawAnchor(el, card);
+    if (k === "cl-done") return drawClDone(el, card);
     el.innerHTML = `<div class="fl-body">${esc(card.text || card.error || "Nothing to show.")}</div>`;
   }
 
@@ -159,8 +164,94 @@ export function createPlayer(root, shell) {
     requestAnimationFrame(() => requestAnimationFrame(() => (i.style.width = "100%")));
   }
   async function cramNext() { show(await post("/api/flow/cram/next", { module: shell.module })); }
-  async function drawCramSetup(el) {
-    el.innerHTML = kindLine("Cram") + `<div class="fl-big">Most marks per minute</div><div class="fl-body">Loading…</div>`;
+  async function drawCramSetup(el, forceDrill) {
+    el.innerHTML = kindLine("Cram") + `<div class="fl-body">Loading your exam plan…</div>`;
+    const scope = store("flow-cl-scope", "both");
+    const st = forceDrill ? null : await window.api(`/api/flow/cramlearn/status?modules=${encodeURIComponent(scope)}`).catch(() => null);
+    if (P.card?.kind !== "cram-setup") return;
+    if (st && st.learning && st.next && (sessionStorage.getItem("flow-cram-sub") || "learn") !== "drill") return drawLearnNew(el, st, scope);
+    return drawDrillSetup(el, st);
+  }
+  function drawLearnNew(el, st, scope) {
+    const n = st.next, p = st.plan;
+    const exams = (p.exams || []).filter((e) => e.learning || e.ready != null);
+    const strip = `<div class="fl-strip">
+      <span>Today: <b>${(p.today || []).length}</b> blocks</span>
+      <span>Lessons ready: <b>${st.lessons.ready}/${st.lessons.of}</b></span>
+      ${exams.map((e) => `<span>${esc(MOD_SHORT(e.module))}: exam-ready <b>${e.ready}%</b> → ${e.projected}%</span>`).join("")}</div>`;
+    el.innerHTML = kindLine("Cram · Learn new", `<span class="pill">${esc(MOD_SHORT(n.module))}</span>${n.depth === "shallow" ? `<span class="pill">shallow</span>` : ""}`)
+      + `<div class="fl-big">Next: ${esc(n.topic)} · ~${Math.round(n.minutes)} min</div>
+      <div class="fl-tag">${esc(n.why)}</div>${strip}
+      <div class="fl-body fl-summary">${(p.summary || []).map((l) => `<div>${esc(l)}</div>`).join("")}${(p.warnings || []).map((w) => `<div class="fl-warn">${esc(w)}</div>`).join("")}</div>
+      ${(st.needs_questions || []).length ? `<div class="fl-tag">No verified questions yet for: ${st.needs_questions.map((t) => esc(t.topic)).join(", ")}. <button class="fl-btn" style="padding:4px 10px;font-size:12px" data-go="bank">Write verified questions (uses Claude)</button></div>` : ""}
+      <div class="fl-cramform"><label>Time <input type="number" min="10" max="900" step="5" value="${store("flow-cl-min", 150)}" data-f="min"> min</label>
+      <label>Bedtime <input type="time" value="${esc(store("flow-cram-bed", "23:30"))}" data-f="bed"></label>
+      <label>Plan <select data-f="scope"><option value="both">both exams</option>${(p.exams || []).map((e) => `<option value="${esc(e.module)}">${esc(MOD_SHORT(e.module))} only</option>`).join("")}</select></label></div>
+      <div class="fl-actions"><button class="fl-btn primary" data-go="start">Start <kbd>Enter</kbd></button>
+      <button class="fl-btn" data-go="drill">Drill what I've learned</button>
+      <button class="fl-btn" data-go="days">The plan to the exams</button></div><div class="fl-days" hidden></div>`;
+    el.querySelector('[data-f="scope"]').value = scope;
+    el.querySelector('[data-f="scope"]').onchange = (e) => { localStorage.setItem("flow-cl-scope", JSON.stringify(e.target.value)); drawCramSetup(el); };
+    const go = async () => {
+      const min = +el.querySelector('[data-f="min"]').value || 150, bed = el.querySelector('[data-f="bed"]').value;
+      localStorage.setItem("flow-cl-min", JSON.stringify(min)); localStorage.setItem("flow-cram-bed", JSON.stringify(bed));
+      el.querySelector('[data-go="start"]').textContent = "Planning…";
+      const card = await post("/api/flow/cramlearn/start", { modules: scope, minutes: min, bedtime: bed });
+      if (card.kind === "cl-done" && card.why === "bed") return window.toast("It's past bedtime: sleep is part of learning.", 6000);
+      show(card);
+    };
+    el.querySelector('[data-go="start"]').onclick = go; P.enter = go;
+    el.querySelector('[data-go="drill"]').onclick = () => { sessionStorage.setItem("flow-cram-sub", "drill"); drawCramSetup(el, true); };
+    el.querySelector('[data-go="days"]').onclick = async () => {
+      const box = el.querySelector(".fl-days");
+      if (!box.hidden) { box.hidden = true; return; }
+      const full = await window.api(`/api/flow/cramlearn/plan?modules=${encodeURIComponent(scope)}`).catch(() => null);
+      box.innerHTML = full ? planDays(full) : "Couldn't load the plan.";
+      box.hidden = false;
+    };
+    const bank = el.querySelector('[data-go="bank"]');
+    if (bank) bank.onclick = async (e) => {
+      e.target.disabled = true;
+      const by = {};
+      st.needs_questions.forEach((t) => (by[t.module] = [...(by[t.module] || []), t.topic]));
+      try { for (const [m, ts] of Object.entries(by)) await window.api("/api/path/prepare", { module: m, topics: ts }); e.target.textContent = "Writing them in the background"; }
+      catch (err) { e.target.disabled = false; window.toast(err.message, 5000); }
+    };
+    el.querySelector('[data-go="start"]').focus();
+  }
+  function planDays(full) {
+    const sw = Object.fromEntries((full.exams || []).map((e) => [e.module, e.switch]));
+    return Object.entries(full.days || {}).map(([d, rows]) => {
+      const by = {};
+      rows.forEach((r) => { (by[r.module] = by[r.module] || []).push(r); });
+      return `<div class="fl-day"><b>${esc(d)}</b> ${Object.entries(by).map(([m, rs]) => `${esc(MOD_SHORT(m))}: ${rs.length} topics, ${Math.round(rs.reduce((a, r) => a + r.minutes, 0) / 60 * 10) / 10} h${rs.some((r) => r.depth === "shallow") ? ` (${rs.filter((r) => r.depth === "shallow").length} shallow)` : ""}${sw[m] === d ? " · last day of new learning" : ""}`).join(" · ")}</div>`;
+    }).join("") + (full.exams || []).map((e) => e.skipped?.length ? `<div class="fl-tag">${esc(MOD_SHORT(e.module))} skipped (≈${e.skipped_questions} questions): ${e.skipped.slice(0, 12).map(esc).join(", ")}${e.skipped.length > 12 ? ` and ${e.skipped.length - 12} more` : ""}</div>` : "").join("");
+  }
+  const MOD_SHORT = (m) => ({ "Mathematics A": "Maths A", "Imperative and Functional Programming": "IFP", "Software Tools": "Software Tools", "Computer Architecture": "Comp Arch" }[m] || m);
+  function drawAnchor(el, c) {
+    const a = c.anchor || {};
+    el.innerHTML = kindLine("Before you start: guess", `<span class="pill">${esc(c.topic)}</span>`)
+      + `<div class="fl-body fl-q"></div>${a.options ? `<ul class="fl-anchor-opts">${Object.entries(a.options).map(([k, v]) => `<li data-k="${esc(k)}"></li>`).join("")}</ul>` : ""}
+      <textarea class="fl-ta" rows="2" placeholder="Your best guess (not marked, not recorded as evidence)"></textarea>
+      <div class="fl-actions"><button class="fl-btn primary">Start learning <kbd>Enter</kbd></button><span class="fl-hint">You'll see the answer once the topic is cleared.</span></div>`;
+    renderMd(a.question || "", el.querySelector(".fl-q"));
+    if (a.options) Object.entries(a.options).forEach(([k, v]) => renderMd(`**${k}.** ${v}`, el.querySelector(`[data-k="${CSS.escape(k)}"]`)));
+    const ta = el.querySelector("textarea");
+    const go = async () => { P.enter = null; show(await post("/api/flow/cramlearn/anchor", { module: shell.module, topic: c.topic, guess: ta.value })); };
+    el.querySelector("button").onclick = go; P.enter = go;
+    ta.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); go(); } };
+    ta.focus();
+  }
+  function drawClDone(el, c) {
+    const msg = { time: "Time's up for this session.", plan: "Everything planned is learned.", bed: "Sleep: it's part of learning." }[c.why] || "Done.";
+    el.innerHTML = kindLine("Cram · Learn new") + `<div class="fl-big">${esc(msg)}</div>
+      <div class="fl-body">What you cleared is scheduled for review, and tomorrow starts with a short warm-up on it.</div>
+      <div class="fl-actions"><button class="fl-btn primary">Back to the plan <kbd>Enter</kbd></button></div>`;
+    const go = () => show({ kind: "cram-setup", mode: "cram" });
+    el.querySelector("button").onclick = go; P.enter = go; el.querySelector("button").focus();
+  }
+  async function drawDrillSetup(el, st) {
+    el.innerHTML = kindLine("Cram · Drill") + `<div class="fl-big">Most marks per minute</div><div class="fl-body">Loading…</div>`;
     const s = await window.api(`/api/flow/cram/setup?module=${encodeURIComponent(shell.module)}`).catch((e) => ({ error: e.message }));
     if (P.card?.kind !== "cram-setup") return;
     if (s.error) { el.querySelector(".fl-body").textContent = s.error; return; }
@@ -170,7 +261,10 @@ export function createPlayer(root, shell) {
       <div class="fl-cramform"><label>Time <input type="number" min="10" max="600" step="5" value="${store("flow-cram-min", 60)}" data-f="min"> min</label>
       <label>Bedtime <input type="time" value="${esc(store("flow-cram-bed", s.bedtime))}" data-f="bed"></label></div>
       ${s.top.length ? `<div class="fl-tag">First up (marks gained per minute): ${s.top.slice(0, 5).map((t) => `${esc(t.topic)} <span class="pill">${t.untested ? "new" : Math.round(100 * t.at_exam) + "% at exam"}</span>`).join(" · ")}</div>` : `<div class="fl-tag">Everything is above 85% at the exam. Do a mock instead.</div>`}
-      <div class="fl-actions"><button class="fl-btn primary" data-go="start">Start <kbd>Enter</kbd></button></div>`;
+      <div class="fl-actions"><button class="fl-btn primary" data-go="start">Start <kbd>Enter</kbd></button>
+      ${st && st.next ? `<button class="fl-btn" data-go="learnnew">Learn new instead</button>` : ""}</div>`;
+    const ln = el.querySelector('[data-go="learnnew"]');
+    if (ln) ln.onclick = () => { sessionStorage.setItem("flow-cram-sub", "learn"); drawCramSetup(el); };
     const go = async () => {
       const min = +el.querySelector('[data-f="min"]').value || 60, bed = el.querySelector('[data-f="bed"]').value;
       localStorage.setItem("flow-cram-min", JSON.stringify(min)); localStorage.setItem("flow-cram-bed", JSON.stringify(bed));
@@ -234,6 +328,12 @@ export function createPlayer(root, shell) {
     box.className = "fl-fb " + (fb.correct ? "fl-good" : "fl-bad");
     card.appendChild(box);
     renderMd(feedbackMd(fb), box);
+    if (c.cl && c.type === "mcq" && fb.correct) {   // thinking through a wrong option: optional, not marked
+      const el2 = document.createElement("div");
+      el2.className = "fl-elim";
+      el2.innerHTML = `<label>Why is one of the other options wrong? <span class="fl-hint">(optional · Enter to skip)</span><input class="fl-in" type="text" maxlength="200"></label>`;
+      card.appendChild(el2);
+    }
     const act = document.createElement("div");
     act.className = "fl-actions";
     act.innerHTML = `<button class="fl-btn primary">Next <kbd>Enter</kbd></button>`;
@@ -295,12 +395,26 @@ export function createPlayer(root, shell) {
   }
 
   function drawCleared(el, c) {
+    if (c.cl_next) return drawClCleared(el, c);
     el.innerHTML = kindLine("Topic cleared") + `<div class="fl-big"></div>
       <div class="fl-body">${c.score != null ? `Boss round: <b>${c.score}%</b>. ` : c.boss_best != null ? `Best boss round: <b>${c.boss_best}%</b>. ` : ""}Every idea in this topic is done.</div>
       <div class="fl-actions">${c.next_topic ? `<button class="fl-btn primary" data-go="next">Next: ${esc(c.next_topic)} <kbd>Enter</kbd></button>` : `<span>That's every topic in this module.</span>`}</div>`;
     el.querySelector(".fl-big").textContent = c.topic;
     const go = async () => show(await post("/api/flow/next", { module: shell.module, topic: c.next_topic }));
     if (c.next_topic) { el.querySelector('[data-go="next"]').onclick = go; P.enter = go; el.querySelector('[data-go="next"]').focus(); }
+    if (c.fresh) shell.celebrate();
+  }
+
+  function drawClCleared(el, c) {
+    const a = c.anchor || {};
+    el.innerHTML = kindLine("Topic cleared", `<span class="pill">${esc(MOD_SHORT(c.exam_module || shell.module))}</span>`) + `<div class="fl-big"></div>
+      <div class="fl-body">${c.score != null ? `Boss round <b>${c.score}%</b>. ` : ""}${c.marks_gained != null ? `<b>+${c.marks_gained}</b> expected marks · exam-ready <b>${c.exam_ready}%</b>` : ""}</div>
+      ${a.question ? `<div class="fl-fb"><div class="fl-q"></div></div>` : ""}
+      <div class="fl-actions"><button class="fl-btn primary">Next in the plan <kbd>Enter</kbd></button></div>`;
+    el.querySelector(".fl-big").textContent = c.topic;
+    if (a.question) renderMd(`**The question you guessed at the start:** ${a.question}\n\n${a.guess ? `_Your guess:_ ${a.guess}\n\n` : ""}**Answer:** ${a.answer || ""}${a.explain ? `\n\n${a.explain}` : ""}`, el.querySelector(".fl-q"));
+    const go = async () => { P.enter = null; show(await post("/api/flow/cramlearn/next", {})); };
+    el.querySelector("button").onclick = go; P.enter = go; el.querySelector("button").focus();
     if (c.fresh) shell.celebrate();
   }
 

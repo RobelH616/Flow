@@ -54,6 +54,12 @@ export async function mountFlow(view) {
     get module() { return S.module; },
     get mode() { return S.mode; },
     setMode: (m) => setMode(m),
+    useModule(m) {   // Cram-Learn moves between modules as the plan does
+      if (!m || m === S.module) return;
+      S.module = m; set("flow-module", m);
+      const sel = $(".fl-mod"); if ([...sel.options].some((o) => o.value === m)) sel.value = m;
+      refreshStats();
+    },
     onCard(card) {
       if (card.coverage) drawCoverage(card);
       else if (S.mode === "review") drawReview(card);

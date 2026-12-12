@@ -26,7 +26,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 from learner import bank  # noqa: E402
 
-from . import answers, cards, cram_flow, grade, ideas, record, review  # noqa: E402
+from . import answers, cards, cram_flow, cram_learn, grade, ideas, record, review  # noqa: E402
 
 STATE = "Progress/flow/learn.json"
 FAST = {"mcq": 25, "written": 60}          # seconds: right AND this quick on the first try clears an idea at once
@@ -86,11 +86,21 @@ def topics(vault: Path, module: str) -> list[dict]:
     return ideas.module_ideas(vault, module)
 
 
+def _taught_ideas(entry: dict, ts: dict | None) -> list[dict]:
+    """The ideas this topic teaches: all of them, or for a shallow Cram-Learn topic only ts['only']."""
+    only = (ts or {}).get("only")
+    if (ts or {}).get("depth") == "shallow" and only:
+        return [i for i in entry["ideas"] if i["id"] in only]
+    return entry["ideas"]
+
+
 def coverage(entry: dict, ts: dict | None) -> list[dict]:
     out = []
+    keep = {i["id"] for i in _taught_ideas(entry, ts)}
     for i in entry["ideas"]:
         s = (ts or {}).get("ideas", {}).get(i["id"], {})
-        state = "done" if s.get("cleared") else ("doing" if s.get("taught") or s.get("asked") else "todo")
+        state = "done" if s.get("cleared") else ("doing" if s.get("taught") or s.get("asked") else
+                                                 ("todo" if i["id"] in keep else "skipped"))
         out.append({"id": i["id"], "label": i["label"], "state": state})
     return out
 
@@ -178,10 +188,19 @@ def _choose(vault: Path, module: str, ms: dict, entry: dict, tl: list[dict], ite
     by_id = {i["id"]: i for i in entry["ideas"]}
     head = {"topic": topic, "lecture": entry["lecture"], "note": entry["note"], "coverage": coverage(entry, ts),
             "bank": sum(1 for i in items if topic in i.get("concepts", []))}
+    if ts.get("cramlearn"):
+        head["cl"] = True
+        head["depth"] = ts.get("depth", "full")
     if ts["cleared"]:
         nxt = next((e["topic"] for e in tl if not (ms["topics"].get(e["topic"]) or {}).get("cleared")), None)
         return head | {"kind": "cleared", "next_topic": nxt, "boss_best": ts.get("boss_best")}
     touched = any(s.get("taught") or s.get("asked") for s in ts["ideas"].values())
+    if ts.get("cramlearn") and not touched and ts.get("anchor") is None:   # one exam-style question to guess first
+        ts["anchor"] = _anchor(vault, module, entry, items) or {}
+        if ts["anchor"]:
+            return head | {"kind": "anchor", "anchor": {k: v for k, v in ts["anchor"].items() if k not in ("answer", "explain")}}
+    if ts.get("cramlearn") and ts["anchor"] and "guess" not in ts["anchor"] and not touched:
+        return head | {"kind": "anchor", "anchor": {k: v for k, v in ts["anchor"].items() if k not in ("answer", "explain")}}
     if ts["testout"] is None and not touched and len(entry["ideas"]) >= 2:
         return head | {"kind": "offer-testout", "n": TESTOUT_N, "ideas": len(entry["ideas"])}
     if ts["testout"] == "taking":
@@ -211,7 +230,7 @@ def _choose(vault: Path, module: str, ms: dict, entry: dict, tl: list[dict], ite
             if c:
                 s["asked"].append(c["key"])
                 return head | {"kind": "check", "reask": True} | _serve(c, module, "learn", {"retest_of": r.get("mistake", "")})
-    for idea in entry["ideas"]:
+    for idea in _taught_ideas(entry, ts):
         s = _idea(ts, idea["id"])
         if s["cleared"] or idea["id"] in busy:
             continue
@@ -245,7 +264,57 @@ def _choose(vault: Path, module: str, ms: dict, entry: dict, tl: list[dict], ite
         for r in ts["requeue"]:   # only re-asks left: bring them forward
             r["after"] = 0
         return _choose(vault, module, ms, entry, tl, items)
+    if ts.get("cramlearn") and not ts.get("stitched") and not ts.get("boss"):   # the topic as a whole, before the boss
+        c = _stitch_card(vault, module, entry, ts)
+        if c:
+            ts["stitched"] = "asked"
+            return head | {"kind": "check", "stitch": True} | _serve(c, module, "learn")
+        ts["stitched"] = "none"
     return _boss_card(vault, module, ms, ts, entry, tl, items, head)
+
+
+def _anchor(vault: Path, module: str, entry: dict, items: list[dict]) -> dict | None:
+    """The pack's predict question for the topic's first taught idea, else a non-lecturer bank question on the topic
+    (unseen lecturer questions are kept for drill and mocks, as bank.pick reserves them)."""
+    p = cards.load_pack(vault, module, entry["topic"], entry["hash"]) or {}
+    for idea in entry["ideas"]:
+        c = (p.get("ideas") or {}).get(idea["id"]) or {}
+        if c.get("verified") and c.get("predict"):
+            return {"type": "written", "question": c["predict"]["question"], "answer": c["predict"].get("answer", ""),
+                    "tag": c.get("tag", "")}
+    pool = [i for i in items if entry["topic"] in i.get("concepts", []) and i.get("origin") != "lecturer"]
+    if pool:
+        it = pool[0]
+        pub = bank.public(it)
+        return {"type": "mcq", "question": pub["stem"], "options": pub["options"], "qid": it["id"],
+                "answer": f"{it['answer']}: {it['options'].get(it['answer'], '')}", "explain": it.get("explain", "")}
+    return None
+
+
+def anchor_guess(vault: Path, module: str, topic: str, guess: str) -> dict:
+    """The guess before a topic (not marked, not evidence), then the topic's first card."""
+    with _lock:
+        st = load(vault)
+        ts = _topic(_mod(st, module), topic)
+        if ts.get("anchor") is not None:
+            ts["anchor"]["guess"] = (guess or "")[:500]
+        save(vault, st)
+    return next_card(vault, module, topic)
+
+
+def _stitch_card(vault: Path, module: str, entry: dict, ts: dict) -> dict | None:
+    """'In 3-5 lines, explain <topic> as a whole', marked against the verified pack's points + the note's bullets."""
+    p = cards.load_pack(vault, module, entry["topic"], entry["hash"]) or {}
+    points = []
+    for idea in _taught_ideas(entry, ts):
+        c = (p.get("ideas") or {}).get(idea["id"]) or {}
+        points.append((c.get("teach") or [idea["label"]])[0] if c.get("verified") else idea["label"])
+    points = [x for x in points if x][:8]
+    if len(points) < 2:
+        return None
+    return {"type": "written", "prompt": f"In 3–5 lines, explain {entry['topic']} as a whole: the key ideas and how they fit together.",
+            "expected": "\n".join(f"- {x}" for x in points), "key_points": points, "from": "stitch", "stitch": True,
+            "idea": "__stitch__", "topic": entry["topic"], "key": f"stitch:{entry['topic']}"}
 
 
 def _tick(ts: dict):
@@ -297,8 +366,9 @@ def _finish_testout(ts: dict, entry: dict):
 def _boss_card(vault, module, ms, ts, entry, tl, items, head) -> dict:
     b = ts["boss"]
     if not b or (b.get("done") and b.get("score", 0) < BOSS_PASS):
-        n = max(BOSS_MIN, min(BOSS_MAX, len(entry["ideas"])))
-        order = entry["ideas"][:]
+        taught_ideas = _taught_ideas(entry, ts)
+        n = max(BOSS_MIN, min(BOSS_MAX, len(taught_ideas)))
+        order = taught_ideas[:]
         RNG.shuffle(order)   # interleaved: not in teaching order
         plan = []
         for idea in order:
@@ -327,8 +397,11 @@ def _boss_card(vault, module, ms, ts, entry, tl, items, head) -> dict:
     if score >= BOSS_PASS:
         ts["cleared"] = f"{dt.date.today()}"
         nxt = next((e["topic"] for e in tl if not (ms["topics"].get(e["topic"]) or {}).get("cleared")), None)
-        return head | {"kind": "cleared", "fresh": True, "score": round(100 * score), "next_topic": nxt,
-                       "coverage": coverage(entry, ts)}
+        out = head | {"kind": "cleared", "fresh": True, "score": round(100 * score), "next_topic": nxt,
+                      "coverage": coverage(entry, ts)}
+        if ts.get("cramlearn"):
+            out |= _cl_cleared(vault, module, entry["topic"], ts)
+        return out
     # missed ideas go back to learning; the boss round is set again once they're cleared
     missed = {p["idea"] for p, ok in zip(b["plan"], b["marks"]) if not ok}
     for iid in missed:
@@ -459,6 +532,11 @@ def _apply(vault: Path, module: str, p: dict, correct: bool, seconds, asked: boo
         st = load(vault)
         ms = _mod(st, module)
         ts = _topic(ms, p["topic"])
+        if p.get("stitch"):
+            ts["stitched"] = "right" if correct else "wrong"
+            ms["recent"] = (ms["recent"] + [1 if correct else 0])[-20:]
+            save(vault, st)
+            return fb | {"combo": ms["combo"], "idea_cleared": False}
         s = _idea(ts, p["idea"])
         first = s["right"] + s["wrong"] == 0
         ms["recent"] = (ms["recent"] + [1 if correct else 0])[-20:]
@@ -729,3 +807,93 @@ def sql_preview(card_id: str, query: str) -> dict:
     if not p or p.get("type") != "sql":
         return {"ok": False, "error": "That card has expired."}
     return answers.run_sql(p["schema"], query, limit=20)
+
+
+# ---------------------------------------------------------------- Cram-Learn: Learn's loop driven by the exam plan
+CL: dict = {}   # the running Cram-Learn session: {t0, budget, modules}
+
+
+def _cl_cleared(vault: Path, module: str, topic: str, ts: dict) -> dict:
+    """A planned topic cleared: expected marks gained, exam-ready %, my pace for the estimates; replan behind it."""
+    plan = (cram_learn.load(vault).get("plan") or {})
+    row = next((r for r in plan.get("queue", []) if r["module"] == module and r["topic"] == topic), None)
+    out: dict = {"cl_next": True}
+    if ts.get("anchor"):
+        out["anchor"] = ts["anchor"]
+    if row:
+        import mock_design
+        q = int(mock_design.blueprint(vault, module).get("questions") or 25)
+        factor = cram_learn.SHALLOW_VALUE if row["depth"] == "shallow" else 1.0
+        gain_w = max(0.0, cram_learn.TARGET * factor - row["at_exam"]) * row["weight"]
+        ex = next((e for e in plan.get("exams", []) if e["module"] == module), {})
+        out |= {"marks_gained": round(gain_w * q, 2), "exam_ready": min(100, round(ex.get("ready", 0) + 100 * gain_w)),
+                "exam_module": module}
+        if ts.get("cl_started"):
+            cram_learn.record_pace(vault, module, topic, row["full_minutes"] if factor == 1 else row["minutes"],
+                                   (time.time() - ts["cl_started"]) / 60)
+
+    def replan():
+        try:
+            cram_learn.build(vault, modules=CL.get("modules"))
+        except Exception as e:   # the plan must never break Learn
+            print("flow: cram-learn replan:", e)
+    if not GRADER:
+        threading.Thread(target=replan, daemon=True).start()
+    return out
+
+
+def _cl_open(vault: Path, row: dict):
+    """Mark a planned topic as Cram-Learn (its depth and ideas) the first time it's opened."""
+    with _lock:
+        st = load(vault)
+        ts = _topic(_mod(st, row["module"]), row["topic"])
+        if not ts.get("cramlearn"):
+            touched = any(x.get("taught") or x.get("asked") for x in ts["ideas"].values())
+            ts["cramlearn"] = True
+            ts["depth"] = row["depth"] if not touched else "full"
+            if ts["depth"] == "shallow" and row.get("only"):
+                ts["only"] = row["only"]
+            ts["cl_started"] = time.time()
+        _mod(st, row["module"])["topic"] = row["topic"]
+        save(vault, st)
+
+
+def cramlearn_status(vault: Path, modules: list[str] | None = None, rebuild: bool = False) -> dict:
+    plan = cram_learn.current(vault, modules=modules, rebuild=rebuild)
+    st = load(vault)
+    row = cram_learn.next_topic(plan, st, modules)
+    return {"plan": {k: plan.get(k) for k in ("day", "built", "exams", "today", "summary", "warnings")},
+            "next": row and {k: row[k] for k in ("module", "topic", "depth", "minutes", "why")},
+            "lessons": cram_learn.lessons_ready(vault, plan), "needs_questions": cram_learn.unverified_topics(vault, plan),
+            "learning": any(e["learning"] for e in plan.get("exams", []))}
+
+
+def cramlearn_start(vault: Path, modules: list[str] | None, minutes: int, bedtime: str = "") -> dict:
+    """Replan from the real state (every start), queue the lessons, and open the plan's first topic."""
+    plan = cram_learn.build(vault, modules=modules)
+    cram_learn.prefetch(vault, plan)
+    with _lock:
+        CL.clear()
+        CL.update({"t0": time.time(), "budget": cram_flow.minutes_left(minutes, bedtime), "modules": modules,
+                   "bedtime": bedtime})
+    return cramlearn_next(vault)
+
+
+def cramlearn_next(vault: Path) -> dict:
+    with _lock:
+        c = dict(CL)
+    if not c:
+        return {"kind": "cram-setup", "mode": "cram"}
+    if c["budget"] and (time.time() - c["t0"]) / 60 >= c["budget"]:
+        return {"kind": "cl-done", "mode": "cram", "why": "time"}
+    if not c["budget"]:
+        return {"kind": "cl-done", "mode": "cram", "why": "bed"}
+    plan = cram_learn.load(vault).get("plan") or cram_learn.build(vault, modules=c.get("modules"))
+    row = cram_learn.next_topic(plan, load(vault), c.get("modules"))
+    if not row:
+        return {"kind": "cl-done", "mode": "cram", "why": "plan"}
+    _cl_open(vault, row)
+    card = next_card(vault, row["module"], row["topic"])
+    return card | {"module": row["module"], "cl": True,
+                   "cl_head": {"minutes": row["minutes"], "depth": row["depth"], "why": row["why"],
+                               "left": max(0, c["budget"] - round((time.time() - c["t0"]) / 60))}}

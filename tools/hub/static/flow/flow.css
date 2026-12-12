@@ -173,3 +173,12 @@ body.flow-on .fl-askbox .msg { color: var(--f-text); }
   background: var(--f-raised, var(--f-surface)); border: 1px solid var(--f-line); border-radius: var(--f-r); box-shadow: 0 20px 60px rgba(0,0,0,.4); }
 .fl-help dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 12px 0; font-size: 14px; }
 .fl-help dt { text-align: right; } .fl-help dd { margin: 0; color: var(--f-dim); }
+
+/* Cram-Learn */
+.fl-strip { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 12px 0; font-size: 13px; color: var(--f-dim); }
+.fl-summary div { margin: 2px 0; font-size: 14px; }
+.fl-warn { color: var(--f-warn); }
+.fl-days { margin-top: 12px; font-size: 13px; line-height: 1.7; }
+.fl-anchor-opts { margin: 8px 0 12px 0; padding: 0; list-style: none; } .fl-anchor-opts li p { margin: 0; }
+.fl-elim { margin-top: 10px; font-size: 13px; color: var(--f-dim); }
+.fl-elim .fl-in { display: block; width: 100%; margin-top: 4px; }

@@ -4598,6 +4598,45 @@ def api_flow_cram_next():
     return jsonify(flow_session.cram_next(VAULT, str(b.get("module", ""))))
 
 
+def _cl_modules(v) -> list[str] | None:
+    """'both' / '' = every module with an exam coming; else one module name."""
+    v = str(v or "")
+    return None if v in ("", "both", "*") else [v]
+
+
+@app.get("/api/flow/cramlearn/status")
+def api_flow_cramlearn_status():
+    """The exam plan (rebuilt once per study day): next topic, today's blocks, exam-ready %, lessons ready."""
+    return jsonify(flow_session.cramlearn_status(VAULT, _cl_modules(request.args.get("modules")),
+                                                 rebuild=request.args.get("rebuild") == "1"))
+
+
+@app.get("/api/flow/cramlearn/plan")
+def api_flow_cramlearn_plan():
+    """The whole plan to the exams: blocks per day, switch points, shallow and skipped topics."""
+    p = flow_session.cram_learn.current(VAULT, modules=_cl_modules(request.args.get("modules")))
+    return jsonify({k: p.get(k) for k in ("day", "exams", "days", "today", "summary", "warnings")})
+
+
+@app.post("/api/flow/cramlearn/start")
+def api_flow_cramlearn_start():
+    b = request.get_json(force=True) or {}
+    return jsonify(flow_session.cramlearn_start(VAULT, _cl_modules(b.get("modules")), int(b.get("minutes") or 120),
+                                                str(b.get("bedtime", ""))))
+
+
+@app.post("/api/flow/cramlearn/next")
+def api_flow_cramlearn_next():
+    return jsonify(flow_session.cramlearn_next(VAULT))
+
+
+@app.post("/api/flow/cramlearn/anchor")
+def api_flow_cramlearn_anchor():
+    b = request.get_json(force=True) or {}
+    return jsonify(flow_session.anchor_guess(VAULT, str(b.get("module", "")), str(b.get("topic", "")),
+                                             str(b.get("guess", ""))))
+
+
 @app.post("/api/flow/sql")
 def api_flow_sql():
     """Try a query on an SQL card's tables before answering (read-only, in memory, not recorded)."""
