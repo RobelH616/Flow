@@ -3,6 +3,13 @@
 const loaders = {
   mcq: () => import("./mcq.js"),
   written: () => import("./written.js"),
+  cloze: () => import("./cloze.js"),
+  maths: () => import("./maths.js"),
+  boolean: () => import("./maths.js"),
+  truthtable: () => import("./truthtable.js"),
+  sql: () => import("./sql.js"),
+  parsons: () => import("./parsons.js"),
+  trace: () => import("./trace.js"),
 };
 const cache = {};
 

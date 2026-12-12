@@ -4541,7 +4541,8 @@ def api_flow_testout():
 def api_flow_answer():
     b = request.get_json(force=True) or {}
     secs = b.get("seconds")
-    return jsonify(flow_session.answer(VAULT, str(b.get("module", "")), str(b.get("card_id", "")), str(b.get("answer", "")),
+    return jsonify(flow_session.answer(VAULT, str(b.get("module", "")), str(b.get("card_id", "")),
+                                       b["answer"] if isinstance(b.get("answer"), list) else str(b.get("answer", "")),
                                        float(secs) if secs not in (None, "") else None, str(b.get("confidence", "")),
                                        bool(b.get("asked"))))
 
@@ -4581,6 +4582,13 @@ def api_flow_cram_start():
 def api_flow_cram_next():
     b = request.get_json(force=True) or {}
     return jsonify(flow_session.cram_next(VAULT, str(b.get("module", ""))))
+
+
+@app.post("/api/flow/sql")
+def api_flow_sql():
+    """Try a query on an SQL card's tables before answering (read-only, in memory, not recorded)."""
+    b = request.get_json(force=True) or {}
+    return jsonify(flow_session.sql_preview(str(b.get("card_id", "")), str(b.get("query", ""))))
 
 
 @app.get("/api/flow/result/<card_id>")

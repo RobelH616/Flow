@@ -26,7 +26,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 from learner import bank  # noqa: E402
 
-from . import cards, cram_flow, grade, ideas, record, review  # noqa: E402
+from . import answers, cards, cram_flow, grade, ideas, record, review  # noqa: E402
 
 STATE = "Progress/flow/learn.json"
 FAST = {"mcq": 25, "written": 60}          # seconds: right AND this quick on the first try clears an idea at once
@@ -371,22 +371,34 @@ def answer(vault: Path, module: str, card_id: str, given: str, seconds: float | 
                      "source": r.get("source", {}), "relapse": r.get("relapse", False), "mistake": r.get("mistake", "")})
         PENDING.pop(card_id, None)
         return {"feedback": fb, "next": next_card(vault, module)}
-    if p["type"] == "written":
+    if p["type"] != "mcq":
         with _lock:
             p["grading"] = True
         t = threading.Thread(target=_grade_bg, args=(vault, module, card_id, p, given, seconds, confidence, asked), daemon=True)
         t.start()
-        if GRADER is not None:   # tests: deterministic, wait for the mark
+        if GRADER is not None or _instant(p, given):   # tests, or marked by computer: wait for the mark
             t.join()
             return {"feedback": RESULTS.get(card_id), "next": next_card(vault, module)}
         return {"feedback": {"status": "marking", "card_id": card_id}, "next": next_card(vault, module)}
     return {"error": f"Can't answer a {p['type']} card.", "next": next_card(vault, module)}
 
 
+def _instant(p: dict, given) -> bool:
+    """Typed answers a computer can mark (cloze, SQL, maths, ...) are marked now, not in the background."""
+    g = answers.grade(p, given)
+    if g:
+        p["_pre"] = g
+    return bool(g)
+
+
+def _mark(p: dict, given) -> dict:
+    return p.pop("_pre", None) or answers.grade(p, given) or (GRADER or grade.grade_written)(p, given)
+
+
 def _grade_bg(vault, module, card_id, p, given, seconds, confidence, asked):
     t0 = time.time()
     try:
-        g = (GRADER or grade.grade_written)(p, given)
+        g = _mark(p, given)
     except Exception as e:
         with _lock:
             p.pop("grading", None)
@@ -519,7 +531,7 @@ def _review_answer(vault, module, card_id, p, given, seconds, confidence, asked)
     def work():
         t0 = time.time()
         try:
-            g = (GRADER or grade.grade_written)(p, given)
+            g = _mark(p, given)
         except Exception as e:
             with _lock:
                 RESULTS[card_id] = {"status": "error", "error": f"Couldn't mark it just now ({str(e)[:120]}).",
@@ -543,7 +555,7 @@ def _review_answer(vault, module, card_id, p, given, seconds, confidence, asked)
         p["grading"] = True
     t = threading.Thread(target=work, daemon=True)
     t.start()
-    if GRADER is not None:
+    if GRADER is not None or _instant(p, given):
         t.join()
         return {"feedback": RESULTS.get(card_id), "next": review_next(vault, queue)}
     return {"feedback": {"status": "marking", "card_id": card_id}, "next": review_next(vault, queue)}
@@ -657,7 +669,7 @@ def _cram_written(vault, module, card_id, p, given, seconds, confidence, asked):
     """A written check in Cram: marked in the background like Learn, logged as flow-cram; a miss queues a re-teach."""
     def work():
         try:
-            g = (GRADER or grade.grade_written)(p, given)
+            g = _mark(p, given)
         except Exception as e:
             with _lock:
                 RESULTS[card_id] = {"status": "error", "error": f"Couldn't mark it just now ({str(e)[:120]}).", "expected": p["expected"]}
@@ -685,7 +697,15 @@ def _cram_written(vault, module, card_id, p, given, seconds, confidence, asked):
         p["grading"] = True
     t = threading.Thread(target=work, daemon=True)
     t.start()
-    if GRADER is not None:
+    if GRADER is not None or _instant(p, given):
         t.join()
         return {"feedback": RESULTS.get(card_id), "next": cram_next(vault, module)}
     return {"feedback": {"status": "marking", "card_id": card_id}, "next": cram_next(vault, module)}
+
+
+def sql_preview(card_id: str, query: str) -> dict:
+    """Run the student's query on the card's own tables (a try-out before answering; nothing is recorded)."""
+    p = PENDING.get(card_id)
+    if not p or p.get("type") != "sql":
+        return {"ok": False, "error": "That card has expired."}
+    return answers.run_sql(p["schema"], query, limit=20)

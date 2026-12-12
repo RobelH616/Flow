@@ -27,9 +27,13 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 from learner import bank  # noqa: E402
 
-from . import grade, ideas as ideas_mod  # noqa: E402
+from . import answers, grade, ideas as ideas_mod  # noqa: E402
 
 PACK_MODEL = os.environ.get("FLOW_PACK_MODEL", "sonnet")
+PACK_VERSION = 2   # 2: typed checks (cloze, SQL, Parsons, maths, Boolean, truth table)
+# which typed checks suit each module's exam (anything else falls back to short written answers)
+TYPED_FOR = {"Software Tools": ["cloze", "sql", "parsons"], "Mathematics A": ["maths", "boolean", "truthtable", "cloze"],
+             "Imperative and Functional Programming": ["cloze", "parsons"], "Computer Architecture": ["truthtable", "boolean", "cloze"]}
 _running: dict[str, threading.Thread] = {}
 _lock = threading.Lock()
 
@@ -122,6 +126,14 @@ PACK_SCHEMA = {"type": "object", "required": ["ideas"], "properties": {"ideas": 
                    "required": ["prompt", "expected", "key_points"],
                    "properties": {"prompt": {"type": "string"}, "expected": {"type": "string"},
                                   "key_points": {"type": "array", "items": {"type": "string"}}}}},
+        "typed": {"type": "object", "description": "optional: one check in an exam-style answer format",
+                  "properties": {"type": {"type": "string", "enum": list(answers.TYPES[:-1])},
+                                 "prompt": {"type": "string"},
+                                 "text": {"type": "string"}, "blanks": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+                                 "expected": {"type": "string"}, "form": {"type": "string"},
+                                 "expression": {"type": "string"}, "vars": {"type": "array", "items": {"type": "string"}},
+                                 "schema": {"type": "string"}, "expected_query": {"type": "string"},
+                                 "order": {"type": "array", "items": {"type": "string"}}}},
         "excerpt": {"type": "integer"},
         "quote": {"type": "string"}}}}}}
 
@@ -138,6 +150,19 @@ PACK_SYSTEM = (
     "yes/no, not a copy of the teach text), each with the expected answer and its key points.\n"
     "- excerpt + quote: the number of the excerpt that supports the idea and 8-25 consecutive words copied EXACTLY "
     "from that excerpt (it is checked character by character). If no excerpt supports it, excerpt 0 and quote ''.\n"
+    "- typed: optional, ONE check in another answer format, only where it fits the idea naturally. Allowed types "
+    "for this module are listed in the prompt. Formats:\n"
+    "  cloze: text = 1-2 sentences copied EXACTLY from the cited excerpt with 1-3 key words replaced by {{1}}, {{2}}..; "
+    "blanks = for each, the exact word(s) removed first, then any equally right alternatives.\n"
+    "  parsons: order = 3-8 lines (commands or code) copied EXACTLY from the cited excerpt, in the right order; prompt "
+    "says what they do together.\n"
+    "  sql: schema = a tiny SQLite script (CREATE TABLE + INSERT, at most 3 tables, 3-8 rows each) in the lecture's "
+    "style; expected_query = one SELECT answering the prompt; it must return rows.\n"
+    "  maths: expected = the exact answer (a number, expression or set), form optional (simplified_fraction, integer, "
+    "expanded, factorised).\n"
+    "  boolean: expected = an expression in the lectures' notation (a'b + c).\n"
+    "  truthtable: expression in that notation with at most 4 variables, vars = their column order.\n"
+    "Typed answers are checked by computer: if you are not sure the key is right, leave typed out.\n"
     "Never add content that is not in the excerpts or the note.")
 
 
@@ -171,10 +196,19 @@ def verify_pack(raw: dict, hits: list[dict], entry: dict, page_text=None) -> dic
             "reteach": [t for t in (c.get("reteach") or [])[:3] if t.strip()],
             "predict": c.get("predict") if (c.get("predict") or {}).get("question") else None,
             "checks": [k for k in (c.get("checks") or [])[:2] if k.get("prompt") and k.get("expected")] if ok else [],
+            "typed": _typed(c.get("typed"), page_text(hit)) if ok else None,
             "verified": ok,
             "tag": f"[course ✓: {hit['file']} p.{hit['page']}]" if ok else "[generated]",
             "source": {"path": hit["path"], "file": hit["file"], "page": hit["page"]} if ok else None}
     return out
+
+
+def _typed(t: dict | None, page: str) -> dict | None:
+    """A generated typed check, kept only if answers.verify trusts its key (computed, or found on the page)."""
+    if not t or t.get("type") not in answers.TYPES or not t.get("prompt"):
+        return None
+    keep = {k: v for k, v in t.items() if v not in (None, "", [])}
+    return keep if answers.verify(keep, page) else None
 
 
 def make_pack(vault: Path, module: str, entry: dict, caller=None, search=None) -> dict:
@@ -192,9 +226,10 @@ def make_pack(vault: Path, module: str, entry: dict, caller=None, search=None) -
     note = re.sub(r"\n## (Gaps|Explanations|Related)\n.*?(?=\n## |\Z)", "\n", note, flags=re.S)
     listing = "\n".join(f"- id {i['id']}: {i['label']}" for i in entry["ideas"])
     ex = "\n\n".join(f"<excerpt n={k}> {h['file']} p.{h['page']}\n{h['text'][:3000]}\n</excerpt>" for k, h in enumerate(hits, 1))
-    prompt = f"Topic: {entry['topic']} ({module})\n\n<note>\n{note[:6000]}\n</note>\n\nIdeas:\n{listing}\n\n{ex}"
+    allowed = ", ".join(TYPED_FOR.get(module, ["cloze"]))
+    prompt = f"Topic: {entry['topic']} ({module})\nTyped checks allowed for this module: {allowed}\n\n<note>\n{note[:6000]}\n</note>\n\nIdeas:\n{listing}\n\n{ex}"
     raw = (caller or grade.claude_json)(PACK_SYSTEM, prompt, PACK_SCHEMA, PACK_MODEL, 600)
-    pack = {"topic": entry["topic"], "module": module, "hash": entry["hash"], "made": f"{dt.datetime.now():%Y-%m-%d %H:%M}",
+    pack = {"version": PACK_VERSION, "topic": entry["topic"], "module": module, "hash": entry["hash"], "made": f"{dt.datetime.now():%Y-%m-%d %H:%M}",
             "model": PACK_MODEL, "ideas": verify_pack(raw, hits, entry)}
     f = pack_file(vault, module, entry["topic"])
     f.parent.mkdir(parents=True, exist_ok=True)
@@ -204,7 +239,8 @@ def make_pack(vault: Path, module: str, entry: dict, caller=None, search=None) -
 
 def ensure_pack(vault: Path, module: str, entry: dict) -> str:
     """Start making the topic's pack in the background if there's no fresh one. 'ready' | 'making' | 'off'."""
-    if load_pack(vault, module, entry["topic"], entry["hash"]):
+    p = load_pack(vault, module, entry["topic"], entry["hash"])
+    if p and p.get("version", 1) >= PACK_VERSION:
         return "ready"
     if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("FLOW_NO_GENERATE"):
         return "off"
@@ -260,6 +296,12 @@ def checks_for(vault: Path, module: str, entry: dict, idea: dict, bank_items: li
     out = [mcq_card(i, idea) for i in bank_for(bank_items, entry["topic"], idea)]
     p = load_pack(vault, module, entry["topic"], entry["hash"])
     c = (p or {}).get("ideas", {}).get(idea["id"])
+    t = (c or {}).get("typed")
+    if t:
+        out.append(typed_card(t, idea, c["tag"]))
+    tr = trace_card(idea)
+    if tr:
+        out.append(tr)
     for k in (c or {}).get("checks", []):
         out.append({"type": "written", "prompt": k["prompt"], "expected": k["expected"], "key_points": k.get("key_points", []),
                     "from": "pack", "tag": c["tag"], "idea": idea["id"], "topic": idea["topic"]})
@@ -274,7 +316,47 @@ def checks_for(vault: Path, module: str, entry: dict, idea: dict, bank_items: li
     return out
 
 
+def typed_card(t: dict, idea: dict, tag: str) -> dict:
+    c = dict(t) | {"from": "pack", "tag": tag, "idea": idea["id"], "topic": idea["topic"]}
+    if c["type"] == "parsons":   # shown shuffled, never in the right order
+        import random
+        lines = c["order"][:]
+        rng = random.Random(hashlib.sha1("|".join(lines).encode()).hexdigest())
+        while lines == c["order"]:
+            rng.shuffle(lines)
+        c["lines"] = lines
+    if c["type"] == "truthtable":
+        c["prompt"] = c.get("prompt") or f"Fill in the output column of {c['expression']}."
+    c["expected"] = answers.expected_text(c)
+    c["key_points"] = []
+    return c
+
+
+def trace_card(idea: dict) -> dict | None:
+    """The lecture's own sorting/searching algorithms: a fresh trace, its key computed by running the lecture code."""
+    import random
+    import algo_practice as ap
+    alg = next((a for a, cs in ap.CONCEPTS.items() if idea["topic"] in cs and a != "linear"), None)
+    if not alg:
+        return None
+    rng = random.Random(f"{idea['id']}")
+    if alg == "binary":
+        letters = sorted(rng.sample("abcdefghijklmnopqrstuvwxyz", 9))
+        data, target = letters, rng.choice(letters)
+        text = f"Trace the lecture's binary search (search.c: start = 0, end = n, mid = start + (end - start) / 2) for '{target}' in {', '.join(data)}. Integer division."
+    else:
+        data, target = rng.sample(range(1, 30), 6), None
+        text = f"Trace the lecture's {ap.NAMES[alg]} (sort.c) on [{', '.join(map(str, data))}]."
+    c = {"type": "trace", "prompt": text, "alg": alg, "data": data, "target": target, "variant": "code",
+         "step_help": ap.STEP_HELP[alg], "from": "lecture code", "tag": "[course: the lecture's code, run line for line]",
+         "idea": idea["id"], "topic": idea["topic"], "key_points": []}
+    import algo_check as ac
+    c["steps_expected"] = len(ac.trace(alg, data, target, "code")["steps"])
+    c["expected"] = answers.expected_text(c)
+    return c
+
+
 def public(card: dict) -> dict:
     """What the page may see before answering: never the expected answer or the bank's answer."""
-    hidden = {"expected", "key_points", "qid", "srs_card", "idea_meta", "retest_of"}
+    hidden = {"expected", "key_points", "qid", "srs_card", "idea_meta", "retest_of"} | answers.HIDDEN
     return {k: v for k, v in card.items() if k not in hidden}
