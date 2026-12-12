@@ -163,3 +163,13 @@ body.flow-on .fl-askbox .msg { color: var(--f-text); }
 .fl-boardbar .fl-btn { padding: 4px 12px; font-size: 13px; }
 .fl-boardbar .fl-btn.on { border-color: var(--f-accent); color: var(--f-accent); }
 .fl-board { display: block; border: 1px dashed var(--f-line); border-radius: var(--f-r); background: var(--f-surface); cursor: crosshair; }
+
+/* juice and help */
+.fl-confetti { position: fixed; inset: 0; pointer-events: none; z-index: 50; }
+.fl-combo.pulse b { display: inline-block; animation: fl-pulse 320ms var(--f-ease); }
+@keyframes fl-pulse { 40% { transform: scale(1.45); color: var(--f-good); } }
+@media (prefers-reduced-motion: reduce) { .fl-combo.pulse b { animation: none; } }
+.fl-help { position: fixed; z-index: 40; top: 50%; left: 50%; transform: translate(-50%, -50%); min-width: 380px; padding: 20px 24px;
+  background: var(--f-raised, var(--f-surface)); border: 1px solid var(--f-line); border-radius: var(--f-r); box-shadow: 0 20px 60px rgba(0,0,0,.4); }
+.fl-help dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 12px 0; font-size: 14px; }
+.fl-help dt { text-align: right; } .fl-help dd { margin: 0; color: var(--f-dim); }

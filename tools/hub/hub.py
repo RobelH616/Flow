@@ -1071,6 +1071,20 @@ def static_files(name):
     return send_from_directory(STATIC, name)
 
 
+@app.get("/vendor/web/<path:name>")
+def vendor_web(name):
+    """The page's libraries and fonts from a local copy (fetch_vendor.py --web), so the hub works offline; until
+    that has run, a redirect to the same pinned file on the CDN."""
+    from flask import redirect
+    local = STATIC / "vendor" / "web" / name
+    if local.is_file():
+        resp = send_from_directory(local.parent, local.name)
+        resp.headers["Cache-Control"] = "max-age=604800"   # pinned versions: safe to cache for a week
+        return resp
+    url = fetch_vendor.cdn_for(name)
+    return redirect(url, 302) if url else abort(404)
+
+
 INBOX = VAULT / "00 Inbox"
 
 

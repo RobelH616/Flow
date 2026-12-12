@@ -1,7 +1,8 @@
 // Flow: the one-page learning flow. Slim top bar (mode, module, progress, Find, Settings), one centred card, an Ask
 // drawer under it, and a Settings drawer. Old pages stay reachable at #/legacy/<page> (Settings → Old pages).
-// Keys: 1-4 answer · Enter submit/continue · / Ask · Esc close · J/K back/forward · T switch mode · Ctrl+K Find.
+// Keys: 1-4 answer · Enter submit/continue · / Ask · Esc close · J/K back/forward · T switch mode · Ctrl+K Find · ? help.
 import { createPlayer } from "./player.js";
+import { confetti, sound } from "./juice.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const get = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
@@ -60,10 +61,19 @@ export async function mountFlow(view) {
       if (card.topic && card.topic !== S.askTopic) resetAsk(card);
     },
     onMark(fb) {
-      if (typeof fb.combo === "number") $(".s-combo").textContent = fb.combo;
+      if (typeof fb.combo === "number") {
+        $(".s-combo").textContent = fb.combo;
+        if (fb.combo >= 3 && get("flow-motion", true)) {   // a streak: the counter pulses
+          const c = $(".fl-combo"); c.classList.remove("pulse"); void c.offsetWidth; c.classList.add("pulse");
+        }
+      }
+      if (fb.correct === true) (fb.idea_cleared ? sound.idea : sound.right)();
+      else if (fb.correct === false) sound.wrong();
       refreshStats();
     },
     celebrate() {
+      sound.topic();
+      confetti();
       if (!get("flow-motion", true) || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
       const bar = $(".s-bar"); bar.style.background = "var(--f-good)"; setTimeout(() => (bar.style.background = ""), 1200);
     },
@@ -138,7 +148,9 @@ export async function mountFlow(view) {
   drawer.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center"><b>Settings</b><button class="fl-iconbtn" data-x>Close <kbd>Esc</kbd></button></div>
     <h3>Look and feel</h3>
     <label><input type="checkbox" data-s="light"> Light theme</label>
-    <label><input type="checkbox" data-s="motion"> Motion and celebrations</label>
+    <label><input type="checkbox" data-s="motion"> Motion and celebrations (confetti, pulses)</label>
+    <label><input type="checkbox" data-s="sound"> Sound</label>
+    <p class="fl-tag">Press <kbd>?</kbd> for every key.</p>
     <h3>This topic</h3><ul class="fl-cov"></ul>
     <h3>Materials and jobs</h3>
     <ul><li><a href="#/legacy/home">Course material, sign-in and inbox (Today page)</a></li><li><a href="#/legacy/activity">Running jobs</a></li>
@@ -150,6 +162,7 @@ export async function mountFlow(view) {
       shade.className = "fl-shade"; document.body.appendChild(shade);
       drawer.querySelector('[data-s="light"]').checked = document.body.classList.contains("flow-light");
       drawer.querySelector('[data-s="motion"]').checked = get("flow-motion", true);
+      drawer.querySelector('[data-s="sound"]').checked = get("flow-sound", false);
       const cov = (S.overview?.coverage) || [];
       drawer.querySelector(".fl-cov").innerHTML = cov.map((c) => `<li><span>${c.state === "done" ? "✓" : c.state === "doing" ? "◐" : "○"}</span><span>${window.marked.parseInline(esc(c.label))}</span></li>`).join("") || "<li>–</li>";
       drawer.querySelector("[data-x]").focus();
@@ -160,6 +173,7 @@ export async function mountFlow(view) {
   drawer.querySelector("[data-x]").onclick = () => openSettings(false);
   drawer.querySelector('[data-s="light"]').onchange = (e) => { document.body.classList.toggle("flow-light", e.target.checked); set("flow-theme", e.target.checked ? "light" : "dark"); };
   drawer.querySelector('[data-s="motion"]').onchange = (e) => set("flow-motion", e.target.checked);
+  drawer.querySelector('[data-s="sound"]').onchange = (e) => { set("flow-sound", e.target.checked); if (e.target.checked) sound.right(); };
   drawer.querySelectorAll("a").forEach((a) => a.addEventListener("click", () => openSettings(false)));
 
   // top bar
@@ -179,11 +193,23 @@ export async function mountFlow(view) {
   view.querySelector('[data-act="find"]').onclick = () => window.openFind();
   view.querySelector('[data-act="settings"]').onclick = () => openSettings(true);
 
-  // keyboard
+  // keyboard (? shows this list)
+  const help = document.createElement("div");
+  help.className = "fl-help"; help.setAttribute("role", "dialog"); help.setAttribute("aria-label", "Keyboard");
+  help.innerHTML = `<b>Keyboard</b><dl>${[
+    ["1–4 / A–D", "pick an option"], ["Enter", "check · carry on"], ["Ctrl+Enter", "check (code, SQL, output, drawing)"],
+    ["/", "ask about this card"], ["Esc", "close"], ["J / K", "look back at earlier cards / return"], ["T", "switch Learn · Review · Cram"],
+    ["0 / 1, ↑ ↓", "truth tables"], ["↑ ↓, Alt+↑ ↓", "choose / move a line"], ["Ctrl+Z", "undo a stroke (drawing)"],
+    ["Ctrl+K", "find anything"], ["?", "this list"],
+  ].map(([k, v]) => `<dt><kbd>${k}</kbd></dt><dd>${v}</dd>`).join("")}</dl><div class="fl-tag">Esc or ? to close</div>`;
+  help.onclick = () => help.remove();
+
   const onKey = (e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.ctrlKey || e.metaKey) return;
+    if (e.altKey && !e.key.startsWith("Arrow")) return;   // Alt+↑/↓ moves a line in put-in-order cards
     const typing = e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement;
     if (e.key === "Escape") {
+      if (help.isConnected) return help.remove();
       if (drawer.classList.contains("open")) return openSettings(false);
       if ($(".fl-ask").open) { $(".fl-ask").open = false; return; }
       return;
@@ -194,6 +220,7 @@ export async function mountFlow(view) {
     if (player.key(e)) return;
     if (typing) return;
     const k = e.key.toLowerCase();
+    if (e.key === "?") { help.isConnected ? help.remove() : document.body.appendChild(help); return; }
     if (k === "j") player.backward();
     else if (k === "k") player.forward();
     else if (k === "t") { const i = MODES.findIndex(([m]) => m === S.mode); setMode(MODES[(i + 1) % MODES.length][0]); }
@@ -205,7 +232,7 @@ export async function mountFlow(view) {
       alive = false;
       player.stop();
       document.removeEventListener("keydown", onKey);
-      drawer.remove(); shade.remove();
+      drawer.remove(); shade.remove(); help.remove();
       document.querySelector(".fl-tray")?.remove();
       document.body.classList.remove("flow-on", "flow-light");
     },

@@ -53,3 +53,15 @@ def test_review_routes_with_nothing_due(tmp_path, monkeypatch):
     s = client.post("/api/flow/review/start", json={"module": "*"}).get_json()
     assert s["total"] == 0
     assert client.post("/api/flow/review/next", json={"module": "*"}).get_json()["kind"] == "review-done"
+
+
+def test_vendor_files_local_else_the_pinned_cdn(tmp_path, monkeypatch):
+    monkeypatch.setattr(hub, "STATIC", tmp_path)
+    (tmp_path / "vendor" / "web").mkdir(parents=True)
+    (tmp_path / "vendor" / "web" / "marked.min.js").write_text("// local", encoding="utf-8")
+    r = client.get("/vendor/web/marked.min.js")
+    assert r.status_code == 200 and b"local" in r.data
+    r = client.get("/vendor/web/katex/katex.min.js")
+    assert r.status_code == 302 and "katex@0.16.9" in r.headers["Location"]
+    assert client.get("/vendor/web/katex/fonts/KaTeX_Main-Regular.woff2").headers["Location"].endswith("KaTeX_Main-Regular.woff2")
+    assert client.get("/vendor/web/nothing.js").status_code == 404
