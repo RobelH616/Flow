@@ -475,6 +475,12 @@ def build(vault: Path, module: str, with_slides: bool = True) -> dict:
                 topics[t]["slides"].append({k: a[k] for k in ("path", "page", "ideas", "trivial", "nonexam", "score")})
                 if not a["ideas"] and not a["trivial"] and not a["nonexam"]:
                     topics[t]["gaps"].append(f"{a['path']}#p={a['page']}")
+    if with_slides:
+        try:   # the AI check's verdicts on pages word matching couldn't place (flow/slide_check.py)
+            from . import slide_check
+            slide_check.apply(vault, module, topics)
+        except Exception as e:
+            print("coverage: slide check:", e)
     for t in topics.values():
         n = sum(1 for r in t["spans"] if r["kind"] in AUTO and not r["nonexam"]) + sum(1 for s in t["slides"] if not s["trivial"] and not s["nonexam"])
         t["pct"] = round(100 * (n - len(t["gaps"])) / n) if n else 100

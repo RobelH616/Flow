@@ -280,3 +280,27 @@ def test_find_ideas_have_flow_links(tmp_path):
     v = mk(tmp_path)
     hits = ideas.find(v, M, "bracket expressions")
     assert hits and all(h["href"].startswith("#/flow?") for h in hits)
+
+
+def test_ai_slide_check_anchors_covered_pages_and_turns_real_gaps_into_ideas(tmp_path):
+    from flow import slide_check
+    v = mk(tmp_path, pages=[(1, "Regular expressions"), (3, SLIDE_OFFTOPIC), (4, "Anchors recap: ^ and $ " * 6)])
+    cov = coverage.build(v, M)
+    gaps = [g for t in cov["topics"].values() for g in t["gaps"] if "#p=" in g]
+    assert len(gaps) == 2
+    groups = slide_check.pending(v, M)
+    assert sum(len(g["pages"]) for g in groups) == 2 and groups[0]["ideas"]
+    seen = {}
+
+    def fake(system, prompt):
+        seen["prompt"] = prompt
+        yield '{"page":1,"verdict":"gap","ideas":[],"summary":"Locale settings change how bracket ranges behave."}\n'
+        yield '{"page":2,"verdict":"covered","ideas":[1],"summary":""}\n'
+        yield {"total_cost_usd": 0.01}
+    s = slide_check.run(v, M, runner=fake, log=lambda *_: None)
+    assert s["gap"] == 1 and s["covered"] == 1 and "Ideas the student will be taught" in seen["prompt"]
+    cov = coverage.build(v, M)
+    assert not [g for t in cov["topics"].values() for g in t["gaps"] if "#p=" in g]
+    labels = [i["label"] for e in ideas.module_ideas(v, M) for i in e["ideas"]]
+    assert "Locale settings change how bracket ranges behave." in labels
+    assert slide_check.run(v, M, runner=fake)["pages"] == 0          # checked once; a changed page is checked again
