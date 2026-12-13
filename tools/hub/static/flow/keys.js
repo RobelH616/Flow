@@ -18,6 +18,8 @@ export const KEYMAP = [
   ["0 / 1, ↑ ↓", "truth tables", "check-answer"],
   ["↑ ↓, Alt+↑ ↓", "choose / move a line", "check-answer"],
   ["Ctrl+Z", "undo a stroke (drawing)", "check-answer"],
+  ["U", "undo that answer (a misclick)", "check-feedback"],
+  ["I", "I was right: the marker got it wrong", "check-feedback"],
   ["G", "every topic (Topics drawer)", "any"],
   ["O", "the note and slides for this idea (Source)", "any"],
   ["/", "ask about this card", "any"],

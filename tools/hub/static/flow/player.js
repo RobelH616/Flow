@@ -413,10 +413,24 @@ export function createPlayer(root, shell) {
     }
     const act = document.createElement("div");
     act.className = "fl-actions";
-    act.innerHTML = `<button class="fl-btn primary">Next <kbd>Enter</kbd></button>`;
+    const canFix = c.engine === "study" || P.engine === "study" || studyOn();
+    act.innerHTML = `<button class="fl-btn primary">Next <kbd>Enter</kbd></button>` + (canFix && c.card_id ? `
+      <button class="fl-btn" data-fix="undo" title="Take this answer back (a misclick)">Undo <kbd>U</kbd></button>` +
+      (!fb.correct && !fb.overridden ? `<button class="fl-btn" data-fix="right" title="The marker got it wrong">I was right <kbd>I</kbd></button>` : "") : "");
     card.appendChild(act);
+    P.fix = canFix && c.card_id ? async (what) => {
+      P.fix = null; P.enter = null;
+      if (what === "undo") {
+        const r = await post("/api/flow/undo", { card_id: c.card_id }).catch(() => null);
+        if (r && r.ok) { P.next = null; show(c); }
+        return;
+      }
+      const r = await post("/api/flow/override", { card_id: c.card_id, correct: true }).catch(() => null);
+      if (r && r.feedback) { P.next = r.next; box.className = "fl-fb fl-good"; renderMd("#### ✓ Counted as right\n\nThanks: it's been re-recorded as right, and the miss (and its re-teach) taken back. Logged so the marker can be checked.", box); act.querySelector('[data-fix="right"]')?.remove(); P.enter = go; }
+    } : null;
+    act.querySelectorAll("[data-fix]").forEach((b) => (b.onclick = () => P.fix?.(b.dataset.fix === "undo" ? "undo" : "right")));
     const go = () => {
-      P.enter = null;
+      P.enter = null; P.fix = null;
       if (refl) {
         const v = {}; refl.querySelectorAll("input").forEach((i) => { v[i.dataset.k] = i.value.trim(); });
         const skip = !v.because && !v.check;
@@ -774,6 +788,7 @@ export function createPlayer(root, shell) {
         if (P.vkey && P.vkey(e.key === "[" || e.key === "]" ? e.key : lk)) return true;
       }
       if (P.phase === "answer" && P.widget && P.widget.key(e)) return true;
+      if (scope === "check-feedback" && P.fix && (lk === "u" || (lk === "i" && root.querySelector('[data-fix="right"]')))) { P.fix(lk === "u" ? "undo" : "right"); return true; }
       if (lk === "o" && scope !== "typing" && (P.card?.iid || P.card?.idea)) { shell.openSource?.({ module: P.card.module, idea: P.card.iid || P.card.idea }); return true; }
       return false;
     },

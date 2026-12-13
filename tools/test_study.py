@@ -580,3 +580,30 @@ def test_miss_is_classified_and_a_guess_that_is_right_is_fragile(tmp_path):
 def mistakes_classes():
     from learner import classify
     return classify.CLASSES
+
+
+# ---------------------------------------------------------------- 8h.2: U undo, I "I was right"
+def test_undo_puts_everything_back_and_override_counts_it_right(tmp_path):
+    from flow import undo
+    v = vault(tmp_path)
+    c = study.next_card(v)
+    while c["kind"] != "check":
+        c = study.advance(v, c.get("card_id", ""), 20)
+    rows = lambda: (v / "Progress" / "results.jsonl").read_text(encoding="utf-8").count("\n") if (v / "Progress" / "results.jsonl").exists() else 0
+    before_rows, before_m, before_st = rows(), len(mistakes.load(v)), study.load(v)["ideas"].get(c["iid"], {}).get("ok")
+    wrong = "A" if c["type"] == "mcq" else ""
+    session.GRADER = lambda card, a: tf.fake_grader(0 if not a else 2)(card, a)
+    r = session.answer(v, M, c["card_id"], wrong, seconds=8)
+    assert not r["feedback"]["correct"] and rows() == before_rows + 1
+    assert undo.undo(v, c["card_id"])["ok"]
+    assert rows() == before_rows and len(mistakes.load(v)) == before_m
+    assert study.load(v)["ideas"].get(c["iid"], {}).get("ok") == before_st
+    # answer it again (it's answerable), then "I was right"
+    r = session.answer(v, M, c["card_id"], wrong, seconds=8)
+    o = undo.override(v, c["card_id"])
+    assert o["feedback"]["correct"] and o["feedback"]["overridden"] and len(mistakes.load(v)) == before_m
+    assert rows() == before_rows + 1 and '"marks": 1' in (v / "Progress" / "results.jsonl").read_text(encoding="utf-8").splitlines()[-1]
+    s = study.load(v)["session"]
+    assert not any(q["iid"] == c["iid"] for q in s.get("requeue", []))
+    assert (v / "Progress" / "flow" / "overrides.jsonl").exists()
+    assert undo.undo(v, c["card_id"]).get("error")                    # used up

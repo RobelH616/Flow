@@ -754,6 +754,11 @@ def answer(vault: Path, card_id: str, p: dict, given, seconds=None, confidence: 
     mode = MODE_FOR.get(role, "learn")
     add_mistake = role not in ("pretest", "mistake")   # a mistake retest updates its own record
     p["confidence"] = confidence
+    try:   # U (undo) and I (I was right) put things back from this
+        from . import undo
+        undo.snapshot(vault, card_id, p, given, seconds, confidence, asked)
+    except Exception as e:
+        print("flow: undo snapshot:", e)
     if p["type"] == "mcq":
         r = record.mcq(vault, m, p["qid"], given, mode, asked, confidence, seconds, p.get("retest_of", ""),
                        add_mistake=add_mistake, retest_session=bool(p.get("retest_session")))
@@ -762,6 +767,7 @@ def answer(vault: Path, card_id: str, p: dict, given, seconds=None, confidence: 
         if role in ("relearn", "review"):
             fb |= review.after(vault, "*", p, r["correct"], seconds, logged=True)
         fb |= _apply(vault, p, r["correct"], seconds, asked, fb)
+        _undo_done(vault, card_id)
         session.PENDING.pop(card_id, None)
         return {"feedback": fb, "next": next_card(vault, "")}
 
@@ -789,6 +795,7 @@ def answer(vault: Path, card_id: str, p: dict, given, seconds=None, confidence: 
         if role in ("relearn", "review"):
             fb |= review.after(vault, "*", p, correct, seconds, logged=False)
         fb |= _apply(vault, p, correct, seconds, asked, fb)
+        _undo_done(vault, card_id)
         with session._lock:
             session.RESULTS[card_id] = fb
             session.PENDING.pop(card_id, None)
@@ -820,6 +827,14 @@ def answer(vault: Path, card_id: str, p: dict, given, seconds=None, confidence: 
         th.join()
         return {"feedback": session.RESULTS.get(card_id), "next": next_card(vault, "")}
     return {"feedback": {"status": "marking", "card_id": card_id}, "next": next_card(vault, "")}
+
+
+def _undo_done(vault: Path, card_id: str):
+    try:
+        from . import undo
+        undo.done(vault, card_id)
+    except Exception:
+        pass
 
 
 def _apply(vault: Path, p: dict, correct: bool, seconds, asked: bool, fb: dict) -> dict:

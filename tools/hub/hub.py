@@ -4624,6 +4624,23 @@ def api_flow_read_check():
     return jsonify(reader.read_check(VAULT, str(b.get("module", "")), str(b.get("topic", "")), str(b.get("idea", ""))))
 
 
+@app.post("/api/flow/undo")
+def api_flow_undo():
+    """U: take back the last answer (a misclick or a held Enter); the card can be answered again."""
+    from flow import undo
+    r = undo.undo(VAULT, str((request.get_json(force=True) or {}).get("card_id", "")))
+    return jsonify(r), (404 if r.get("error") else 200)
+
+
+@app.post("/api/flow/override")
+def api_flow_override():
+    """I: "I was right": the marker was wrong. Re-recorded as right and logged to Progress/flow/overrides.jsonl."""
+    from flow import undo
+    b = request.get_json(force=True) or {}
+    r = undo.override(VAULT, str(b.get("card_id", "")), bool(b.get("correct", True)))
+    return jsonify(r), (404 if r.get("error") else 200)
+
+
 @app.post("/api/flow/reflect")
 def api_flow_reflect():
     """The student's own words on a misconception or a confident error (optional): saved on the mistake record."""
