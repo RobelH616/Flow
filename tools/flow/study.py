@@ -563,10 +563,19 @@ def _due(vault: Path, st: dict, s: dict, t: dt.datetime, plan: dict) -> list[dic
     mods = set(plan["modules"])
     try:   # mistakes due a retest (0/1/3/7 days): before anything else that's due
         done = set(s.get("mistakes_done", []))
+        final = {}
+        for mm in mods:   # the last 48 h before an exam: a final pass over every open or risky mistake
+            e = planner.exam_dt(vault, mm)
+            if e and dt.timedelta(0) < e - t <= dt.timedelta(hours=48):
+                final[mm] = (e - dt.timedelta(hours=48)).date().isoformat()
         for x in mistakes.load(vault):
-            if x.get("module") in mods and x["id"] not in done and mistakes.retest_due(x, planner.study_day(t)):
+            if x.get("module") not in mods or x["id"] in done or x.get("my_status") == "ignore":
+                continue
+            fp = x["module"] in final and (x.get("status") != "fixed" or x.get("pre_exam")) and \
+                not any(r["date"] >= final[x["module"]] and r.get("correct") for r in x.get("retests", []))
+            if fp or mistakes.retest_due(x, planner.study_day(t)):
                 out.append({"kind": "mistake", "mid": x["id"], "module": x["module"], "topic": x["concept"],
-                            "iid": x.get("idea", ""), "mistake": x})
+                            "iid": x.get("idea", ""), "mistake": x, "final": fp})
     except Exception as e:
         print("flow: mistakes due:", e)
     for iid, r in st["ideas"].items():
@@ -606,7 +615,7 @@ def _serve_due(vault: Path, st: dict, s: dict, t: dt.datetime, d: dict, label: s
         if not c:
             return None
         _tick(s, topic)
-        label = {"misconception": "Your mistake from before, again", "slip": "A slip from before",
+        label = "Final pass" if d.get("final") else {"misconception": "Your mistake from before, again", "slip": "A slip from before",
                  "fragile": "You guessed this one", "procedural": "Your mistake from before, again"}.get(x.get("class", ""), "Your mistake from before")
         return _serve(c | {"review_kind": "mistake"}, m, "mistake", _head(vault, m, topic, _entry(vault, m, topic), st),
                       {"iid": x.get("idea", ""), "label": label, "retest_of": x["id"], "why": x.get("summary", ""),
@@ -637,7 +646,9 @@ def _timed_start(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, items: 
     pick = bank.pick(pool, mdl, taught, hist, n, rng=RNG)
     if not pick:
         return None
-    s["timed"] = {"module": m, "qids": [i["id"] for i in pick], "i": 0, "right": 0, "pace": pace}
+    topics = {(i.get("concepts") or [""])[0] for i in pick}
+    s["timed"] = {"module": m, "qids": [i["id"] for i in pick], "i": 0, "right": 0, "pace": pace,
+                  "mixed": len(topics) >= 2}   # spans 2+ topics: a mixed quiz (right answers set the `mixed` stage)
     return _timed_next(vault, st, s, t)
 
 
@@ -654,12 +665,13 @@ def _timed_next(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict | None:
         card = cards.mcq_card(it, {"id": "", "topic": topic}) | {"key": it["id"]}
         _tick(s, topic)
         return _serve(card, m, "timed", _head(vault, m, topic, _entry(vault, m, topic), st),
-                      {"label": f"Timed {tb['i']}/{len(tb['qids'])}", "timed_i": tb["i"], "timed_n": len(tb["qids"]), "pace": tb["pace"]})
+                      {"label": f"{'Mixed quiz' if tb.get('mixed') else 'Timed'} {tb['i']}/{len(tb['qids'])} · no notes", "timed_i": tb["i"], "timed_n": len(tb["qids"]), "pace": tb["pace"]})
     done = tb
     s["timed"] = None
     s["since_timed_min"] = 0.0
     return {"kind": "break", "engine": "study", "offer": True, "until": "",
-            "why": f"Timed block done: {done['right']}/{len(done['qids'])} right. A 5-minute break now helps it stick."}
+            "why": f"{'Mixed quiz' if done.get('mixed') else 'Timed block'} done: {done['right']}/{len(done['qids'])} right. "
+                   "A 5-minute break now helps it stick."}
 
 
 def planner_short(m: str) -> str:
@@ -829,6 +841,20 @@ def answer(vault: Path, card_id: str, p: dict, given, seconds=None, confidence: 
     return {"feedback": {"status": "marking", "card_id": card_id}, "next": next_card(vault, "")}
 
 
+def _mark_mixed(vault: Path, st: dict, m: str, p: dict, t: dt.datetime):
+    """A right answer in a mixed quiz: the idea it tests (best match in its topic) reaches `mixed`, if already checked."""
+    entry = _entry(vault, m, p.get("topic", ""))
+    if not entry:
+        return
+    pub = p.get("public") or {}
+    text = " ".join([str(pub.get("stem", "")), *map(str, (pub.get("options") or {}).values())]) if isinstance(pub, dict) else str(pub)
+    best = max(entry["ideas"], key=lambda i: cards._overlap(i, text), default=None)
+    if best and cards._overlap(best, text) > 0:
+        rec = st["ideas"].get(best["id"])
+        if rec and rec.get("checked"):
+            mastery.mark(rec, "mixed", t)
+
+
 def _undo_done(vault: Path, card_id: str):
     try:
         from . import undo
@@ -856,6 +882,8 @@ def _apply(vault: Path, p: dict, correct: bool, seconds, asked: bool, fb: dict) 
                 s["baseline"] = statistics.median(s["rt"][:6])
         if role == "timed" and s.get("timed"):
             s["timed"]["right"] += 1 if correct else 0
+            if correct and s["timed"].get("mixed"):
+                _mark_mixed(vault, st, m, p, t)
         rec = st["ideas"].get(iid)
         if rec is not None:
             rec.pop("grading", None)

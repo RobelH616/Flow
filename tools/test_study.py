@@ -607,3 +607,35 @@ def test_undo_puts_everything_back_and_override_counts_it_right(tmp_path):
     assert not any(q["iid"] == c["iid"] for q in s.get("requeue", []))
     assert (v / "Progress" / "flow" / "overrides.jsonl").exists()
     assert undo.undo(v, c["card_id"]).get("error")                    # used up
+
+
+# ---------------------------------------------------------------- 8h.3: final pass, mixed quiz
+def test_final_pass_brings_back_risky_fixed_mistakes_in_the_last_48_hours(tmp_path):
+    v = vault(tmp_path)
+    x = mistakes.add(v, A, "What does [^a] match?", "the start of the line", "any one character except a", "concept",
+                     why="negation", module=M, confidence="sure", today=dt.date(2026, 12, 1))
+    items = mistakes.load(v)
+    items[0] |= {"status": "fixed", "pre_exam": True, "due": "", "closed_by": "evidence"}
+    mistakes.save(v, items)
+    planner.CLOCK = Clock(dt.datetime(2026, 12, 13, 14, 0))
+    planner._memo.clear()
+    c = study.next_card(v)
+    assert not (c.get("role") == "mistake")                           # 4 days out: fixed means fixed
+    planner.CLOCK = Clock(dt.datetime(2026, 12, 16, 10, 0))
+    planner._memo.clear()
+    c = study.next_card(v)
+    if c["kind"] == "mock":
+        c = study.next_card(v)
+    assert c.get("role") == "mistake" and c["label"] == "Final pass"
+
+
+def test_a_right_answer_in_a_mixed_quiz_sets_the_mixed_stage(tmp_path):
+    v = vault(tmp_path)
+    e = ideas.topic_entry(v, M, A)
+    idea = e["ideas"][0]
+    st = study.load(v)
+    rec = st["ideas"].setdefault(idea["id"], study._idea_rec(M, A, state="learned"))
+    rec["taught"] = rec["checked"] = "2026-12-10T10:00"
+    text = " ".join(idea.get("terms") or []) + " " + idea["label"]
+    study._mark_mixed(v, st, M, {"topic": A, "public": {"stem": text, "options": {}}}, dt.datetime(2026, 12, 11, 14))
+    assert rec.get("mixed")
