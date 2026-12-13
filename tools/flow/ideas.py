@@ -88,7 +88,8 @@ def flashcards(text: str) -> list[tuple[str, str]]:
     return out
 
 
-VOLATILE = re.compile(r"\n## (Gaps|Explanations|Practice problems|My annotations)\n.*?(?=\n## |\Z)", re.S)
+VOLATILE = re.compile(r"\n## (Gaps|Explanations|Practice problems|My annotations|My misconceptions|Exam traps)\n.*?(?=\n## |\Z)", re.S)
+APP_BLOCK = re.compile(r"<!-- app:start ([\w-]+) -->.*?<!-- app:end \1 -->", re.S)
 
 
 def content_hash(text: str) -> str:
@@ -96,6 +97,7 @@ def content_hash(text: str) -> str:
     explanation links), so recording a mistake doesn't throw away that topic's cached cards."""
     text = text.replace("\r\n", "\n")
     body = text.split("\n---", 1)[1] if text.startswith("---") and "\n---" in text[3:] else text
+    body = APP_BLOCK.sub("", body)   # the Obsidian layer's blocks (tools/obsidian_sync.py) aren't content either
     return hashlib.sha1(" ".join(VOLATILE.sub("\n", body).split()).encode()).hexdigest()[:12]
 
 

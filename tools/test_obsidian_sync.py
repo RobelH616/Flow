@@ -134,3 +134,13 @@ def test_mastery_tag_works_with_block_lists_and_deepen_and_note_items_ignore_blo
     assert "  - mastery/strong" in t and "mastery/weak" not in t
     txt = "## Explanation\n- Real idea about carries\n<!-- app:start exam-traps -->\n- Check: the sign bit\n<!-- app:end exam-traps -->\n"
     assert all("sign bit" not in i["label"] for i in note_items.items(txt))
+
+
+def test_the_app_blocks_dont_change_a_notes_hash(tmp_path):
+    from flow import ideas
+    n = vault(tmp_path)
+    before = ideas.content_hash(n.read_text(encoding="utf-8"))
+    add(tmp_path, conf="sure")
+    osync.sync(tmp_path)
+    assert "my-misconceptions" in n.read_text(encoding="utf-8")
+    assert ideas.content_hash(n.read_text(encoding="utf-8")) == before   # cached explanations stay valid
