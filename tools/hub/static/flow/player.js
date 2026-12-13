@@ -677,7 +677,7 @@ export function createPlayer(root, shell) {
   }
   function drawMock(el, c) {
     el.innerHTML = kindLine("Mock exam", `<span class="pill">${esc(MOD_SHORT(c.module))}</span>`) + `<div class="fl-big">Time for a full mock</div>
-      <div class="fl-body">The exam is close: one full timed mock now shows where you'll lose marks. It's in the Exam drawer.</div>
+      <div class="fl-body">The exam is close: one full timed mock now shows where you'll lose marks. It's in the Exam drawer.${c.sheet ? ` Then finish your <a href="#/notes-sheet?module=${encodeURIComponent(c.module)}">notes sheet</a>: its candidates come from your own mistakes.` : ""}</div>
       <div class="fl-actions"><button class="fl-btn primary" data-exam>Open the Exam drawer</button><button class="fl-btn" data-go="later">Not now <kbd>Enter</kbd></button></div>`;
     el.querySelector('[data-go="later"]').onclick = studyNext; P.enter = studyNext;
   }

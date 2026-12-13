@@ -37,7 +37,8 @@ def invariants(vault: Path, st: dict | None = None, t: dt.datetime | None = None
     mods = planner.exam_modules(vault, t)   # exams already sat are left alone
     sti = st.get("ideas", {})
     for iid, r in sti.items():
-        if r.get("module") in mods and r.get("state") in ("learned", "retired") and not r.get("checked") and not r.get("migrated"):
+        if r.get("module") in mods and r.get("state") in ("learned", "retired") and not r.get("checked") and not r.get("migrated") \
+                and not r.get("nocheck"):   # nocheck: no question exists for it at all (the audit lists those)
             out.append({"code": "DONE_UNCHECKED", "module": r["module"], "topic": r["topic"], "iids": [iid],
                         "detail": "counted as learned without a passed check"})
     mdl = model.build(vault, events.load(vault), planner.study_day(t))

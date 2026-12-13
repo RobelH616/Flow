@@ -639,3 +639,31 @@ def test_a_right_answer_in_a_mixed_quiz_sets_the_mixed_stage(tmp_path):
     text = " ".join(idea.get("terms") or []) + " " + idea["label"]
     study._mark_mixed(v, st, M, {"topic": A, "public": {"stem": text, "options": {}}}, dt.datetime(2026, 12, 11, 14))
     assert rec.get("mixed")
+
+
+def test_a_missed_idea_with_one_question_is_asked_again_not_counted_learned(tmp_path, monkeypatch):
+    v = vault(tmp_path)
+    real = study._check_card
+    only = {}
+
+    def one_question(vault_, m, entry, idea, items, seen):   # every idea has exactly one question
+        c = real(vault_, m, entry, idea, items, [])
+        if c:
+            only.setdefault(idea["id"], c["key"])
+            c = c if c["key"] == only[idea["id"]] else None
+        return None if (c and c["key"] in seen) else c
+    monkeypatch.setattr(study, "_check_card", one_question)
+    c = study.next_card(v)
+    state = {}
+
+    def ans(card):
+        if card.get("role") == "check" and not state:
+            state["iid"] = card["iid"]
+            return "A" if card["type"] == "mcq" else ""
+        return tf.right_answer(card)
+    session.GRADER = lambda card, a: tf.fake_grader(0 if not a else 2)(card, a)
+    walk(v, c, answer=ans, limit=60)
+    rec = study.load(v)["ideas"][state["iid"]]
+    assert rec.get("checked") or rec["state"] not in planner.LEARNED   # never learned on a miss alone
+    from flow import guard
+    assert not [x for x in guard.invariants(v, write=False) if x["code"] == "DONE_UNCHECKED"]

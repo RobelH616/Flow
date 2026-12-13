@@ -223,8 +223,11 @@ def next_card(vault: Path, module: str = "auto", resume: bool = False, topic: st
         card = _resume_card(vault, st, s, t) if resume else None
         live = s.get("live") or {}
         lp = session.PENDING.get(live.get("card_id", ""))
-        if not card and lp and not lp.get("answered") and not lp.get("grading") and s.get("pick") == before:
-            card = live["card"]   # a refresh or mode switch: the same card again (no question burned)
+        bed = planner.bedtime_dt(vault, t)
+        late = s.get("late_until") and t < dt.datetime.fromisoformat(s["late_until"])
+        bedtime = t >= bed - dt.timedelta(minutes=10) and not late
+        if not card and lp and not lp.get("answered") and not lp.get("grading") and s.get("pick") == before and not bedtime:
+            card = live["card"]   # a refresh or mode switch: the same card again (no question burned; bedtime still wins)
         if not card:
             card = _choose(vault, st, s, t)
             s["live"] = {"card_id": card["card_id"], "card": card} if card.get("card_id") and card.get("kind") in ("check", "explain") else {}
@@ -286,7 +289,8 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
     # 5. the mock, in the last hours before the exam
     if mp["mock_window"] and not (st["modules"].get(m) or {}).get("mock_seen"):
         st["modules"].setdefault(m, {})["mock_seen"] = t.isoformat(timespec="minutes")
-        return {"kind": "mock", "engine": "study", "module": m, "exam": mp["exam"]}
+        return {"kind": "mock", "engine": "study", "module": m, "exam": mp["exam"],
+                "sheet": m in ("Mathematics A", "Imperative and Functional Programming")}
     # 6. time for timed exam practice
     last25 = t >= bed - dt.timedelta(minutes=35)
     if s.get("since_timed_min", 0) >= sett["block_min"] or (last25 and not s.get("timed_done_late")):
@@ -495,7 +499,10 @@ def _continue_idea(vault: Path, st: dict, s: dict, t: dt.datetime, items_for: li
         cur["phase"], cur["chunk"] = "check", 0
     if cur["phase"] == "check":
         c = _check_card(vault, m, entry, idea, items_for, rec["seen"])
-        if not c:   # nothing to ask: teaching it is all there is
+        if not c and rec["seen"]:   # no new question left: ask one again rather than count it learned unchecked
+            c = _check_card(vault, m, entry, idea, items_for, [])
+        if not c:   # nothing to ask at all: teaching it is all there is (listed by the audit as no_check)
+            rec["nocheck"] = True
             rec["state"] = "learned"
             rec["learned_on"] = _day(t)
             s["current"] = None
@@ -636,8 +643,8 @@ def _timed_start(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, items: 
     sett = planner.settings(vault)["study"]
     taught = {r["topic"] for r in st["ideas"].values() if r["module"] == m and r["state"] in ("taught", "learned", "retired")}
     pool = [i for i in items if set(i.get("concepts", [])) & taught]
-    if not pool:
-        return None
+    if not pool:   # no question bank (IFP): a mixed set from the learned ideas' own checks, across topics
+        return _timed_from_ideas(vault, st, s, t, m)
     pace = cram_flow.pace(vault, m)
     n = min(sett["timed_n"], max(4, int(sett["timed_max_min"] * 60 // max(1, pace))))
     rows = __import__("results").load(vault)
@@ -652,9 +659,45 @@ def _timed_start(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, items: 
     return _timed_next(vault, st, s, t)
 
 
+def _timed_from_ideas(vault: Path, st: dict, s: dict, t: dt.datetime, m: str) -> dict | None:
+    """Ideas already checked, from 2+ topics (most recently checked first, round-robin over topics)."""
+    sett = planner.settings(vault)["study"]
+    done = [(iid, r) for iid, r in st["ideas"].items() if r["module"] == m and r.get("checked")]
+    if len({r["topic"] for _, r in done}) < 2:
+        return None
+    done.sort(key=lambda x: x[1].get("checked", ""), reverse=True)
+    done.sort(key=lambda x: bool(x[1].get("mixed")))   # not yet mixed first (stable: recent first within each)
+    by_topic: dict[str, list] = {}
+    for iid, r in done:
+        by_topic.setdefault(r["topic"], []).append(iid)
+    pick, topics = [], list(by_topic)
+    while len(pick) < sett["timed_n"] and any(by_topic.values()):
+        for tp in topics:
+            if by_topic[tp] and len(pick) < sett["timed_n"]:
+                pick.append((by_topic[tp].pop(0), tp))
+    s["timed"] = {"module": m, "ideas": pick, "qids": [], "i": 0, "right": 0, "pace": cram_flow.pace(vault, m), "mixed": True}
+    return _timed_next(vault, st, s, t)
+
+
 def _timed_next(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict | None:
     tb = s["timed"]
     m = tb["module"]
+    if tb.get("ideas"):   # a mixed set from ideas (no bank)
+        while tb["i"] < len(tb["ideas"]):
+            iid, topic = tb["ideas"][tb["i"]]
+            tb["i"] += 1
+            c = review._fresh_check(vault, m, topic, idea_id=iid)
+            if not c:
+                continue
+            _tick(s, topic)
+            return _serve(c | {"idea": iid}, m, "timed", _head(vault, m, topic, _entry(vault, m, topic), st),
+                          {"iid": iid, "label": f"Mixed quiz {tb['i']}/{len(tb['ideas'])} · no notes", "timed_i": tb["i"],
+                           "timed_n": len(tb["ideas"]), "pace": tb["pace"]})
+        done = tb
+        s["timed"] = None
+        s["since_timed_min"] = 0.0
+        return {"kind": "break", "engine": "study", "offer": True, "until": "",
+                "why": f"Mixed quiz done: {done['right']}/{len(done['ideas'])} right. A 5-minute break now helps it stick."}
     items = {i["id"]: i for i in bank.load(vault, m)}
     while tb["i"] < len(tb["qids"]):
         it = items.get(tb["qids"][tb["i"]])
@@ -888,7 +931,11 @@ def _apply(vault: Path, p: dict, correct: bool, seconds, asked: bool, fb: dict) 
         if role == "timed" and s.get("timed"):
             s["timed"]["right"] += 1 if correct else 0
             if correct and s["timed"].get("mixed"):
-                _mark_mixed(vault, st, m, p, t)
+                r0 = st["ideas"].get(iid)
+                if s["timed"].get("ideas") and r0 is not None and r0.get("checked"):
+                    mastery.mark(r0, "mixed", t)
+                else:
+                    _mark_mixed(vault, st, m, p, t)
         rec = st["ideas"].get(iid)
         if rec is not None:
             rec.pop("grading", None)
