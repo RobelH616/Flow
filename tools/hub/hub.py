@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["flask>=3.0", "python-frontmatter>=1.1", "waitress>=3.0", "fsrs==6.3.2", "pypdf>=4.0", "pypdfium2>=4.30"]
+# dependencies = ["flask>=3.0", "python-frontmatter>=1.1", "waitress>=3.0", "fsrs==6.3.2", "pypdf>=4.0", "pypdfium2>=4.30", "pillow>=10.0"]
 # ///
 """Study Hub: a local web front end for the Uni Vault.
 

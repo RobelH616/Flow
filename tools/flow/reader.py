@@ -161,8 +161,9 @@ def slide_png(vault: Path, path: str, page: int, w: int = 900) -> Path | None:
         return out
     try:
         import pypdfium2 as pdfium
+        import PIL  # noqa: F401  (pypdfium2's to_pil needs it)
     except ImportError:
-        return None
+        return None   # the drawer then falls back to the PDF link
     pdf = pdfium.PdfDocument(str(vault / path))
     try:
         if not 1 <= page <= len(pdf):
