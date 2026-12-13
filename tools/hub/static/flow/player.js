@@ -401,11 +401,29 @@ export function createPlayer(root, shell) {
       el2.innerHTML = `<label>Why is one of the other options wrong? <span class="fl-hint">(optional · Enter to skip)</span><input class="fl-in" type="text" maxlength="200"></label>`;
       card.appendChild(el2);
     }
+    let refl = null;
+    if (fb.reflect && !fb.correct) {   // a misconception or a confident error: their own words, optional
+      refl = document.createElement("div");
+      refl.className = "fl-refl";
+      refl.innerHTML = `<div class="fl-hint">In your own words (optional · leave empty to skip). It goes on your top traps list.</div>
+        <label>What did you think?<input class="fl-in" data-k="thought" maxlength="300" value="${esc(fb.reflect.mine || "")}"></label>
+        <label>Why did it seem right?<input class="fl-in" data-k="because" maxlength="300"></label>
+        <label>What will you check next time?<input class="fl-in" data-k="check" maxlength="300"></label>`;
+      card.appendChild(refl);
+    }
     const act = document.createElement("div");
     act.className = "fl-actions";
     act.innerHTML = `<button class="fl-btn primary">Next <kbd>Enter</kbd></button>`;
     card.appendChild(act);
-    const go = () => { P.enter = null; if (P.readReturn) return P.readReturn(); P.next ? show(P.next) : studyOn() ? studyNext() : null; };
+    const go = () => {
+      P.enter = null;
+      if (refl) {
+        const v = {}; refl.querySelectorAll("input").forEach((i) => { v[i.dataset.k] = i.value.trim(); });
+        const skip = !v.because && !v.check;
+        window.api("/api/flow/reflect", { method: "POST", body: JSON.stringify({ id: fb.reflect.id, skip, ...v }) }).catch(() => {});
+      }
+      if (P.readReturn) return P.readReturn(); P.next ? show(P.next) : studyOn() ? studyNext() : null;
+    };
     act.querySelector("button").onclick = go;
     P.enter = go;
     act.querySelector("button").focus();
@@ -421,12 +439,16 @@ export function createPlayer(root, shell) {
     if (fb.expected && !fb.correct) parts.push(`**Expected:** ${fb.expected}`);
     if (fb.explain) parts.push(fb.explain);
     if (fb.relapse) parts.push("⚠ This mistake had been fixed and has come back.");
+    const why = { misconception: "a wrong idea: next time it's tackled head-on", missing: "not learned yet: it's re-taught in a few cards",
+      procedural: "a method slip: a worked example comes next", slip: "a slip on something you know: one retest tomorrow, no re-teach" };
+    if (!fb.correct && why[fb.mistake_class]) parts.push(`<span class="fl-chip">Why: ${why[fb.mistake_class]}</span>`);
+    if (fb.correct && fb.fragile) parts.push(`<span class="fl-chip">Right, but a guess: it comes back in a day or two.</span>`);
     if (fb.topic_done) parts.push(`<div class="re">\n\n**Topic done: ${fb.topic_done.topic}.**${fb.topic_done.question ? `\n\nThe question from the start: ${fb.topic_done.question}\n\n**Answer:** ${fb.topic_done.answer || ""}` : ""}\n\n</div>`);
     if (!fb.correct && fb.reteach?.length) parts.push(`<div class="re">\n\n**Another way to see it:**\n\n${fb.reteach.map((l) => (fb.reteach.length > 1 ? "- " : "") + l).join("\n")}\n\n${fb.reteach_tag || ""}\n\n</div>`);
     if (fb.over_pace) parts.push(`_Slower than exam pace (${Math.round(fb.pace)} s)._`);
     if (fb.fsrs_grade) parts.push(`_Counted as **${fb.fsrs_grade}** (right/wrong and time)${fb.next_due ? `: next review ${fb.next_due}` : ""}._`);
-    else if (fb.retest) parts.push(fb.correct ? "_Retest recorded. A mistake counts as fixed after right answers on two separate days._" : "_Retest recorded: this one stays on your list._");
-    else if (!fb.correct && shell.mode !== "review") parts.push("_A different question on this comes back in a few cards._");
+    else if (fb.retest) parts.push(fb.correct ? "_Retest recorded. A mistake counts as fixed after right answers on three separate days (two on new questions), the last one answered sure._" : "_Retest recorded: this one stays on your list._");
+    else if (!fb.correct && shell.mode !== "review" && fb.mistake_class !== "slip") parts.push("_A different question on this comes back in a few cards._");
     return parts.join("\n\n");
   }
 

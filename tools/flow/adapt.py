@@ -41,7 +41,9 @@ DELTA_SYSTEM = (
     "Rules: refute each open misconception BEFORE teaching it, quoting what they wrote (\"You wrote -3; but ...\"); "
     "write a one-chunk bridge for a weak prerequisite; never re-teach what CONTEXT shows they already have; use the "
     "lecture's notation; course facts must come from the excerpts (excerpt + quote), type learner = their own words "
-    "only. No prose outside the JSON lines.")
+    "only. CONTEXT.follow_up says why they got it wrong: misconception -> the first chunk refutes their answer "
+    "(slot before_trap); procedural -> a short worked example of the step they got wrong (k example, slot after_claim); "
+    "missing -> a plain re-statement of the idea. No prose outside the JSON lines.")
 
 
 def _words(s: str, n: int) -> str:
@@ -62,8 +64,9 @@ def learner_context(vault: Path, module: str, topic: str, idea: dict, st: dict |
     open_m.sort(key=lambda m: m.get("date", ""), reverse=True)
     # this idea's own mistakes first (by word overlap with the question), then the topic's
     open_m.sort(key=lambda m: -__import__("flow.cards", fromlist=["_overlap"])._overlap(idea, m.get("question", "")))
+    open_m = [m for m in open_m if m.get("class") not in ("slip", "fragile")]
     recent = [{"q": _words(m.get("question", ""), 30), "mine": _words(m.get("mine", ""), 30), "expected": _words(m.get("expected", ""), 30),
-               "id": m.get("id", "")} for m in open_m[:3]]
+               "id": m.get("id", ""), "why": m.get("class", "")} for m in open_m[:3]]
     mcs = []
     for m in open_m:
         slug = m.get("misconception") or ""
@@ -89,7 +92,8 @@ def learner_context(vault: Path, module: str, topic: str, idea: dict, st: dict |
     ctx = {"v": 1, "idea": idea["id"], "topic": topic, "label": _words(idea.get("label", ""), 25),
            "known": {"pretest": pre, "ok": rec.get("ok", 0), "recent": recent},
            "misconceptions": mcs[:3], "prereqs": prereqs[:2], "pace": pace,
-           "struggling": rec.get("halts", 0) >= 1 and rec.get("misses", 0) >= 2}
+           "struggling": rec.get("halts", 0) >= 1 and rec.get("misses", 0) >= 2,
+           "follow_up": recent[0]["why"] if recent else ""}
     while len(json.dumps(ctx)) / 4 > TOKENS:   # trim: reflections/pace first, misconceptions last
         if ctx["prereqs"]:
             ctx["prereqs"].pop()

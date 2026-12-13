@@ -3,10 +3,14 @@
 Records live in Progress/mistakes.json. Each one also keeps the one-line `## Gaps` entry in its concept note (papers
 and the tutor read those).
 
-A mistake is "fixed" only when it has been answered correctly on fresh questions on TWO SEPARATE DAYS, the last at
-least two days after it was made (or last got wrong): getting it right twice in the sitting where it was explained
-shows it was understood, not that it stuck. Until then it is "improving" and comes back for a retest. A fixed mistake
-that turns up again is a relapse: the new record says so and the old one is marked.
+Schema 2 (Study mode, 2026-12-11; every new field is optional): each record has a `class` (learner/classify.py:
+misconception, missing, procedural, slip, fragile) that decides what Flow shows next, a retest `step` on
+STEPS = 0, 1, 3, 7 days (squeezed before the exam) with its `due` date, and closes on evidence:
+  counted retests = correct, not in the same session (`session`), after the last wrong answer
+  fixed: counted retests on 3 separate days, 2 of them on a different question (`iso`), the last answered "sure";
+         4 days for a high-confidence error (`hc`); a slip: 1 later-day correct; fragile: 2 days, the last "sure"
+The same mistake again in the same topic reopens its record (`reopen_count`; twice -> a misconception) instead of
+adding a new one; a fixed one coming back is a relapse. Older records keep their status (`closed_by: legacy`).
 
 Each record also carries a diagnosis: `category` (the kind of error), `pattern` (how it went wrong, from
 learner/patterns.py: the same pattern in two topics is one weakness), `misconception` (a short reusable slug for the
@@ -39,8 +43,10 @@ sys.path.insert(0, str(VAULT / "tools"))
 from cardgate import similar  # noqa: E402
 from learner import patterns  # noqa: E402
 
-FIX_DAYS = 2    # correct retests on this many separate days...
+FIX_DAYS = 2    # (schema 1 only) correct retests on this many separate days...
 FIX_SPAN = 2    # ...the last at least this many days after the mistake (or the last wrong retest)
+STEPS = [0, 1, 3, 7]
+SCHEMA = 2
 
 CATEGORIES = {
     "concept": "misunderstood the idea",
@@ -103,6 +109,31 @@ def _remove_gap(note: Path, line: str):
         note.write_text(t, encoding="utf-8")
 
 
+def counted(m: dict) -> list[dict]:
+    """Correct retests that count towards closing: not in the same session, after the last wrong answer."""
+    run = []
+    for r in m.get("retests", []):
+        if not r.get("correct"):
+            run = []
+        elif not r.get("session"):
+            run.append(r)
+    return run
+
+
+def _sure(r: dict) -> bool:
+    return r.get("confidence", "") in ("", "sure", "high")   # unknown (tutor / CLI) counts as sure
+
+
+def schedule(m: dict, today: dt.date, exam: dt.date | None = None) -> str:
+    """The next retest date for the record's step; intervals shrink when the exam is under 2 weeks away."""
+    d = STEPS[min(m.get("step", 0), len(STEPS) - 1)]
+    if d and exam:
+        left = (exam - today).days
+        d = max(1, round(d * min(1, left / 14)))
+        d = min(d, max(1, left - 1))
+    return (today + dt.timedelta(days=d)).isoformat()
+
+
 def streak(m: dict) -> list[dict]:
     """The correct retests since the mistake was made or last got wrong."""
     run = []
@@ -113,6 +144,23 @@ def streak(m: dict) -> list[dict]:
 
 def status_of(m: dict) -> str:
     """open -> improving -> fixed, from the retest history alone (see the module docstring for the rule)."""
+    if m.get("schema") == SCHEMA:
+        if m.get("closed_by") == "legacy" and not [r for r in m.get("retests", []) if not r.get("correct") and r.get("date", "") > m.get("closed_at", "")]:
+            return "fixed"
+        run = counted(m)
+        if not run:
+            return "open"
+        days = sorted({r["date"] for r in run})
+        cls = m.get("class", "")
+        wrong = [r["date"] for r in m.get("retests", []) if not r.get("correct")]
+        start = max(wrong) if wrong else m["date"]
+        if cls == "slip":
+            return "fixed" if any(d > start for d in days) else "improving"
+        if cls == "fragile":
+            return "fixed" if len(days) >= 2 and _sure(run[-1]) else "improving"
+        need = 4 if m.get("hc") else 3
+        iso = sum(1 for r in run if r.get("iso", True))
+        return "fixed" if len(days) >= need and iso >= 2 and _sure(run[-1]) else "improving"
     run = streak(m)
     if not run:
         return "open"
@@ -124,10 +172,14 @@ def status_of(m: dict) -> str:
 
 
 def retest_due(m: dict, today: dt.date | None = None) -> bool:
-    """Is it time to retest this one? Open: yes (once a day). Improving: two days after the last retest."""
+    """Is it time to retest this one? Schema 2: its `due` date has come (once a day). Older records: open, once a
+    day; improving, two days after the last retest."""
     today = today or dt.date.today()
-    if m["status"] == "fixed":
+    if m["status"] == "fixed" or m.get("my_status") in ("fixed", "ignore"):
         return False
+    if m.get("schema") == SCHEMA and m.get("due"):
+        last = max((r["date"] for r in m.get("retests", []) if not r.get("session")), default="")
+        return m["due"] <= today.isoformat() and last != today.isoformat()
     last = max((r["date"] for r in m.get("retests", [])), default="")
     if m["status"] == "open" or not last:
         return last != today.isoformat()
@@ -151,8 +203,32 @@ def add(vault: Path, concept: str, question: str, mine: str, expected: str, cate
                  (similar(i["question"], question) >= 0.5 or
                   (i["category"] == category and why and similar(i["why"], why) >= 0.4)))]
         relapse = bool(prev) and prev[-1]["status"] == "fixed"
+        day = f"{today or dt.date.today()}"
+        same = [i for i in prev if i["concept"] == concept and i.get("class") != "fragile"
+                and not (misconception and i.get("misconception") and i["misconception"] != misconception)]
+        if same:   # the same mistake again in this topic: reopen its record instead of adding another
+            p = same[-1]
+            was_fixed = p["status"] == "fixed"
+            had_right = bool(counted(p)) or was_fixed
+            p.setdefault("retests", []).append({"date": day, "correct": False, "note": "the same mistake again",
+                                                "confidence": confidence, "mine": mine.strip()[:300]})
+            p["repeats"] = p.get("repeats", 0) + 1
+            if had_right:
+                p["reopen_count"] = p.get("reopen_count", 0) + 1
+            if was_fixed:
+                p["relapse"], p["relapsed"] = True, day
+            p.update(schema=SCHEMA, status="open", step=0, due=day, correct_retests=0, closed_by="", reopened=True)
+            p["hc"] = bool(p.get("hc")) or confidence in ("sure", "high")
+            if misconception and not p.get("misconception"):
+                p["misconception"] = misconception
+            from learner import classify
+            p["class"], p["class_src"] = classify.classify(p, items)
+            save(vault, items)
+            if note and p.get("class") != "fragile":
+                _add_gap(note, gap_line(p))
+            return p
         if relapse:
-            prev[-1]["relapsed"] = f"{today or dt.date.today()}"
+            prev[-1]["relapsed"] = day
         m = {"id": hashlib.sha1(f"{concept}|{question}|{dt.datetime.now()}".encode()).hexdigest()[:10],
              "date": f"{today or dt.date.today()}", "module": module or (note.parent.parent.name if note else ""),
              "concept": concept, "note": note.relative_to(vault).as_posix() if note else "",
@@ -164,6 +240,9 @@ def add(vault: Path, concept: str, question: str, mine: str, expected: str, cate
              "pattern": pattern, "misconception": misconception, "root_concept": root_concept.strip(),
              "working": working.strip()}
         m["pattern"] = m["pattern"] or patterns.guess(m)
+        from learner import classify
+        m.update(schema=SCHEMA, hc=confidence in ("sure", "high"), step=0, due=m["date"])
+        m["class"], m["class_src"] = classify.classify(m, items)
         items.append(m)
         save(vault, items)
     if note:
@@ -187,22 +266,184 @@ def card_miss(vault: Path, note_rel: str, q: str, a: str) -> dict:
                summary=f"flashcard missed: {q}")
 
 
-def result(vault: Path, mid: str, correct: bool, note_text: str = "", today: dt.date | None = None) -> dict:
+def result(vault: Path, mid: str, correct: bool, note_text: str = "", today: dt.date | None = None,
+           confidence: str = "", qkey: str = "", session: bool = False, exam: dt.date | None = None) -> dict:
+    """A retest of a mistake. `session`: re-asked in the same sitting (helps, but doesn't count towards closing);
+    `qkey`: which question it was (a different one from the original and earlier retests counts as `iso`)."""
+    today = today or dt.date.today()
     with _lock:
         items = load(vault)
         m = next(i for i in items if i["id"] == mid)
-        m["retests"].append({"date": f"{today or dt.date.today()}", "correct": correct, "note": note_text})
+        used = {m.get("qkey", "")} | {r.get("qkey", "") for r in m.get("retests", [])}
+        before = m["status"]
+        had_right = bool(counted(m)) or before == "fixed"
+        m["retests"].append({"date": f"{today}", "correct": correct, "note": note_text, "confidence": confidence,
+                             "qkey": qkey, "iso": (qkey not in used) if qkey else True, "session": session})
         m["correct_retests"] = len(streak(m))
+        if m.get("schema") == SCHEMA:
+            if correct and not session:
+                m["step"] = m.get("step", 0) + 1
+            elif not correct:
+                m["step"] = 0
+                if had_right:   # wrong again after progress: reopened; twice -> it's a misconception
+                    m["reopen_count"] = m.get("reopen_count", 0) + 1
+                    if before == "fixed":
+                        m["relapse"], m["relapsed"] = True, f"{today}"
+                    from learner import classify
+                    m["class"], m["class_src"] = classify.classify(m, items)
+            if not session or not correct:
+                m["due"] = schedule(m, today, exam) if correct else f"{today}"
         m["status"] = status_of(m)
+        if m["status"] == "fixed" and before != "fixed":
+            m["closed_by"] = "evidence"
+            m["pre_exam"] = bool(m.get("hc") or m.get("class") == "misconception" or m.get("reopen_count"))
         save(vault, items)
-    if m["status"] == "fixed" and m["note"]:
+    if m["status"] == "fixed" and m["note"] and m.get("class") != "fragile":
         _remove_gap(vault / m["note"], gap_line(m))
+    elif m["status"] != "fixed" and m["note"] and (vault / m["note"]).exists() and m.get("class") != "fragile" and m.get("reopen_count"):
+        _add_gap(vault / m["note"], gap_line(m))
     return m
+
+
+def migrate(vault: Path, today: dt.date | None = None) -> int:
+    """Schema 1 -> 2, idempotent: fixed records stay fixed (closed_by legacy); open ones get a class, a step (their
+    later-day correct retests, max 3) and a due date. Returns how many records changed."""
+    from learner import classify
+    today = today or dt.date.today()
+    n = 0
+    with _lock:
+        items = load(vault)
+        for m in items:
+            if m.get("schema") == SCHEMA:
+                continue
+            n += 1
+            m["schema"] = SCHEMA
+            m["hc"] = m.get("confidence") in ("sure", "high")
+            m["class"], src = classify.classify(m, items)
+            m["class_src"] = "legacy"
+            if m.get("status") == "fixed":
+                m.update(closed_by="legacy", closed_at=f"{today}", step=len(STEPS) - 1, due="")
+                continue
+            later = sorted({r["date"] for r in streak(m) if r["date"] > m["date"]})
+            m["step"] = min(3, len(later))
+            last = max((r["date"] for r in m.get("retests", [])), default=m["date"])
+            m["due"] = schedule(m, dt.date.fromisoformat(last))
+            m["status"] = status_of(m)
+        if n:
+            save(vault, items)
+    return n
+
+
+def annotate(vault: Path, mid: str, idea_state: dict | None = None, **fields) -> dict | None:
+    """Add Flow's context to a record (idea id, question key, the grader's error type...) and classify it again."""
+    from learner import classify
+    with _lock:
+        items = load(vault)
+        m = next((i for i in items if i["id"] == mid), None)
+        if not m:
+            return None
+        m.update({k: v for k, v in fields.items() if v not in (None, "")})
+        if not m.get("reopened") or idea_state is not None:
+            m["class"], m["class_src"] = classify.classify(m, items, idea_state)
+        save(vault, items)
+        return m
+
+
+def fragile(vault: Path, concept: str, question: str, expected: str, module: str = "", confidence: str = "guess",
+            idea: str = "", qkey: str = "", today: dt.date | None = None, exam: dt.date | None = None) -> dict:
+    """Right, but a guess: a light record at step 1 (a retest later), no Gaps line, not counted as a pattern."""
+    today = today or dt.date.today()
+    with _lock:
+        items = load(vault)
+        old = next((i for i in items if i.get("class") == "fragile" and i["concept"] == concept and i["question"] == question.strip()
+                    and i["status"] != "fixed"), None)
+        if old:
+            return old
+        note = concept_note(vault, concept)
+        m = {"id": hashlib.sha1(f"fragile|{concept}|{question}|{dt.datetime.now()}".encode()).hexdigest()[:10],
+             "date": f"{today}", "module": module or (note.parent.parent.name if note else ""), "concept": concept,
+             "note": note.relative_to(vault).as_posix() if note else "", "question": question.strip(),
+             "mine": "(right, but a guess)", "expected": expected.strip(), "category": "recall", "why": "", "followup": "",
+             "source": "Flow (fragile)", "confidence": confidence, "summary": f"right but guessed: {question.strip()[:150]}",
+             "status": "open", "correct_retests": 0, "retests": [], "repeat_of": "", "repeats": 0, "relapse": False,
+             "pattern": "", "misconception": "", "root_concept": "", "working": "", "schema": SCHEMA,
+             "class": "fragile", "class_src": "rule", "hc": False, "step": 1, "idea": idea, "qkey": qkey}
+        m["due"] = schedule(m, today, exam)
+        items.append(m)
+        save(vault, items)
+    return m
+
+
+def reflect(vault: Path, mid: str, thought: str = "", because: str = "", check: str = "", skip: bool = False) -> dict:
+    """The student's own words on why it went wrong (asked after a misconception or a confident error)."""
+    with _lock:
+        items = load(vault)
+        m = next(i for i in items if i["id"] == mid)
+        if skip:
+            m["reflection_skipped"] = True
+        else:
+            m["reflection"] = {"thought": thought.strip()[:300], "because": because.strip()[:300], "check": check.strip()[:300],
+                               "date": f"{dt.date.today()}"}
+        save(vault, items)
+        return m
+
+
+def wants_reflection(m: dict | None) -> bool:
+    return bool(m) and (m.get("class") == "misconception" or bool(m.get("hc"))) and not m.get("reflection") and \
+        (not m.get("reflection_skipped") or m.get("reopened"))
+
+
+def top_traps(vault: Path, module: str | None = None, exam_at: dict | None = None) -> list[dict]:
+    """One row per thing to check in the exam: each reflection's "next time check", each promoted slip trap, each
+    misconception without a reflection. Written to Progress/flow/top_traps.json."""
+    items = [m for m in load(vault) if (not module or m.get("module") == module) and m.get("my_status") != "ignore"]
+    rows: dict[str, dict] = {}
+    for m in items:
+        if m.get("class") == "fragile":
+            continue
+        refl = m.get("reflection") or {}
+        if refl.get("check"):
+            key, check, src = f"r:{m['id']}", refl["check"], "reflection"
+        elif m.get("trap"):
+            key, check, src = f"t:{m['module']}|{m['trap']}", patterns.PATTERNS.get(m["trap"], (m["trap"], ""))[0], "slip"
+        elif m.get("class") == "misconception":
+            key, check, src = f"m:{m.get('misconception') or m['id']}", m.get("why") or m.get("summary", ""), "misconception"
+        else:
+            continue
+        r = rows.setdefault(key, {"id": key, "module": m.get("module", ""), "concepts": [], "check": check[:200], "source": src,
+                                  "misconception": m.get("misconception", ""), "pattern": m.get("pattern", ""), "count": 0,
+                                  "open": 0, "hc": 0, "reopen_count": 0, "last": ""})
+        r["count"] += 1
+        r["open"] += m["status"] != "fixed"
+        r["hc"] += bool(m.get("hc"))
+        r["reopen_count"] += m.get("reopen_count", 0)
+        r["last"] = max(r["last"], m.get("date", ""))
+        if m["concept"] not in r["concepts"]:
+            r["concepts"].append(m["concept"])
+    out = sorted(rows.values(), key=lambda r: (-(r["count"] + 2 * r["hc"]), r["last"]), reverse=False)
+    for r in out:
+        r["notes_sheet"] = bool(r["open"] or r["hc"] or r["reopen_count"])
+        ex = (exam_at or {}).get(r["module"])
+        if ex:
+            e = dt.datetime.fromisoformat(ex)
+            r["review_at"] = [(e - dt.timedelta(hours=48)).isoformat(timespec="minutes"),
+                              (e - dt.timedelta(hours=24)).isoformat(timespec="minutes"), e.replace(hour=7, minute=0).isoformat(timespec="minutes")]
+    f = vault / "Progress" / "flow" / "top_traps.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    return out
+
+
+def export(vault: Path) -> list[dict]:
+    """Flat rows for the Obsidian layer."""
+    keys = ("id", "date", "module", "concept", "class", "status", "misconception", "hc", "reopen_count", "due", "step", "summary")
+    return [{k: m.get(k) for k in keys} for m in load(vault)]
 
 
 def recheck(vault: Path) -> list[dict]:
     """Re-apply the fixed rule to every record. Ones marked fixed under the old rule (two correct retests, even in one
     sitting) go back to "improving" and get their Gaps line back, so they are retested on a later day."""
+    migrate(vault)
     changed = []
     with _lock:
         items = load(vault)

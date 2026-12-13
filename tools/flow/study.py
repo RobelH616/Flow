@@ -23,6 +23,7 @@ from urllib.parse import quote
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
+import mistakes  # noqa: E402
 import note_items  # noqa: E402,F401
 from learner import bank, events, model  # noqa: E402
 
@@ -30,7 +31,7 @@ from . import adapt, cards, cram_flow, explain, ideas, mastery, planner, record,
 
 STATE = "Progress/flow/study.json"
 MODE_FOR = {"pretest": "testout", "check": "learn", "relearn": "review", "review": "review", "timed": "cram", "recap": "review",
-            "prereq": "review", "readcheck": "read"}
+            "prereq": "review", "readcheck": "read", "mistake": "review"}
 EXPECT_S = {"mcq": 30, "written": 60}
 FAST_S = {"mcq": 20, "written": 45}
 REASK = (3, 5)
@@ -322,6 +323,13 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
     warm = [d for d in due if d["kind"] == "relearn" and d.get("yesterday")]
     if warm and today_min < sett["warmup_min"]:
         return _serve_due(vault, st, s, t, warm[0], label="Warm-up")
+    # 8b. mistakes due a retest: every other card until they're done for today
+    mdue = [d for d in due if d["kind"] == "mistake"]
+    if mdue and (s.get("n", 0) % 2 == 0 or past_stop or (acc is not None and acc < sett["band"][0])):
+        for d in mdue[:3]:
+            c = _serve_due(vault, st, s, t, d)
+            if c:
+                return c
     # 9. reviews mixed in
     if due and (s.get("n", 0) % sett["review_every"] == sett["review_every"] - 1 or (acc is not None and acc < sett["band"][0]) or past_stop):
         c = _serve_due(vault, st, s, t, due[0])
@@ -496,7 +504,7 @@ def _continue_idea(vault: Path, st: dict, s: dict, t: dt.datetime, items_for: li
         rec["seen"].append(c["key"])
         _tick(s, topic)
         return _serve(c, m, "check", head, {"iid": idea["id"], "label": "Check" if not cur.get("reteach") else "Check again",
-                                            "retest_of": cur.get("mistake", "")})
+                                            "retest_of": cur.get("mistake", ""), "retest_session": True})
     s["current"] = None
     return None
 
@@ -553,6 +561,14 @@ def _due(vault: Path, st: dict, s: dict, t: dt.datetime, plan: dict) -> list[dic
     yday = (planner.study_day(t) - dt.timedelta(days=1)).isoformat()
     out = [{"kind": "prereq", "iid": iid} for iid in s.get("prereq", [])]
     mods = set(plan["modules"])
+    try:   # mistakes due a retest (0/1/3/7 days): before anything else that's due
+        done = set(s.get("mistakes_done", []))
+        for x in mistakes.load(vault):
+            if x.get("module") in mods and x["id"] not in done and mistakes.retest_due(x, planner.study_day(t)):
+                out.append({"kind": "mistake", "mid": x["id"], "module": x["module"], "topic": x["concept"],
+                            "iid": x.get("idea", ""), "mistake": x})
+    except Exception as e:
+        print("flow: mistakes due:", e)
     for iid, r in st["ideas"].items():
         if r["module"] not in mods or r["state"] != "learned":
             continue
@@ -567,9 +583,9 @@ def _due(vault: Path, st: dict, s: dict, t: dt.datetime, plan: dict) -> list[dic
                 out.append({"kind": "idea", "iid": d["idea"], "module": d["module"], "topic": d["topic"], "item": d})
     except Exception:
         pass
-    # never two similar ones back to back
+    # never two similar ones back to back (mistakes stay first)
     last = s.get("last_topic", "")
-    out.sort(key=lambda d: (d.get("topic") == last))
+    out.sort(key=lambda d: (d["kind"] != "mistake", d.get("topic") == last))
     return out
 
 
@@ -583,6 +599,18 @@ def _serve_due(vault: Path, st: dict, s: dict, t: dt.datetime, d: dict, label: s
                         "full": True, "reteach": True}
         return _continue_idea(vault, st, s, t, bank.load(vault, rec["module"]))
     m, topic = d["module"], d["topic"]
+    if d["kind"] == "mistake":
+        x = d["mistake"]
+        s.setdefault("mistakes_done", []).append(x["id"])
+        c = review._fresh_check(vault, m, topic, idea_id=x.get("idea") or None, avoid_stem=x.get("question", ""))
+        if not c:
+            return None
+        _tick(s, topic)
+        label = {"misconception": "Your mistake from before, again", "slip": "A slip from before",
+                 "fragile": "You guessed this one", "procedural": "Your mistake from before, again"}.get(x.get("class", ""), "Your mistake from before")
+        return _serve(c | {"review_kind": "mistake"}, m, "mistake", _head(vault, m, topic, _entry(vault, m, topic), st),
+                      {"iid": x.get("idea", ""), "label": label, "retest_of": x["id"], "why": x.get("summary", ""),
+                       "mistake_class": x.get("class", "")})
     c = review._fresh_check(vault, m, topic, idea_id=d["iid"])
     if not c:
         if d["kind"] == "relearn":   # nothing to ask: count today's relearn as done
@@ -724,11 +752,11 @@ def answer(vault: Path, card_id: str, p: dict, given, seconds=None, confidence: 
     m = p["module"]
     role = p.get("role", "check")
     mode = MODE_FOR.get(role, "learn")
-    add_mistake = role != "pretest"
+    add_mistake = role not in ("pretest", "mistake")   # a mistake retest updates its own record
     p["confidence"] = confidence
     if p["type"] == "mcq":
         r = record.mcq(vault, m, p["qid"], given, mode, asked, confidence, seconds, p.get("retest_of", ""),
-                       add_mistake=add_mistake)
+                       add_mistake=add_mistake, retest_session=bool(p.get("retest_session")))
         fb = {"correct": r["correct"], "answer": r["answer"], "explain": r["explain"], "diagnosis": r.get("diagnosis", ""),
               "source": r.get("source", {}), "relapse": r.get("relapse", False), "mistake": r.get("mistake", "")}
         if role in ("relearn", "review"):
@@ -753,7 +781,8 @@ def answer(vault: Path, card_id: str, p: dict, given, seconds=None, confidence: 
             return
         correct = g["score"] == g["of"]
         rec = record.written(vault, m, p, given, g, mode, asked, confidence, seconds, p.get("retest_of", ""),
-                             log_row=role not in ("relearn", "review"), add_mistake=add_mistake)
+                             log_row=role not in ("relearn", "review"), add_mistake=add_mistake,
+                             retest_session=bool(p.get("retest_session")))
         fb = {"status": "done", "correct": correct, "score": g["score"], "of": g["of"], "expected": p.get("expected", ""),
               "feedback": g["feedback"], "missing": g["missing"], "diagnosis": g.get("misconception", ""),
               "mistake": (rec["mistake"] or {}).get("id", "")}
@@ -879,6 +908,13 @@ def _apply(vault: Path, p: dict, correct: bool, seconds, asked: bool, fb: dict) 
                     mastery.decay(rec)
                     rec["state"], rec["ok"] = "taught", 0
                     _missed(vault, st, s, rec, iid, m, fb, False)
+        if role == "mistake" and rec is not None:
+            if correct:
+                mastery.mark(rec, "retained", t) if rec.get("checked") else None
+            else:
+                mastery.decay(rec)
+                fb = fb | {"mistake": p.get("retest_of", "")}
+                _missed(vault, st, s, rec, iid, m, fb, False)
         # fatigue: slower than usual, or 3 of the last 5 wrong
         rt = s.get("rt", [])[-6:]
         tough = [x for x in s.get("recent", [])[-5:]]
@@ -889,7 +925,24 @@ def _apply(vault: Path, p: dict, correct: bool, seconds, asked: bool, fb: dict) 
             s["rt"], s["baseline"] = [], None
         save(vault, st)
         _sync(vault, st)
-    if not correct and iid and role != "pretest":
+    mid = fb.get("mistake") or (p.get("retest_of") if role == "mistake" else "")
+    if mid:
+        x = next((i for i in mistakes.load(vault) if i["id"] == mid), None)
+        if x:
+            out["mistake_class"] = x.get("class", "")
+            out["retest"] = role == "mistake"
+            if not correct and mistakes.wants_reflection(x):
+                out["reflect"] = {"id": mid, "mine": (x.get("mine") or "")[:200]}
+    if correct and p.get("confidence") == "guess" and role not in ("pretest",) and p.get("topic"):
+        try:   # right, but a guess: a light retest later (no Gaps line)
+            e = planner.exam_dt(vault, m)
+            mistakes.fragile(vault, p["topic"], p.get("prompt") or p.get("question", ""), p.get("expected", "") or str(fb.get("answer", "")),
+                             module=m, idea=iid, qkey=p.get("qid") or p.get("key", ""), today=planner.study_day(planner.now()),
+                             exam=e.date() if e else None)
+            out["fragile"] = True
+        except Exception as e:
+            print("flow: fragile:", e)
+    if not correct and iid and role != "pretest" and out.get("mistake_class") != "slip":
         entry = _entry(vault, m, p["topic"])
         idea = _idea(entry, iid) if entry else None
         if entry and idea:
@@ -910,6 +963,28 @@ def _apply(vault: Path, p: dict, correct: bool, seconds, asked: bool, fb: dict) 
 
 
 def _missed(vault: Path, st: dict, s: dict, rec: dict, iid: str, m: str, fb: dict, same: bool):
+    """A wrong answer on an idea. Why it went wrong (mistakes.json `class`) decides what comes next: a slip is only
+    noted (a retest tomorrow); a misconception, a gap or a method error gets a re-teach 3-5 cards later, written
+    for that kind of error (adapt.DELTA_SYSTEM), then a different question."""
+    mid = fb.get("mistake", "")
+    cls = ""
+    if mid:
+        try:
+            x = mistakes.annotate(vault, mid, idea_state=rec, idea=iid)
+            cls = (x or {}).get("class", "")
+            if cls == "slip" and x:   # retest tomorrow, not today
+                x2 = mistakes.load(vault)
+                for i in x2:
+                    if i["id"] == mid:
+                        i["due"] = (planner.study_day(planner.now()) + dt.timedelta(days=1)).isoformat()
+                mistakes.save(vault, x2)
+        except Exception as e:
+            print("flow: classify:", e)
+    if cls == "slip" and rec.get("state") != "new":
+        rec["misses"] = rec.get("misses", 0) + 1
+        if same:
+            s["current"] = None
+        return
     rec["ok"] = 0
     rec["halts"] = rec.get("halts", 0) + 1
     rec["misses"] = rec.get("misses", 0) + 1

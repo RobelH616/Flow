@@ -48,24 +48,31 @@ def test_unrelated_mistake_same_category_is_not_a_repeat(tmp_path):
     assert other["repeats"] == 0
 
 
-def test_correct_retests_on_two_separate_days_fix_it_and_remove_the_gap(tmp_path):
+def test_correct_retests_on_three_separate_days_two_isomorphs_fix_it_and_remove_the_gap(tmp_path):
     n = vault(tmp_path)
     m = mistakes.add(tmp_path, "Two's Complement", "Negate 0101", "1010", "1011", "method", why="forgot to add 1", today=D0)
-    assert mistakes.result(tmp_path, m["id"], True, today=day(1))["status"] == "improving"
-    assert mistakes.result(tmp_path, m["id"], True, today=day(3))["status"] == "fixed"
+    assert m["class"] == "procedural" and m["due"] == str(D0)
+    assert mistakes.result(tmp_path, m["id"], True, today=D0, qkey="q2")["status"] == "improving"
+    assert mistakes.result(tmp_path, m["id"], True, today=day(1), qkey="q3")["status"] == "improving"
+    got = mistakes.result(tmp_path, m["id"], True, today=day(4), qkey="q3", confidence="unsure")
+    assert got["status"] == "improving"                             # the last one has to be answered "sure"
+    assert mistakes.result(tmp_path, m["id"], True, today=day(8), qkey="q4", confidence="sure")["status"] == "fixed"
     assert m["summary"] not in n.read_text(encoding="utf-8")
     assert "## Gaps\n-\n" in n.read_text(encoding="utf-8")
 
 
-def test_right_twice_in_the_same_sitting_is_not_fixed(tmp_path):
+def test_in_session_re_asks_dont_count_and_steps_follow_0_1_3_7(tmp_path):
     n = vault(tmp_path)
     m = mistakes.add(tmp_path, "Two's Complement", "Negate 0101", "1010", "1011", "method", today=D0)
-    mistakes.result(tmp_path, m["id"], True, today=D0)
-    got = mistakes.result(tmp_path, m["id"], True, today=D0)
-    assert got["status"] == "improving" and got["correct_retests"] == 2
+    got = mistakes.result(tmp_path, m["id"], True, today=D0, session=True)
+    assert got["status"] == "open" and got["step"] == 0 and mistakes.retest_due(got, D0)
+    got = mistakes.result(tmp_path, m["id"], True, today=D0, qkey="q2")
+    assert got["step"] == 1 and got["due"] == str(day(1)) and not mistakes.retest_due(got, D0)
+    got = mistakes.result(tmp_path, m["id"], True, today=day(1), qkey="q3")
+    assert got["due"] == str(day(4)) and mistakes.retest_due(got, day(4))
     assert m["summary"] in n.read_text(encoding="utf-8")
-    assert not mistakes.retest_due(got, D0) and not mistakes.retest_due(got, day(1)) and mistakes.retest_due(got, day(2))
-    assert mistakes.result(tmp_path, m["id"], True, today=day(2))["status"] == "fixed"
+    ex = mistakes.result(tmp_path, m["id"], True, today=day(4), exam=day(9))   # 7 days squeezed before the exam
+    assert ex["due"] == str(day(6))                                  # 7 x 5/14 days left -> 2
 
 
 def test_wrong_retest_resets_progress(tmp_path):
@@ -73,10 +80,10 @@ def test_wrong_retest_resets_progress(tmp_path):
     m = mistakes.add(tmp_path, "Two's Complement", "Negate 0101", "1010", "1011", "method", today=D0)
     mistakes.result(tmp_path, m["id"], True, today=day(1))
     got = mistakes.result(tmp_path, m["id"], False, today=day(3))
-    assert got["status"] == "open" and got["correct_retests"] == 0
-    mistakes.result(tmp_path, m["id"], True, today=day(4))          # the two days now count from the wrong retest
-    assert mistakes.result(tmp_path, m["id"], True, today=day(4))["status"] == "improving"
-    assert mistakes.result(tmp_path, m["id"], True, today=day(5))["status"] == "fixed"
+    assert got["status"] == "open" and got["correct_retests"] == 0 and got["step"] == 0 and got["reopen_count"] == 1
+    for d, q in ((4, "a"), (5, "b")):                               # the days now count from the wrong retest
+        assert mistakes.result(tmp_path, m["id"], True, today=day(d), qkey=q)["status"] == "improving"
+    assert mistakes.result(tmp_path, m["id"], True, today=day(6), qkey="c")["status"] == "fixed"
 
 
 def test_recheck_reopens_mistakes_fixed_in_one_sitting(tmp_path):
@@ -98,8 +105,9 @@ def test_same_misconception_in_another_topic_is_a_repeat_and_a_fixed_one_coming_
     a = mistakes.add(tmp_path, "Two's Complement", "Is 0111+0001 an overflow?", "No", "Yes", "concept",
                      why="used the carry-out", misconception="Carry-out means overflow", today=D0)
     assert a["misconception"] == "carry-out-means-overflow" and not a["relapse"]
-    mistakes.result(tmp_path, a["id"], True, today=day(1))
-    mistakes.result(tmp_path, a["id"], True, today=day(3))
+    for d, q in ((1, "a"), (3, "b"), (6, "c")):
+        mistakes.result(tmp_path, a["id"], True, today=day(d), qkey=q)
+    assert mistakes.load(tmp_path)[0]["status"] == "fixed"
     b = mistakes.add(tmp_path, "Overflow", "When does unsigned addition overflow vs signed?", "same rule", "different rules",
                      "concept", misconception="carry-out-means-overflow", today=day(9))
     assert b["repeats"] == 1 and b["relapse"] and mistakes.load(tmp_path)[0]["relapsed"] == str(day(9))
@@ -129,3 +137,42 @@ def test_make_card_appends_one_line(tmp_path):
     mistakes.make_card(tmp_path, m["id"])
     mistakes.make_card(tmp_path, m["id"])
     assert n.read_text(encoding="utf-8").count("Negate 0101 in 4-bit two's complement::1011") == 1
+
+
+def test_classes_reopen_fragile_and_migration(tmp_path):
+    from learner import classify
+    n = vault(tmp_path)
+    blank = mistakes.add(tmp_path, "Two's Complement", "Range of 4-bit?", "", "-8..7", "recall", today=D0)
+    assert blank["class"] == "missing"
+    sure = mistakes.add(tmp_path, "Two's Complement", "Is 0111+0001 an overflow?", "No", "Yes", "concept",
+                        why="used the carry-out", misconception="carry-out-means-overflow", confidence="sure", today=D0)
+    assert sure["class"] == "misconception" and sure["hc"] and mistakes.wants_reflection(sure)
+    # the same mistake again in this topic reopens it; after progress twice -> a misconception
+    m = mistakes.add(tmp_path, "Two's Complement", "Negate 0101", "1010", "1011", "method", why="forgot to add 1", today=D0)
+    mistakes.result(tmp_path, m["id"], True, today=day(1), qkey="x")
+    again = mistakes.add(tmp_path, "Two's Complement", "Negate 0101", "1010", "1011", "method", why="forgot to add 1", today=day(2))
+    assert again["id"] == m["id"] and again["reopen_count"] == 1 and again["class"] == "procedural"
+    mistakes.result(tmp_path, m["id"], True, today=day(3), qkey="y")
+    third = mistakes.result(tmp_path, m["id"], False, today=day(4))
+    assert third["reopen_count"] == 2 and third["class"] == "misconception"
+    assert len(mistakes.load(tmp_path)) == 3
+    # a slip on something shown known
+    assert classify.classify({"category": "calculation", "mine": "7", "date": str(day(5))}, [],
+                             {"state": "taught", "checked": str(day(1)), "ok": 2})[0] == "slip"
+    # fragile: no Gaps line, not a pattern; closes on 2 days, the last sure
+    f = mistakes.fragile(tmp_path, "Two's Complement", "Negate 0011", "1101", today=D0)
+    assert f["step"] == 1 and f["due"] == str(day(1)) and f["summary"] not in n.read_text(encoding="utf-8")
+    mistakes.result(tmp_path, f["id"], True, today=day(1), confidence="sure")
+    assert mistakes.result(tmp_path, f["id"], True, today=day(3), confidence="sure")["status"] == "fixed"
+    # schema 1 records migrate once; a fixed one stays fixed
+    items = mistakes.load(tmp_path)
+    for i in items:
+        for k in ("schema", "class", "step", "due"):
+            i.pop(k, None)
+    items[0]["status"] = "fixed"
+    mistakes.save(tmp_path, items)
+    assert mistakes.migrate(tmp_path, today=day(6)) == 4 and mistakes.migrate(tmp_path) == 0
+    after = mistakes.load(tmp_path)
+    assert after[0]["status"] == "fixed" and after[0]["closed_by"] == "legacy" and all(i["class"] for i in after)
+    rows = mistakes.top_traps(tmp_path, exam_at={"CA": "2026-12-17T09:00"})
+    assert rows and rows[0]["review_at"][0] == "2026-12-15T09:00"

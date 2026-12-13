@@ -539,3 +539,44 @@ def test_pretest_right_fast_skips_basics_but_still_checks(tmp_path):
     ctx = {"known": {"pretest": "right_fast", "recent": []}, "misconceptions": [], "struggling": False}
     plan = adapt.adapt_plan([{"k": "claim"}, {"k": "example"}, {"k": "trap"}], ctx)
     assert plan["skip"] == [0, 1]
+
+
+# ---------------------------------------------------------------- 8d: mistakes drive the queue
+def test_a_due_mistake_comes_first_and_its_retest_counts(tmp_path):
+    v = vault(tmp_path)
+    x = mistakes.add(v, A, "What does [^a] match?", "the start of the line", "any one character except a", "concept",
+                     why="negation inside brackets", source="Flow (learn)", module=M, today=dt.date(2026, 12, 10))
+    c = study.next_card(v)
+    assert c["kind"] == "check" and c["role"] == "mistake" and "mistake" in c["label"].lower()
+    r = session.answer(v, M, c["card_id"], tf.right_answer(c), seconds=8, confidence="sure")
+    got = next(i for i in mistakes.load(v) if i["id"] == x["id"])
+    assert got["retests"][-1]["correct"] and not got["retests"][-1]["session"] and got["step"] == 1
+    assert got["due"] == "2026-12-12" and got["status"] == "improving"
+    assert r["next"].get("role") != "mistake"                        # done for today
+
+
+def test_miss_is_classified_and_a_guess_that_is_right_is_fragile(tmp_path):
+    v = vault(tmp_path)
+    c = study.next_card(v)
+    state = {}
+
+    def ans(card):
+        if card.get("role") == "check" and not state:
+            state["iid"] = card["iid"]
+            return "A" if card["type"] == "mcq" else ""
+        return tf.right_answer(card)
+    session.GRADER = lambda card, a: tf.fake_grader(0 if not a else 2)(card, a)
+    walk(v, c, answer=ans, limit=40, stop=lambda card: card.get("kind") == "explain" and card.get("reteach"))
+    ms = [m for m in mistakes.load(v) if m.get("schema") == 2]
+    assert ms and ms[0]["class"] in mistakes_classes() and ms[0].get("idea") == state["iid"]
+    # right, but a guess
+    c = study.next_card(v)
+    while c["kind"] != "check":
+        c = study.advance(v, c.get("card_id", ""), 20)
+    r = session.answer(v, M, c["card_id"], tf.right_answer(c), seconds=8, confidence="guess")
+    assert r["feedback"].get("fragile") and any(m["class"] == "fragile" for m in mistakes.load(v))
+
+
+def mistakes_classes():
+    from learner import classify
+    return classify.CLASSES

@@ -40,18 +40,18 @@ def how(mode: str, asked: bool) -> tuple[str, str, str]:
 
 
 def mcq(vault: Path, module: str, qid: str, choice: str, mode: str, asked: bool = False, confidence: str = "",
-        seconds: float | None = None, retest_of: str = "", add_mistake: bool = True) -> dict:
+        seconds: float | None = None, retest_of: str = "", add_mistake: bool = True, retest_session: bool = False) -> dict:
     source, recall, check = how(mode, asked)
     r = bank.mark(vault, module, qid, choice, confidence, seconds, source, recall=recall, check=check,
                   mistake_source=f"Flow ({mode})", add_mistake=add_mistake)
     if retest_of:
-        _retest(vault, retest_of, r["correct"])
+        _retest(vault, retest_of, r["correct"], confidence, qid, retest_session or asked, module)
     return r
 
 
 def written(vault: Path, module: str, card: dict, answer: str, g: dict, mode: str, asked: bool = False,
             confidence: str = "", seconds: float | None = None, retest_of: str = "", log_row: bool = True,
-            add_mistake: bool = True) -> dict:
+            add_mistake: bool = True, retest_session: bool = False) -> dict:
     """Log a graded written answer (g from grade.grade_written). Returns {row, mistake}.
     log_row=False: the answer's evidence goes in another log (a Flow idea review), so no results.jsonl row."""
     source, recall, check = how(mode, asked)
@@ -69,12 +69,23 @@ def written(vault: Path, module: str, card: dict, answer: str, g: dict, mode: st
                          why=g.get("missing", ""), source=f"Flow ({mode})", module=module, confidence=confidence,
                          misconception=g.get("misconception", ""))
     if retest_of:
-        _retest(vault, retest_of, g["score"] == g["of"])
+        _retest(vault, retest_of, g["score"] == g["of"], confidence, card.get("key") or card.get("prompt", "")[:80],
+                retest_session or asked, module)
     return {"row": row, "mistake": m}
 
 
-def _retest(vault: Path, mid: str, correct: bool):
+def _retest(vault: Path, mid: str, correct: bool, confidence: str = "", qkey: str = "", session: bool = False,
+            module: str = ""):
+    """A retest of a mistake. `session`: re-asked in the sitting it was explained, or with Ask open (it helps, but
+    doesn't count towards closing it)."""
+    exam = None
     try:
-        mistakes.result(vault, mid, correct, "Flow re-ask")
+        from . import planner
+        e = planner.exam_dt(vault, module) if module else None
+        exam = e.date() if e else None
+    except Exception:
+        pass
+    try:
+        mistakes.result(vault, mid, correct, "Flow re-ask", confidence=confidence, qkey=qkey, session=session, exam=exam)
     except StopIteration:   # the mistake was removed meanwhile
         pass

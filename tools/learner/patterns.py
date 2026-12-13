@@ -68,7 +68,7 @@ def recurring(vault: Path, items: list[dict] | None = None) -> list[dict]:
     groups: dict[str, list[dict]] = {}
     for m in (_load(vault) if items is None else items):
         p = pattern_of(m)
-        if p and m.get("source") != "flashcards":
+        if p and m.get("source") != "flashcards" and m.get("class") != "fragile":
             groups.setdefault(p, []).append(m)
     out = []
     for p, ms in groups.items():
@@ -87,7 +87,7 @@ def catalogue(vault: Path, items: list[dict] | None = None) -> dict[str, dict]:
     out: dict[str, dict] = {}
     for m in (_load(vault) if items is None else items):
         s = m.get("misconception", "")
-        if not s:
+        if not s or m.get("class") == "fragile":
             continue
         c = out.setdefault(s, {"statement": "", "count": 0, "open": 0, "topics": [], "modules": [], "first": m.get("date", ""), "last": ""})
         c["count"] += 1

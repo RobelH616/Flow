@@ -257,3 +257,6 @@ body.flow-on .fl-askbox .msg { color: var(--f-text); }
 .fl-findbox .fl-in { width: 100%; } .fl-findres { max-height: 52vh; overflow: auto; margin: 8px 0; }
 .fl-findres a { display: block; padding: 6px 8px; border-radius: 6px; color: inherit; text-decoration: none; }
 .fl-findres a.on, .fl-findres a:hover { background: color-mix(in srgb, var(--f-accent) 14%, transparent); }
+
+.fl-refl { display: grid; gap: 6px; margin-top: 10px; padding: 10px; border: 1px dashed var(--line, #8884); border-radius: 8px; }
+.fl-refl label { display: grid; gap: 2px; font-size: .9em; }

@@ -4624,6 +4624,25 @@ def api_flow_read_check():
     return jsonify(reader.read_check(VAULT, str(b.get("module", "")), str(b.get("topic", "")), str(b.get("idea", ""))))
 
 
+@app.post("/api/flow/reflect")
+def api_flow_reflect():
+    """The student's own words on a misconception or a confident error (optional): saved on the mistake record."""
+    import mistakes
+    b = request.get_json(force=True) or {}
+    try:
+        m = mistakes.reflect(VAULT, str(b.get("id", "")), str(b.get("thought", "")), str(b.get("because", "")),
+                             str(b.get("check", "")), skip=bool(b.get("skip")))
+    except StopIteration:
+        return jsonify({"error": "no such mistake"}), 404
+    try:
+        mistakes.top_traps(VAULT, exam_at={k: (v.isoformat(timespec="minutes") if v else "") for k, v in
+                                           ((mm, __import__("flow.planner", fromlist=["exam_dt"]).exam_dt(VAULT, mm))
+                                            for mm in {m.get("module", "")}) if v})
+    except Exception as e:
+        print("top traps:", e)
+    return jsonify({"ok": True, "id": m["id"]})
+
+
 @app.get("/api/flow/source")
 def api_flow_source():
     """The Source drawer: an idea's exact lines in the note (highlighted) and the slide pages it came from."""
