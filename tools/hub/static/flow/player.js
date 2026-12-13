@@ -100,6 +100,7 @@ export function createPlayer(root, shell) {
     if (k === "explain") return drawExplain(el, card);
     if (k === "break") return drawBreak(el, card);
     if (k === "topic-done") return drawTopicDone(el, card);
+    if (k === "endquiz-done") return drawEndQuiz(el, card);
     if (k === "mock") return drawMock(el, card);
     if (k === "study-done") return drawStudyDone(el, card);
     if (k === "cl-done") return drawClDone(el, card);
@@ -686,6 +687,13 @@ export function createPlayer(root, shell) {
     const act = async (a) => { P.enter = null; safeShow(() => post("/api/flow/study/break", { action: a })); };
     el.querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => act(b.dataset.go)));
     P.enter = () => act(c.offer ? "start" : "end");
+  }
+  function drawEndQuiz(el, c) {
+    el.innerHTML = kindLine("End-of-topic quiz", `<span class="pill">${esc(MOD_SHORT(c.module))}</span>`) + `<div class="fl-big">${esc(c.topic)}</div>
+      <div class="fl-body"><b>${esc(c.text)}</b></div>
+      <div class="fl-actions"><button class="fl-btn primary">Continue <kbd>Enter</kbd></button></div>`;
+    const go = () => { P.enter = null; studyNext(); };
+    el.querySelector(".fl-btn").onclick = go; P.enter = go;
   }
   function drawTopicDone(el, c) {   // a pinned topic is finished: never drift into another one silently
     el.innerHTML = kindLine("Topic done", `<span class="pill">${esc(MOD_SHORT(c.module))}</span>`) + `<div class="fl-big">${esc(c.topic)}: done</div>

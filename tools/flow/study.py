@@ -207,11 +207,12 @@ def chunks_for(vault: Path, m: str, entry: dict, idea: dict) -> tuple[list[dict]
     return out, gen
 
 
-def _pretest_card(vault: Path, m: str, entry: dict, idea: dict, items: list[dict], seen: list[str]) -> dict | None:
+def _pretest_card(vault: Path, m: str, entry: dict, idea: dict, items: list[dict], seen: list[str],
+                  asked: list[str] | None = None) -> dict | None:
     """One non-lecturer bank MCQ or an instantly-marked typed check, if the idea has one (lecturer questions are kept
     for timed blocks)."""
     for c in cards.checks_for(vault, m, entry, idea, items):
-        if c["key"] in seen:
+        if c["key"] in seen or (asked is not None and _dup(_stem(c), asked)):
             continue
         if c["type"] == "mcq" and c.get("origin") != "lecturer":
             return c
@@ -220,8 +221,27 @@ def _pretest_card(vault: Path, m: str, entry: dict, idea: dict, items: list[dict
     return None
 
 
-def _check_card(vault: Path, m: str, entry: dict, idea: dict, items: list[dict], seen: list[str]) -> dict | None:
-    pool = [c for c in cards.checks_for(vault, m, entry, idea, items) if c["key"] not in seen]
+def _stem(c: dict) -> str:
+    """What a check asks, normalised: two checks with the same (or a ≥80% similar) stem are the same question."""
+    import re
+    q = " ".join(str(x) for x in (c.get("prompt"), c.get("text"), (c.get("public") or {}).get("stem"), c.get("stem")) if x)
+    return re.sub(r"\s+", " ", q or c.get("key", "")).strip().lower()[:400]
+
+
+def _dup(stem: str, asked: list[str]) -> bool:
+    import difflib
+    return any(stem == a or difflib.SequenceMatcher(None, stem, a).ratio() >= 0.8 for a in asked)
+
+
+def _asked(s: dict, topic: str) -> list[str]:
+    """Stems already asked in this topic today: never asked again (a miss is re-asked with a DIFFERENT question)."""
+    return s.setdefault("asked_q", {}).setdefault(topic, [])
+
+
+def _check_card(vault: Path, m: str, entry: dict, idea: dict, items: list[dict], seen: list[str],
+                asked: list[str] | None = None) -> dict | None:
+    pool = [c for c in cards.checks_for(vault, m, entry, idea, items) if c["key"] not in seen
+            and not (asked is not None and _dup(_stem(c), asked))]
     return pool[0] if pool else None
 
 
@@ -399,6 +419,10 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
         if past_stop:
             return {"kind": "study-done", "engine": "study", "module": m,
                     "why": "New learning has stopped for this exam: reviews and timed practice only, and nothing is due right now."}
+    # 10b. the end-of-topic quiz: once every idea of the topic has been taught
+    c = _endquiz(vault, st, s, t, m, scope, items)
+    if c:
+        return c
     # 11. the best idea on the frontier (a topic pinned from the Topics drawer goes first)
     ranked = planner.rank_ideas(vault, m, t)
     pin = s.get("pin")
@@ -426,7 +450,7 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
                                   {"iid": want, "label": "Check: the section you picked"})
     for r in ranked:
         rec = st["ideas"].get(r["iid"]) or {}
-        if rec.get("state") in planner.LEARNED or any(q["iid"] == r["iid"] for q in s.get("requeue", [])):
+        if rec.get("state") in planner.LEARNED or rec.get("await_check") or any(q["iid"] == r["iid"] for q in s.get("requeue", [])):
             continue
         if rec.get("grading"):
             continue
@@ -487,6 +511,54 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
     return {"kind": "study-done", "engine": "study", "module": m, "why": "Nothing on the frontier right now."}
 
 
+ENDQUIZ_MAX = 10
+
+
+def _endquiz(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, scope, items: list[dict]) -> dict | None:
+    """A mixed quiz when a topic's last idea has been taught: every examinable idea once (max 10; misses, slow ones and
+    unchecked ones first), new questions only, shuffled. Right = checked; wrong = a normal miss (re-asked differently)."""
+    q = s.get("endquiz")
+    if not q:
+        topic = scope["topic"] if scope != "auto" and "topic" in scope else s.get("last_topic", "")
+        entry = _entry(vault, m, topic) if topic else None
+        key = f"{m}|{topic}"
+        if not entry or (st.setdefault("topics", {}).get(key) or {}).get("endquiz") == _day(t):
+            return None
+        exam = [i for i in entry["ideas"] if not i.get("nonexam")]
+        recs = {i["id"]: st["ideas"].get(i["id"]) or {} for i in exam}
+        if len(exam) < 2 or any(r.get("state", "new") in ("new", "pretested") for r in recs.values()) \
+                or (s.get("current") or {}).get("topic") == topic or any(r["topic"] == topic for r in s.get("requeue", [])):
+            return None
+        order = sorted(exam, key=lambda i: (not recs[i["id"]].get("await_check"), -(recs[i["id"]].get("misses") or 0),
+                                            -(recs[i["id"]].get("min") or 0)))[:ENDQUIZ_MAX]
+        RNG.shuffle(order)
+        q = s["endquiz"] = {"module": m, "topic": topic, "ids": [i["id"] for i in order], "i": 0, "right": 0, "n": 0, "wrong": []}
+    entry = _entry(vault, q["module"], q["topic"])
+    while entry and q["i"] < len(q["ids"]):
+        iid = q["ids"][q["i"]]
+        q["i"] += 1
+        idea = _idea(entry, iid)
+        rec = st["ideas"].setdefault(iid, _idea_rec(q["module"], q["topic"]))
+        c = _check_card(vault, q["module"], entry, idea, bank.load(vault, q["module"]), rec.setdefault("seen", []), _asked(s, q["topic"])) if idea else None
+        if not c:
+            if rec.get("await_check"):   # nothing fresh to ask at all: taught is all there is (the audit lists it)
+                rec.update(await_check=False, nocheck=True, state="learned", learned_on=_day(t))
+            continue
+        rec["seen"].append(c["key"])
+        _asked(s, q["topic"]).append(_stem(c))
+        q["n"] += 1
+        _tick(s, q["topic"])
+        return _serve(c, q["module"], "endquiz", _head(vault, q["module"], q["topic"], entry, st),
+                      {"iid": iid, "label": f"End-of-topic quiz {q['i']}/{len(q['ids'])} · {q['topic']}"})
+    s["endquiz"] = None
+    st.setdefault("topics", {}).setdefault(f"{q['module']}|{q['topic']}", {})["endquiz"] = _day(t)
+    if not q["n"]:
+        return None
+    wrong = list(dict.fromkeys(q["wrong"]))
+    return {"kind": "endquiz-done", "engine": "study", "module": q["module"], "topic": q["topic"], "right": q["right"], "n": q["n"],
+            "text": f"{q['right']}/{q['n']}" + (f" · re-teaching: {', '.join(wrong[:4])}" if wrong else " · every idea right")}
+
+
 def _scope(s: dict) -> dict | str:
     """What you picked: a pinned topic beats a picked module; otherwise Auto."""
     pin = s.get("pin")
@@ -544,9 +616,10 @@ def _continue_idea(vault: Path, st: dict, s: dict, t: dt.datetime, items_for: li
     if cur["phase"] == "pretest":
         cur["phase"] = "explain"
         if rec["state"] == "new" and cur.get("group", 1) <= 1:
-            c = _pretest_card(vault, m, entry, idea, items_for, rec["seen"])
+            c = _pretest_card(vault, m, entry, idea, items_for, rec["seen"], _asked(s, topic))
             if c:
                 rec["seen"].append(c["key"])
+                _asked(s, topic).append(_stem(c))
                 _tick(s, topic)
                 return _serve(c, m, "pretest", head, {"iid": idea["id"], "label": "Before you're taught: a guess"})
     if cur["phase"] == "explain" and cur.get("group", 1) > 1 and not cur.get("reteach") and not rec.get("full"):
@@ -612,17 +685,25 @@ def _continue_idea(vault: Path, st: dict, s: dict, t: dt.datetime, items_for: li
         mastery.mark(rec, "taught", t)
         cur["phase"], cur["chunk"] = "check", 0
     if cur["phase"] == "check":
-        c = _check_card(vault, m, entry, idea, items_for, rec["seen"])
-        if not c and rec["seen"]:   # no new question left: ask one again rather than count it learned unchecked
-            c = _check_card(vault, m, entry, idea, items_for, [])
-        if not c:   # nothing to ask at all: teaching it is all there is (listed by the audit as no_check)
-            rec["nocheck"] = True
-            rec["state"] = "learned"
-            rec["learned_on"] = _day(t)
+        ids = [i["id"] for i in entry["ideas"]]
+        skip = (rec.get("depth") == "recognition" and not cur.get("reteach") and idea.get("where") != "common mistakes"
+                and idea["id"] in ids and ids.index(idea["id"]) % 2 == 1)   # cram depth: every second chunk (traps always)
+        c = None if skip else _check_card(vault, m, entry, idea, items_for, rec["seen"], _asked(s, topic))
+        if not c:   # no fresh question: skip rather than repeat one; the end-of-topic quiz asks it
+            if rec.get("checked") and rec["state"] not in planner.LEARNED:   # one right already: that's enough
+                rec.update(state="learned", learned_on=_day(t))
+            elif not rec.get("checked"):
+                rec["await_check"] = True
+                if not skip:
+                    try:
+                        explain.request(vault, m, entry, 1, idea["id"])   # P1: more checks for this topic
+                    except Exception:
+                        pass
             s["current"] = None
             _sync(vault, st)
             return None
         rec["seen"].append(c["key"])
+        _asked(s, topic).append(_stem(c))
         _tick(s, topic)
         return _serve(c, m, "check", head, {"iid": idea["id"], "label": "Check" if not cur.get("reteach") else "Check again",
                                             "retest_of": cur.get("mistake", ""), "retest_session": True})
@@ -1103,6 +1184,18 @@ def _apply(vault: Path, p: dict, correct: bool, seconds, asked: bool, fb: dict) 
                         s.setdefault("requeue", []).append({"iid": iid, "module": m, "topic": rec["topic"], "after": 1, "phase": "check", "full": False})
                 else:
                     _missed(vault, st, s, rec, iid, m, fb, same)
+            elif role == "endquiz":
+                q = s.get("endquiz") or {}
+                if correct:
+                    mastery.mark(rec, "checked", t)
+                    rec["await_check"] = False
+                    if rec["state"] not in planner.LEARNED:
+                        rec.update(state="learned", learned_on=_day(t))
+                    q["right"] = q.get("right", 0) + 1
+                else:
+                    e_ = _entry(vault, m, rec["topic"])
+                    q.setdefault("wrong", []).append(((_idea(e_, iid) or {}).get("label") or rec["topic"])[:40] if e_ else rec["topic"])
+                    _missed(vault, st, s, rec, iid, m, fb, False)
             elif role == "readcheck":   # the check after an idea's last span in Read mode
                 if correct:
                     mastery.mark(rec, "checked", t)

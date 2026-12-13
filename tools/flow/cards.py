@@ -328,7 +328,17 @@ def predict_answer(vault: Path, module: str, entry: dict, idea_id: str) -> str:
 
 def checks_for(vault: Path, module: str, entry: dict, idea: dict, bank_items: list[dict]) -> list[dict]:
     """Every check available for an idea, best first (bank MCQs, verified pack questions, the note's own)."""
-    out = [mcq_card(i, idea) for i in bank_for(bank_items, entry["topic"], idea)]
+    out = []
+    try:   # the explanation's own per-chunk gap-fills first: each targets one chunk, so no two ideas share one
+        from . import explain
+        ex = explain.load_idea(vault, module, entry, idea["id"]) or {}
+        for k in ex.get("checks") or []:
+            out.append({"type": "cloze", "text": k["text"], "blanks": k["blanks"], "from": "explain", "tag": k.get("tag", ""),
+                        "chunk": k.get("chunk", 0), "idea": idea["id"], "topic": idea["topic"],
+                        "prompt": "Fill in the gap: from what you just read."})
+    except Exception:
+        pass
+    out += [mcq_card(i, idea) for i in bank_for(bank_items, entry["topic"], idea)]
     p = load_pack(vault, module, entry["topic"], entry["hash"])
     c = (p or {}).get("ideas", {}).get(idea["id"])
     t = (c or {}).get("typed")
@@ -347,7 +357,8 @@ def checks_for(vault: Path, module: str, entry: dict, idea: dict, bank_items: li
     if nc:
         out.append(nc)
     for k in out:
-        k["key"] = k.get("qid") or hashlib.sha1(f"{k['type']}|{k.get('prompt', '')}".encode()).hexdigest()[:10]
+        extra = f"|{k.get('text', '')}" if k.get("from") == "explain" else ""
+        k["key"] = k.get("qid") or hashlib.sha1(f"{k['type']}|{k.get('prompt', '')}{extra}".encode()).hexdigest()[:10]
     return out
 
 

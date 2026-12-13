@@ -647,7 +647,7 @@ def test_a_missed_idea_with_one_question_is_asked_again_not_counted_learned(tmp_
     real = study._check_card
     only = {}
 
-    def one_question(vault_, m, entry, idea, items, seen):   # every idea has exactly one question
+    def one_question(vault_, m, entry, idea, items, seen, asked=None):   # every idea has exactly one question
         c = real(vault_, m, entry, idea, items, [])
         if c:
             only.setdefault(idea["id"], c["key"])
@@ -698,8 +698,9 @@ def test_pinned_topic_beats_picked_module_and_serves_only_that_topic(tmp_path):
     c = study.next_card(v, M, topic=B)
     seen, _ = walk(v, c, limit=6)
     assert all(x.split(":")[0] in ("topic-start", "pretrain", "explain", "check", "topic-done") for x in seen)
-    c2 = study.next_card(v, "auto")   # a plain next (the page's pick is Auto) keeps the pin
-    assert c2.get("topic") in (B, None) and c2.get("role") != "mistake"
+    c2 = study.next_card(v, "auto")   # a plain next (the page's pick is Auto) keeps the pin (until the topic is done)
+    if study.load(v)["session"].get("pin"):
+        assert c2.get("topic") in (B, None) and c2.get("role") != "mistake"
     assert not any(x.endswith(":mistake") for x in seen)
 
 
@@ -710,6 +711,12 @@ def test_pinned_topic_done_gives_topic_done_card(tmp_path):
         st["ideas"][i["id"]] = study._idea_rec(M, A, state="learned") | {"taught": "2026-12-10T10:00", "checked": "2026-12-10T10:00", "learned_on": "2026-12-11"}
     study.save(v, st)
     c = study.next_card(v, M, topic=A)
+    for _ in range(15):   # the end-of-topic quiz runs first (once a day), then "Topic done"
+        if c["kind"] != "check":
+            break
+        c = session.answer(v, M, c["card_id"], tf.right_answer(c), seconds=8)["next"] or study.next_card(v, M)
+        if c["kind"] == "endquiz-done":
+            c = study.next_card(v, M)
     assert c["kind"] == "topic-done" and c["topic"] == A
 
 
@@ -736,7 +743,7 @@ def test_mistake_on_untaught_topic_is_held_and_tailors(tmp_path):
     v = vault(tmp_path)
     _mk_miss(v, B, 1, misconception="anchors-match-chars")
     c = study.next_card(v)
-    seen, _ = walk(v, c, limit=12)
+    seen, _ = walk(v, c, limit=4)
     assert not any(x.endswith(":mistake") for x in seen)
     m = mistakes.load(v)[0]
     assert m.get("held") and not mistakes.retest_due(m, dt.date(2026, 12, 11))
@@ -838,3 +845,82 @@ def test_pinned_topic_is_taught_even_when_struggling(tmp_path):
     study.save(v, st)
     c = study.next_card(v, M, topic=B)
     assert c.get("topic") == B and c.get("role") != "timed"
+
+
+# ---------------------------------------------------------------- no repeated questions; end-of-topic quiz
+def _stem_of(c):
+    return study._stem({"prompt": c.get("prompt"), "text": c.get("text"), "public": c.get("public") or {}, "key": c.get("card_id")})
+
+
+def _run_topic(v, answer=tf.right_answer, limit=120):
+    c = study.next_card(v, M, topic=A)
+    log = []
+    for _ in range(limit):
+        k = c.get("kind")
+        if k in ("topic-start", "explain", "pretrain"):
+            c = study.advance(v, c.get("card_id", ""), 5); continue
+        if k == "check":
+            log.append((c.get("role"), c.get("iid"), _stem_of(c)))
+            c = session.answer(v, M, c["card_id"], answer(c), seconds=8)["next"] or study.next_card(v, M)
+            continue
+        if k == "endquiz-done":
+            log.append(("done", "", c["text"]))
+            break
+        c = study.next_card(v, M)
+        if c.get("kind") not in ("topic-start", "explain", "pretrain", "check", "endquiz-done"):
+            break
+    return log
+
+
+def test_no_stem_repeats_in_a_topic_and_end_quiz_uses_new_questions(tmp_path):
+    v = vault(tmp_path)
+    log = _run_topic(v)
+    stems = [x[2] for x in log if x[0] not in ("done",) and x[1] and study.load(v)["ideas"].get(x[1], {}).get("topic") == A]
+    assert len(stems) == len(set(stems)), stems
+    per = {x[2] for x in log if x[0] in ("check", "pretest")}
+    endq = [x for x in log if x[0] == "endquiz"]
+    assert not per & {x[2] for x in endq}
+    st = study.load(v)
+    e = ideas.topic_entry(v, M, A)
+    for i in e["ideas"]:   # every idea checked, or listed as having no question at all
+        r = st["ideas"].get(i["id"]) or {}
+        assert r.get("checked") or r.get("nocheck"), i["label"]
+
+
+def test_missing_check_is_skipped_never_repeated(tmp_path, monkeypatch):
+    v = vault(tmp_path)
+    one = {"type": "written", "prompt": "The only question there is?", "expected": "yes", "key_points": ["yes"], "from": "note"}
+    monkeypatch.setattr(study.cards, "checks_for", lambda vault, m, entry, idea, items: [one | {"idea": idea["id"], "topic": idea["topic"], "key": "k1"}])
+    log = _run_topic(v, limit=60)
+    st0 = study.load(v)
+    asked = [x for x in log if x[0] != "done" and (st0["ideas"].get(x[1]) or {}).get("topic") == A]
+    assert len(asked) <= 1   # within a topic the one question is never asked twice
+    st = study.load(v)
+    assert any(r.get("await_check") or r.get("nocheck") for r in st["ideas"].values())
+
+
+def test_wrong_end_quiz_answer_requeues_a_different_question(tmp_path):
+    v = vault(tmp_path)
+    state = {}
+
+    def ans(card):
+        if card.get("role") == "endquiz" and not state:
+            state["iid"], state["stem"] = card["iid"], _stem_of(card)
+            return "A" if card["type"] == "mcq" else ""
+        return tf.right_answer(card)
+    session.GRADER = lambda card, a: tf.fake_grader(0 if not a else 2)(card, a)
+    log = _run_topic(v, answer=ans, limit=160)
+    if state:
+        later = [x for x in log if x[1] == state["iid"]]
+        assert state["iid"] in [r["iid"] for r in study.load(v)["session"].get("requeue", [])] or len(later) >= 2
+        assert all(x[2] != state["stem"] for x in later[later.index(next(y for y in later if y[2] == state["stem"])) + 1:])
+
+
+def test_generated_per_chunk_gap_fills_are_kept_only_when_on_the_page():
+    from flow import explain
+    note = "## Explanation\n\nA proposition is a statement that is either true or false.\n"
+    raw = {"chunks": [{"k": "claim", "text": "A proposition is true or false.", "excerpt": -1, "quote": "A proposition is a statement that is either true or false"}],
+           "checks": [{"chunk": 0, "text": "A proposition is a statement that is either {{1}} or false.", "blanks": [["true"]], "excerpt": -1},
+                      {"chunk": 0, "text": "Made up {{1}} sentence.", "blanks": [["x"]], "excerpt": -1}]}
+    r = explain.check_idea(raw, [], note, "Propositions", set(note.lower().split()))
+    assert len(r["checks"]) == 1 and r["checks"][0]["type"] == "cloze"

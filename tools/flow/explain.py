@@ -59,6 +59,10 @@ SYSTEM = (
     "  An example chunk that shows code in the course language (Haskell, C, Python or bash) ALSO gets \"code\" (a "
     "complete runnable program that prints exactly what the example claims: a main for Haskell/C), \"lang\" "
     "(haskell|c|python|bash) and \"shows\" (the exact output the text claims). It is run before you're shown it.\n"
+    "  checks: ONE quick check per chunk, each {\"chunk\" (the chunk's index, 0-based),\"text\",\"blanks\",\"excerpt\"}: "
+    "text = 1-2 sentences copied EXACTLY from the cited excerpt (or the note, excerpt -1) that state THAT chunk's specific "
+    "claim, example or trap, with 1-2 key words replaced by {{1}}, {{2}}; blanks = [[\"answer\",\"accepted alternative\"..],..]. "
+    "Every check in the topic must ask something different (never the same sentence twice).\n"
     "  reteach: 1-2 chunks explaining the same idea from a DIFFERENT angle (an analogy or another example), "
     "k=reteach, for after a wrong answer.\n"
     "  Markdown allowed inside text: `code`, **bold**, short lists, LaTeX $...$ for maths. No headings.\n"
@@ -149,9 +153,28 @@ def check_idea(raw: dict, hits: list[dict], note_text: str, note_stem: str, src_
         if first is not None:
             chunks.insert(0, chunks.pop(first))
     dropped = not chunks or (not chunks[0]["verified"] and lexical(chunks[0]["text"], src_words) < 0.6)
+    checks = []
+    for k in (raw.get("checks") or [])[:6]:   # one gap-fill per chunk, kept only if its filled sentence is on the page/note
+        try:
+            text, blanks, n = str(k.get("text") or ""), [[str(a) for a in b][:4] for b in (k.get("blanks") or [])], int(k.get("excerpt") or 0)
+        except (TypeError, ValueError):
+            continue
+        filled = text
+        for i, alts in enumerate(blanks, 1):
+            filled = filled.replace("{{%d}}" % i, alts[0] if alts else "")
+        if not (1 <= len(blanks) <= 2) or "{{" in filled or any(not b for b in blanks):
+            continue
+        hit = hits[n - 1] if 1 <= n <= len(hits) else None
+        if hit and cards.bank.quote_found(filled, hit["text"]):
+            tag = f"[course ✓: {hit['file']} p.{hit['page']}]"
+        elif cards.bank.quote_found(filled, note_text):
+            tag = f"[from your note: {note_stem}]"
+        else:
+            continue
+        checks.append({"chunk": int(k.get("chunk") or 0), "type": "cloze", "text": text, "blanks": blanks, "tag": tag})
     for c in chunks + re_:   # an unquoted chunk mostly made of the lecture's own words is grounded enough to show plainly
         c["lexical"] = round(lexical(c["text"], src_words), 2)
-    return {"chunks": chunks, "reteach": re_, "dropped": dropped}
+    return {"chunks": chunks, "reteach": re_, "dropped": dropped, "checks": checks}
 
 
 # ---------------------------------------------------------------- examples are run
