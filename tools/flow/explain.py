@@ -56,6 +56,9 @@ SYSTEM = (
     "    k=claim first (the idea itself in simple words; define any new word), then any of: example (a tiny concrete "
     "worked example, every step shown), why (the intuition: why it works or why it matters), trap (the mistake "
     "students make and how to avoid it), exam (how an exam question tests it). Use example wherever there is one.\n"
+    "  An example chunk that shows code in the course language (Haskell, C, Python or bash) ALSO gets \"code\" (a "
+    "complete runnable program that prints exactly what the example claims: a main for Haskell/C), \"lang\" "
+    "(haskell|c|python|bash) and \"shows\" (the exact output the text claims). It is run before you're shown it.\n"
     "  reteach: 1-2 chunks explaining the same idea from a DIFFERENT angle (an analogy or another example), "
     "k=reteach, for after a wrong answer.\n"
     "  Markdown allowed inside text: `code`, **bold**, short lists, LaTeX $...$ for maths. No headings.\n"
@@ -120,6 +123,8 @@ def ground(c: dict, hits: list[dict], note_text: str, note_stem: str) -> dict:
     n = int(c.get("excerpt") or 0)
     q = (c.get("quote") or "").strip()
     out = {"k": k, "text": (c.get("text") or c.get("means") or "").strip()}
+    if k in ("example", "reteach") and c.get("code") and c.get("lang"):
+        out["run"] = {"code": str(c["code"])[:4000], "lang": str(c["lang"]).lower().strip(), "shows": str(c.get("shows") or "")[:1000]}
     if c.get("term"):
         out["term"] = c["term"].strip()
     hit = hits[n - 1] if 1 <= n <= len(hits) else None
@@ -147,6 +152,42 @@ def check_idea(raw: dict, hits: list[dict], note_text: str, note_stem: str, src_
     for c in chunks + re_:   # an unquoted chunk mostly made of the lecture's own words is grounded enough to show plainly
         c["lexical"] = round(lexical(c["text"], src_words), 2)
     return {"chunks": chunks, "reteach": re_, "dropped": dropped}
+
+
+# ---------------------------------------------------------------- examples are run
+RUN_BATCH = None   # tests: a fake runner.run_batch
+
+
+def verify_examples(r: dict) -> dict:
+    """Run every code example of one idea in ONE sandbox start. Output as claimed: [generated: Example ✓ ran]. It ran
+    but printed something else: the claimed output in the text is replaced by the real one (✓ ran, output
+    corrected) or, if it can't be found in the text, the example is hidden. It didn't compile/run: hidden. WSL
+    unavailable: kept as "[generated example, not run]". The idea's checks never depend on its examples."""
+    from . import runner
+    pool = [c for c in r["chunks"] + r["reteach"] if c.get("run")]
+    res = (RUN_BATCH or runner.run_batch)([(c["run"]["lang"], c["run"]["code"]) for c in pool])
+    hide = set()
+    for c, x in zip(pool, res):
+        run = c.pop("run")
+        if x.get("unavailable") or x.get("rc") is None and not x.get("out"):
+            c["tag"] = "[generated example, not run]"
+            continue
+        got = (x.get("out") or "").strip()
+        shows = run.get("shows", "").strip()
+        if x.get("ok") and (not shows or runner.same_output(got, shows)):
+            c |= {"tag": "[generated: Example ✓ ran]", "ran": True}
+        elif x.get("ok") and shows and shows in c["text"] and got and len(got) < 300:
+            c |= {"text": c["text"].replace(shows, got), "tag": "[generated: Example ✓ ran, output corrected]", "ran": True,
+                  "claimed": shows}
+        else:
+            hide.add(id(c))
+            c["hidden_reason"] = ("it printed something else" if x.get("ok") else "it didn't run") + f": {got[:200]}"
+    hidden = [c for c in r["chunks"] + r["reteach"] if id(c) in hide]
+    r["chunks"] = [c for c in r["chunks"] if id(c) not in hide] or r["chunks"][:1]
+    r["reteach"] = [c for c in r["reteach"] if id(c) not in hide]
+    if hidden:
+        r["hidden_examples"] = hidden
+    return r
 
 
 # ---------------------------------------------------------------- one call
@@ -194,6 +235,8 @@ def stream_claude(system: str, prompt: str, timeout: int = 600, model: str = "",
                     yield d.get("text", "")
             elif ev.get("type") == "result":
                 yield ev
+            elif "rate_limit" in str(ev.get("type", "")):   # your plan's usage: the overnight backfill backs off on it
+                _rate(ev)
     finally:
         killer.cancel()
         p.wait()
@@ -230,6 +273,8 @@ def generate(vault: Path, module: str, entry: dict, ids: list[str], with_topic: 
                                        "prequestion": pq if pq.get("question") else None})
         elif obj.get("kind") == "idea" and obj.get("id") in by:
             r = check_idea(obj, hits, note, stem, src)
+            if any(c.get("run") for c in r["chunks"] + r["reteach"]):
+                r = verify_examples(r)
             _write(d / f"{obj['id']}.json", {"version": VERSION, "hash": entry["hash"], "made": made, "model": MODEL} | r)
             stats["ideas"] += 1
             stats["dropped"] += 1 if r["dropped"] else 0
@@ -355,9 +400,65 @@ def _start():
         w.start()
 
 
+RATE: dict = {}   # the last rate-limit event seen per window type: {type: {status, utilization, resetsAt}}
+NIGHT = (23, 7)   # P3 runs only between these hours
+
+
+def _rate(ev: dict):
+    """Read a rate_limit_event defensively (field names unverified: the first raw one is logged)."""
+    info = ev.get("rate_limit_info") or ev.get("rate_limit") or ev
+    typ = str(info.get("rateLimitType") or info.get("type") or info.get("window") or "unknown")
+    if typ == "rate_limit_event":
+        typ = "unknown"
+    if not RATE:
+        try:
+            _log(VAULT_FOR_LOG or Path("."), "first rate-limit event: " + json.dumps(ev)[:500])
+        except Exception:
+            pass
+    util = info.get("utilization")
+    try:
+        util = float(util) if util is not None else None
+        if util is not None and util > 1.5:   # percent, not a fraction
+            util /= 100
+    except (TypeError, ValueError):
+        util = None
+    RATE[typ] = {"status": str(info.get("status") or ""), "utilization": util, "resetsAt": info.get("resetsAt"), "at": time.time()}
+
+
+VAULT_FOR_LOG: Path | None = None
+
+
+def night(t: dt.datetime | None = None) -> bool:
+    h = (t or dt.datetime.now()).hour
+    return h >= NIGHT[0] or h < NIGHT[1]
+
+
+def usage_ok_for_backfill() -> bool:
+    """P3 only while the 5-hour window is under 50% and the weekly one under 60%, and nothing warns or refuses."""
+    for typ, r in RATE.items():
+        if time.time() - r.get("at", 0) > 6 * 3600:
+            continue
+        if r.get("status") in ("allowed_warning", "rejected"):
+            return False
+        u = r.get("utilization")
+        if u is None:
+            continue
+        if ("five" in typ or "5" in typ) and u >= 0.5:
+            return False
+        if ("seven" in typ or "week" in typ) and u >= 0.6:
+            return False
+    return True
+
+
 def _budget_ok(vault: Path, prio: float) -> bool:
     lim = _limits(vault)
     now = time.time()
+    if prio >= 3:   # overnight backfill
+        day = sum(1 for c in _calls if now - c < 86400)
+        hour = sum(1 for c in _calls if now - c < 3600)
+        known = any(r.get("utilization") is not None and time.time() - r.get("at", 0) < 6 * 3600 for r in RATE.values())
+        cap = lim["gen_per_hour"] / 2 if known else lim["gen_per_hour"] / 4   # usage unknown: go gently
+        return night() and usage_ok_for_backfill() and day < lim["gen_per_day"] and hour < cap
     hour = sum(1 for c in _calls if now - c < 3600)
     day = sum(1 for c in _calls if now - c < 86400)
     if day >= lim["gen_per_day"]:
@@ -391,6 +492,39 @@ def _run():
         finally:
             with _lock:
                 _active.pop(jkey, None)
+
+
+def backfill(vault: Path, days: int = 10) -> int:
+    """P3: queue every idea still without an explanation, in modules whose exam is within `days`, in plan order
+    (one topic's ideas together, so the prompt cache stays warm). Runs only at night; returns topics queued."""
+    global VAULT_FOR_LOG
+    VAULT_FOR_LOG = vault
+    if off() or not night():
+        return 0
+    from . import ideas, planner
+    n = 0
+    t = planner.now()
+    for m in planner.exam_modules(vault, t):
+        e = planner.exam_dt(vault, m)
+        if not e or (e - t).days > days:
+            continue
+        for entry in ideas.module_ideas(vault, m):
+            if missing(vault, m, entry) and request(vault, m, entry, 3) == "queued":
+                n += 1
+    if n:
+        _log(vault, f"P3 backfill: {n} topic(s) queued")
+    return n
+
+
+def backfill_loop(vault: Path):
+    """Started with the hub: every 30 min, at night only."""
+    while True:
+        try:
+            if night() and not _q:
+                backfill(vault)
+        except Exception as e:
+            print("flow: backfill:", e)
+        time.sleep(1800)
 
 
 def wait_idle(timeout: float = 10):

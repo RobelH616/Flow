@@ -336,7 +336,13 @@ export function createPlayer(root, shell) {
 
   async function submit() {
     const c = P.card;
-    if (!P.widget || P.phase !== "answer" || !P.widget.ready()) return;
+    if (P.widget && P.phase === "answer" && !P.widget.ready()) {   // nothing silently ignored: say what's missing
+      const card = root.querySelector(".fl-card");
+      card?.classList.remove("fl-shake"); void card?.offsetWidth; card?.classList.add("fl-shake");
+      window.toast?.(P.widget.readyHint?.() || "Answer first (pick an option or type something), then Check.", 2500);
+      return;
+    }
+    if (!P.widget || P.phase !== "answer") return;
     P.phase = "sending";
     const given = P.widget.getAnswer();
     const seconds = Math.round((performance.now() - P.started) / 100) / 10;

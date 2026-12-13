@@ -1007,7 +1007,9 @@ def _apply(vault: Path, p: dict, correct: bool, seconds, asked: bool, fb: dict) 
         if entry and all((st2["ideas"].get(i["id"]) or {}).get("state") in planner.LEARNED for i in entry["ideas"]):
             tp = explain.load_topic(vault, m, entry) or {}
             out["topic_done"] = {"topic": p["topic"], **(tp.get("prequestion") or {})}
-    return out | {"combo": _combo(vault)}
+    with _lock:
+        a = _accuracy(_sess(load(vault), planner.now()))
+    return out | {"combo": _combo(vault), "accuracy": None if a is None else round(100 * a)}
 
 
 def _missed(vault: Path, st: dict, s: dict, rec: dict, iid: str, m: str, fb: dict, same: bool):

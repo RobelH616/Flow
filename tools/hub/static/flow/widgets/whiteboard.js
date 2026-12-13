@@ -14,7 +14,16 @@ export function mount(el, card, ctx) {
   cv.width = W * dpr; cv.height = H * dpr; cv.style.width = "100%"; cv.style.aspectRatio = `${W} / ${H}`;
   g.scale(dpr, dpr);
   let tool = "pen", strokes = [], cur = null;
-  const ink = () => getComputedStyle(el).getPropertyValue("--f-text").trim() || "#e6e6e6";
+  let inkC = "";   // the ink colour is read once, not on every pointer move
+  const ink = () => inkC || (inkC = getComputedStyle(el).getPropertyValue("--f-text").trim() || "#e6e6e6");
+  const seg = (s, i) => {   // one new segment of the stroke being drawn
+    g.globalCompositeOperation = s.tool === "eraser" ? "destination-out" : "source-over";
+    g.strokeStyle = ink(); g.lineCap = g.lineJoin = "round";
+    const [x0, y0] = s.pts[i - 1], [x1, y1, p] = s.pts[i];
+    g.lineWidth = s.tool === "eraser" ? 22 : 1.2 + 2.6 * (p || 0.5);
+    g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+    g.globalCompositeOperation = "source-over";
+  };
   const draw = () => {
     g.clearRect(0, 0, W, H);
     for (const s of strokes) {
@@ -30,7 +39,7 @@ export function mount(el, card, ctx) {
   };
   const at = (e) => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height, e.pressure || 0.5]; };
   cv.onpointerdown = (e) => { cv.setPointerCapture(e.pointerId); cur = { tool, pts: [at(e)] }; strokes.push(cur); };
-  cv.onpointermove = (e) => { if (cur) { cur.pts.push(at(e)); draw(); } };
+  cv.onpointermove = (e) => { if (cur) { cur.pts.push(at(e)); seg(cur, cur.pts.length - 1); } };
   cv.onpointerup = cv.onpointercancel = () => { cur = null; ctx.changed(); };
   cv.style.touchAction = "none";
   cv.tabIndex = 0;

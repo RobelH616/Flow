@@ -56,6 +56,35 @@ def run(files: dict[str, str], cmd: str, timeout: int = 20) -> dict:
         shutil.rmtree(work, ignore_errors=True)
 
 
+BATCH_CMD = {"python": "python3 {f}", "c": "gcc -std=c11 -w -o {b} {f} && ./{b}", "haskell": "runghc {f}", "bash": "bash {f}"}
+BATCH_EXT = {"python": ".py", "c": ".c", "haskell": ".hs", "bash": ".sh"}
+
+
+def run_batch(progs: list[tuple[str, str]], timeout: int = 60) -> list[dict]:
+    """Run several small programs with ONE sandbox start (an idea's examples). progs: [(lang, code)].
+    Returns [{"ok", "out", "rc"}] in order; an unknown language gets ok False with no run."""
+    files, parts, idx = {}, [], []
+    for k, (lang, code) in enumerate(progs):
+        if lang not in BATCH_CMD:
+            continue
+        stem = f"Ex{k}" if lang == "haskell" else f"ex{k}"
+        f = stem + BATCH_EXT[lang]
+        files[f] = code
+        parts.append(f"echo '@@START {k}'; ( {BATCH_CMD[lang].format(f=f, b=stem)} ) 2>&1; echo \"@@END {k} $?\"")
+        idx.append(k)
+    out = [{"ok": False, "out": "", "rc": None} for _ in progs]
+    if not parts:
+        return out
+    r = run(files, "; ".join(parts), timeout=timeout)
+    if r.get("unavailable"):
+        return [o | {"unavailable": True} for o in out]
+    for k in idx:
+        m = re.search(rf"^@@START {k}\n(.*?)^@@END {k} (\d+)$", r["out"], re.S | re.M)
+        if m:
+            out[k] = {"ok": m.group(2) == "0", "out": m.group(1), "rc": int(m.group(2))}
+    return out
+
+
 def tally(out: str) -> tuple[int, int, list[str]]:
     """(passed, total, failed names) from PASS/FAIL lines."""
     p = re.findall(r"^PASS\b\s*(.*)$", out, re.M)

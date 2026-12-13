@@ -85,7 +85,9 @@ export async function mountFlow(view) {
       }
       if (fb.correct === true) (fb.idea_cleared ? sound.idea : sound.right)();
       else if (fb.correct === false) sound.wrong();
-      refreshStats();
+      if (typeof fb.accuracy === "number" || fb.accuracy === null) {   // Study sends them with the mark: no extra request
+        $(".s-acc").textContent = fb.accuracy == null ? "–" : fb.accuracy + "%";
+      } else refreshStats();
     },
     celebrate() {
       sound.topic();

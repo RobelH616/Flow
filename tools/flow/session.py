@@ -135,6 +135,10 @@ def _current(ms: dict, tl: list[dict]) -> str | None:
 # ---------------------------------------------------------------- serving cards
 def _serve(card: dict, module: str, mode: str, extra: dict | None = None) -> dict:
     cid = uuid.uuid4().hex[:12]
+    old = time.time() - 7200   # cards served over 2 h ago and never answered: dropped (they'd only grow)
+    for k in [k for k, v in PENDING.items() if v.get("served", time.time()) < old and not v.get("grading")]:
+        PENDING.pop(k, None)
+        RESULTS.pop(k, None)
     PENDING[cid] = card | {"module": module, "mode": mode, "served": time.time()} | (extra or {})
     return cards.public(card) | {"card_id": cid, "mode": mode} | {k: v for k, v in (extra or {}).items() if k in ("boss_i", "boss_n", "testout_i")}
 

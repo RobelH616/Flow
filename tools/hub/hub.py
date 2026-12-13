@@ -2923,7 +2923,12 @@ def api_notes_sheet():
     text = sheet.read_text(encoding="utf-8") if sheet.exists() else ""
     lm = learner_model()
     fading = sorted(((n, t) for n, t in lm["topics"].items() if t["module"] == module and t["fading"]), key=lambda x: x[1]["retention"])[:8]
-    return jsonify({"fading": [{"name": n, "path": t["path"], "was": round(100 * t["known"]), "now": round(100 * t["now"]), "last": t["last"]}
+    try:   # sheet candidates from Top Traps: your own "what will you check next time" lines, then misconceptions
+        traps = [{"check": r["check"], "concepts": r["concepts"][:3], "count": r["count"], "hc": r["hc"], "source": r["source"],
+                  "open": r["open"]} for r in mistake_log.top_traps(VAULT, module) if r.get("notes_sheet")][:12]
+    except Exception:
+        traps = []
+    return jsonify({"traps": traps, "fading": [{"name": n, "path": t["path"], "was": round(100 * t["known"]), "now": round(100 * t["now"]), "last": t["last"]}
                                for n, t in fading],
                     "patterns": [{"name": p["name"], "what": p["what"], "count": p["count"], "open": p["open"], "topics": p["topics"][:4]}
                                  for p in lm.get("patterns", []) if module in p["modules"]][:6],
@@ -4935,5 +4940,10 @@ if __name__ == "__main__":
         print(f"On your phone (same Wi-Fi): http://{lan_ip()}:{args.port}/?token={TOKEN}", flush=True)
     seed_usage_from_logs()
     threading.Thread(target=keep_models_warm, daemon=True).start()   # speech + search models stay loaded
+    try:   # Study's overnight backfill (23:00-07:00, usage-guarded): explanations written ahead of time
+        from flow import explain as _fx
+        threading.Thread(target=_fx.backfill_loop, args=(VAULT,), daemon=True).start()
+    except Exception as e:
+        print("backfill:", e)
     from waitress import serve
     serve(app, host=host, port=args.port, threads=8)
