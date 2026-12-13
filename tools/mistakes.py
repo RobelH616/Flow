@@ -109,6 +109,11 @@ def _remove_gap(note: Path, line: str):
         note.write_text(t, encoding="utf-8")
 
 
+def occurrences(m: dict) -> int:
+    """How many times this mistake actually happened: the record itself plus each time it reopened."""
+    return 1 + sum(1 for r in m.get("retests", []) if r.get("note") == "the same mistake again")
+
+
 def counted(m: dict) -> list[dict]:
     """Correct retests that count towards closing: not in the same session, after the last wrong answer."""
     run = []

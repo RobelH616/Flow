@@ -78,7 +78,7 @@ def profile(vault: Path = VAULT, module: str = "", deadlines: list[str] = ()) ->
         cats = Counter()
         for m in ms:   # a reopened record counts each time it happened
             if m.get("class") != "fragile":
-                cats[m["category"]] += 1 + m.get("repeats", 0) * (m.get("schema") == 2)
+                cats[m["category"]] += mistakes.occurrences(m)
         lines.append("Kinds of mistake they keep making: " + ", ".join(f"{mistakes.CATEGORIES[c]} ×{n}" for c, n in cats.most_common(4)) + ".")
         rep = [m for m in ms if m.get("repeats")]
         lines.append("Open mistakes (retest these when relevant): " + "; ".join(

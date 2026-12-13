@@ -68,6 +68,16 @@ def update(vault: Path, concept: str, score: float, field: str = "mastery", toda
     tags = get("tags")
     if tags:
         put("tags", re.sub(r"mastery/\w+", f"mastery/{b}", tags) if "mastery/" in tags else tags.rstrip("]") + f", mastery/{b}]")
+    else:   # a block list (Obsidian writes properties that way): "tags:\n  - concept\n  - mastery/weak"
+        blk = re.search(r"^tags:[ \t]*\n((?:[ \t]+-[^\n]*(?:\n|$))+)", fm, re.M)
+        if blk:
+            items = blk.group(1)
+            if "mastery/" in items:
+                new_items = re.sub(r"mastery/\w+", f"mastery/{b}", items)
+            else:
+                ind = re.match(r"([ \t]+)-", items).group(1)
+                new_items = items.rstrip("\n") + f"\n{ind}- mastery/{b}" + ("\n" if items.endswith("\n") else "")
+            fm = fm[:blk.start(1)] + new_items + fm[blk.end(1):]
     out = "---\n" + fm + body
     p.write_bytes((out.replace("\n", "\r\n") if crlf else out).encode("utf-8"))
     return {"concept": concept, "old": old, "new": new, "band": b}

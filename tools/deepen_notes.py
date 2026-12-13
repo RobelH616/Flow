@@ -119,6 +119,9 @@ def rewrite(path: Path, c: dict):
     fm, body = frontmatter(text)
     title = re.search(r"^# .*$", body, re.M).group(0)
     keep = "".join(f"## {t}\n{section(body, t) or '-'}\n\n" for t in ("Related", "Gaps"))
+    # the Obsidian layer's sections (app marker blocks and anything written around them) survive a rewrite
+    keep += "".join(f"## {t}\n{section(body, t)}\n\n" for t in ("My misconceptions", "Exam traps", "Explanations")
+                    if section(body, t))
     cards = body[body.index("## Flashcards"):] if "## Flashcards" in body else "## Flashcards\n#flashcards\n"
     fm = fm if re.search(r"^depth:", fm, re.M) else fm.rstrip("\n") + "\ndepth: full"
     path.write_text(f"""---

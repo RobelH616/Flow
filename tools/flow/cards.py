@@ -239,7 +239,8 @@ def make_pack(vault: Path, module: str, entry: dict, caller=None, search=None) -
                 seen.add((h["path"], h["page"]))
                 hits.append(h)
     note = (vault / entry["note"]).read_text(encoding="utf-8", errors="replace")
-    note = re.sub(r"\n## (Gaps|Explanations|Related)\n.*?(?=\n## |\Z)", "\n", note, flags=re.S)
+    note = re.sub(r"<!-- app:start [\w-]+ -->.*?<!-- app:end [\w-]+ -->", "", note, flags=re.S)   # app blocks aren't content
+    note = re.sub(r"\n## (Gaps|Explanations|Related|My misconceptions|Exam traps)\n.*?(?=\n## |\Z)", "\n", note, flags=re.S)
     listing = "\n".join(f"- id {i['id']}: {i['label']}" for i in entry["ideas"])
     ex = "\n\n".join(f"<excerpt n={k}> {h['file']} p.{h['page']}\n{h['text'][:3000]}\n</excerpt>" for k, h in enumerate(hits, 1))
     allowed = ", ".join(TYPED_FOR.get(module, ["cloze"]))

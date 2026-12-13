@@ -214,6 +214,7 @@ def module_plan(vault: Path, m: str, t: dt.datetime, mdl: dict | None = None) ->
     days = max(0, (ex.date() - study_day(t)).days)
     ewma = (st.get("modules", {}).get(m) or {}).get("ewma_min") or settings(vault)["study"]["ewma_start"]
     skipped = {k.split("|", 1)[1] for k, v in (st.get("topics") or {}).items() if k.startswith(m + "|") and v.get("skip")}
+    skipped |= obsidian_overrides(vault)["skip"]   # `skip: true` set on the concept note in Obsidian
     entries = [e for e in entries if e["topic"] not in skipped]   # skipped by you: out of the plan, listed in Topics
     names = {e["topic"] for e in entries}
 
@@ -272,7 +273,18 @@ def rank_ideas(vault: Path, m: str, t: dt.datetime | None = None) -> list[dict]:
     best: dict[str, float] = {}
     for r in pool:
         best[r["topic"]] = max(best.get(r["topic"], 0), r["gain"])
-    return sorted(pool, key=lambda r: (-best[r["topic"]], order[r["iid"]]))
+    ov = obsidian_overrides(vault)
+    conf = ov["my_confidence"]   # your own guess orders topics nothing has tested yet (lower first)
+    return sorted(pool, key=lambda r: (r["topic"] not in ov["focus"], -best[r["topic"]], conf.get(r["topic"], 50), order[r["iid"]]))
+
+
+def obsidian_overrides(vault: Path) -> dict:
+    """focus / skip / my_confidence set by hand on concept notes (tools/obsidian_sync.py), cached 30 s."""
+    try:
+        import obsidian_sync
+        return obsidian_sync.overrides_cached(vault)
+    except Exception:
+        return {"focus": set(), "skip": set(), "my_confidence": {}}
 
 
 def ready(mp: dict, cover: set[str] | None = None, depth_: str = "full") -> float:

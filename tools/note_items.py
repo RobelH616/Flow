@@ -55,8 +55,13 @@ def _words(s: str) -> list[str]:
     return [w for w in re.findall(r"[A-Za-z][A-Za-z'-]{2,}", src) if w.lower() not in STOP][:4]
 
 
+MARKER = re.compile(r"<!-- app:start [\w-]+ -->.*?<!-- app:end [\w-]+ -->", re.S)
+
+
 def items(note: str) -> list[dict]:
-    """[{label, terms, words, where}] in the note's order, duplicates (same terms) dropped."""
+    """[{label, terms, words, where}] in the note's order, duplicates (same terms) dropped. App-written marker blocks
+    (the Obsidian layer's mistakes and traps) are never note content."""
+    note = MARKER.sub("", note)
     out, seen = [], set()
 
     def add(label: str, where: str):

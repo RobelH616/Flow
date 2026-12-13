@@ -861,6 +861,11 @@ def _undo_done(vault: Path, card_id: str):
         undo.done(vault, card_id)
     except Exception:
         pass
+    try:   # the Obsidian layer: one quiet sync 2 s after the last answer
+        import obsidian_sync
+        obsidian_sync.schedule(vault)
+    except Exception as e:
+        print("flow: obsidian sync:", e)
 
 
 def _apply(vault: Path, p: dict, correct: bool, seconds, asked: bool, fb: dict) -> dict:
