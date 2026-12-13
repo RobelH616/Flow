@@ -273,8 +273,11 @@ def map_ideas(text: str, ideas: list[dict], note: str, topic: str) -> tuple[list
                                               if x["spans"] and pos.get(x["spans"][0], 10_000) < pos[sp["sid"]]):
             continue   # display maths / a callout / an embed with nothing before it in its section: a gap (fix: /api/flow/fix)
         if sp["kind"] == "other":   # belongs to the idea just before it
-            before = [x for x in out if x["spans"] and max(pos.get(s, -1) for s in x["spans"]) < pos[sp["sid"]]]
-            host = max(before, key=lambda x: max(pos.get(s, -1) for s in x["spans"]))
+            cur = pos[sp["sid"]]
+            before = [x for x in out if any(-1 < pos.get(s, -1) < cur for s in x["spans"])]
+            if not before:
+                continue   # nothing before it at all: a gap
+            host = max(before, key=lambda x: max(p for p in (pos.get(s, -1) for s in x["spans"]) if p < cur))
             host["spans"].append(sp["sid"])
             sp["ideas"].append(host["id"])
             continue
