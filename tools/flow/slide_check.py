@@ -13,8 +13,8 @@ Verdicts are kept in .hub/flow/coverage/<module>.slidecheck.json (keyed by page 
 changed page is checked again) and coverage.build applies them. Explanations for new ideas are written when you
 reach them (or overnight), not all at once.
 
-    python tools/flow/slide_check.py --module "Mathematics A" [--dry-run] [--limit N]
-    python tools/flow/slide_check.py --all
+    cd tools; python -m flow.slide_check --module "Mathematics A" [--dry-run] [--limit N]
+    cd tools; python -m flow.slide_check --all
 """
 from __future__ import annotations
 
