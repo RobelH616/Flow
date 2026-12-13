@@ -99,10 +99,12 @@ def _sess(st: dict, t: dt.datetime) -> dict:
     s = st.setdefault("session", {})
     if s.get("day") != _day(t):   # a new study day: fresh counters, misses still waiting keep their place
         keep = s.get("requeue", [])
+        stay = {k: s.get(k) for k in ("pick", "pin", "parked")}
         s.clear()
         s.update({"day": _day(t), "started": t.isoformat(timespec="minutes"), "n": 0, "since_timed_min": 0.0,
                   "recent": [], "rt": [], "baseline": None, "break_until": "", "timed": None, "requeue": keep,
-                  "prereq": [], "current": None, "last_topic": "", "pick": s.get("pick", "auto"), "opened": []})
+                  "prereq": [], "current": None, "last_topic": "", "pick": stay["pick"] or "auto", "opened": [],
+                  "pin": stay["pin"], "parked": stay["parked"] or {}})
     return s
 
 
@@ -205,12 +207,14 @@ def _tick(s: dict, topic: str):
 RESUME_GAP_MIN = 20
 
 
-def next_card(vault: Path, module: str = "auto", resume: bool = False, topic: str = "", idea: str = "") -> dict:
+def next_card(vault: Path, module: str = "auto", resume: bool = False, topic: str = "", idea: str = "", unpin: bool = False) -> dict:
     t = planner.now()
     with _lock:
         st = load(vault)
         s = _sess(st, t)
         before = s.get("pick")
+        if unpin:   # the drop-down changed, or the scope chip's ×: a pinned topic lets go
+            s["pin"] = None
         if module and module != "auto" and module != "*":
             s["pick"] = module
         elif module == "auto":
@@ -223,15 +227,17 @@ def next_card(vault: Path, module: str = "auto", resume: bool = False, topic: st
         card = _resume_card(vault, st, s, t) if resume else None
         live = s.get("live") or {}
         lp = session.PENDING.get(live.get("card_id", ""))
-        bed = planner.bedtime_dt(vault, t)
-        late = s.get("late_until") and t < dt.datetime.fromisoformat(s["late_until"])
-        bedtime = t >= bed - dt.timedelta(minutes=10) and not late
-        if not card and lp and not lp.get("answered") and not lp.get("grading") and s.get("pick") == before and not bedtime:
-            card = live["card"]   # a refresh or mode switch: the same card again (no question burned; bedtime still wins)
+        if not card and lp and not lp.get("answered") and not lp.get("grading") and s.get("pick") == before \
+                and in_scope(live.get("card"), _scope(s)):
+            card = live["card"]   # a refresh or mode switch: the same card again (no question burned)
         if not card:
             card = _choose(vault, st, s, t)
+            if card.get("kind") in ("check", "explain"):   # rationing: cards since the last mistake retest
+                s["since_retest"] = 0 if card.get("role") == "mistake" else s.get("since_retest", 99) + (card.get("kind") == "check")
             s["live"] = {"card_id": card["card_id"], "card": card} if card.get("card_id") and card.get("kind") in ("check", "explain") else {}
         s["last_at"] = t.isoformat(timespec="seconds")
+        sc = _scope(s)
+        card["scope"] = "" if sc == "auto" else (f"Pinned: {sc['topic']}" if "topic" in sc else f"Module: {planner_short(sc['module'])}")
         save(vault, st)
         return card
 
@@ -256,16 +262,13 @@ def _module_now(vault: Path, st: dict, s: dict, plan: dict) -> str | None:
 
 def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
     sett = planner.settings(vault)["study"]
-    bed = planner.bedtime_dt(vault, t)
-    # 1. bedtime
-    late = s.get("late_until") and t < dt.datetime.fromisoformat(s["late_until"])
-    if t >= bed - dt.timedelta(minutes=10) and not late:
-        return {"kind": "bedtime", "engine": "study", "bedtime": bed.strftime("%H:%M"), "tomorrow": _tomorrow(vault, t)}
+    scope = _scope(s)
+    _park(s, scope, t)
     # a recap question after "Resume where you left off"
     if s.get("recap_due"):
         iid = s.pop("recap_due")
         rec = st["ideas"].get(iid)
-        c = review._fresh_check(vault, rec["module"], rec["topic"], idea_id=iid) if rec else None
+        c = review._fresh_check(vault, rec["module"], rec["topic"], idea_id=iid) if rec and in_scope(rec, scope) else None
         if c:
             entry = _entry(vault, rec["module"], rec["topic"])
             _tick(s, rec["topic"])
@@ -276,26 +279,25 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
         return {"kind": "break", "engine": "study", "until": s["break_until"][11:16],
                 "why": s.get("break_why", "")}
     plan = _plan(vault, t)
-    m = _module_now(vault, st, s, plan)
+    m = scope["module"] if scope != "auto" and scope["module"] in plan["modules"] else _module_now(vault, st, s, plan)
     if not m:
         return {"kind": "study-done", "engine": "study", "why": "No exam coming up in Progress/cram.json."}
     mp = plan["modules"][m]
     items = bank.load(vault, m)
     # 4. a timed block under way
+    if s.get("timed") and (scope != "auto" and ("topic" in scope or s["timed"]["module"] != m)):
+        s["timed"] = None   # a quiz from outside what you picked stops
     if s.get("timed"):
         c = _timed_next(vault, st, s, t)
         if c:
             return c
     # 5. the mock, in the last hours before the exam
-    if mp["mock_window"] and not (st["modules"].get(m) or {}).get("mock_seen"):
+    if mp["mock_window"] and "topic" not in (scope if scope != "auto" else {}) and not (st["modules"].get(m) or {}).get("mock_seen"):
         st["modules"].setdefault(m, {})["mock_seen"] = t.isoformat(timespec="minutes")
         return {"kind": "mock", "engine": "study", "module": m, "exam": mp["exam"],
                 "sheet": m in ("Mathematics A", "Imperative and Functional Programming")}
     # 6. time for timed exam practice
-    last25 = t >= bed - dt.timedelta(minutes=35)
-    if s.get("since_timed_min", 0) >= sett["block_min"] or (last25 and not s.get("timed_done_late")):
-        if last25:
-            s["timed_done_late"] = True
+    if s.get("since_timed_min", 0) >= sett["block_min"] and "topic" not in (scope if scope != "auto" else {}):
         c = _timed_start(vault, st, s, t, m, items)
         if c:
             return c
@@ -320,16 +322,19 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
         c = _continue_idea(vault, st, s, t, items_for=bank.load(vault, r["module"]))
         if c:
             return c
-    due = _due(vault, st, s, t, plan)
+    alld = [d for d in _due(vault, st, s, t, plan) if in_scope(d, scope)]
+    pinned = scope != "auto" and "topic" in scope
+    # mistake retests: rationed (at most 1 in 4 cards, never two in a row), none while a topic is pinned
+    mdue = [] if pinned else [d for d in alld if d["kind"] == "mistake"]
+    due = [d for d in alld if d["kind"] != "mistake"]
     past_stop = mp["past_stop"]
     # 7. warm-up: the first minutes of the day relearn yesterday's ideas
     today_min = sum((st.get("days", {}).get(plan["day"]) or {}).values())
     warm = [d for d in due if d["kind"] == "relearn" and d.get("yesterday")]
     if warm and today_min < sett["warmup_min"]:
         return _serve_due(vault, st, s, t, warm[0], label="Warm-up")
-    # 8b. mistakes due a retest: every other card until they're done for today
-    mdue = [d for d in due if d["kind"] == "mistake"]
-    if mdue and (s.get("n", 0) % 2 == 0 or past_stop or (acc is not None and acc < sett["band"][0])):
+    # 8b. mistakes due a retest
+    if mdue and s.get("since_retest", 99) >= 3:
         for d in mdue[:3]:
             c = _serve_due(vault, st, s, t, d)
             if c:
@@ -354,15 +359,12 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
     # 11. the best idea on the frontier (a topic pinned from the Topics drawer goes first)
     ranked = planner.rank_ideas(vault, m, t)
     pin = s.get("pin")
-    if pin and pin.get("module") == m:
+    if pinned:   # a pinned topic: only its own ideas
         entry = _entry(vault, m, pin["topic"])
         left = [i for i in (entry or {}).get("ideas", []) if (st["ideas"].get(i["id"]) or {}).get("state") not in planner.LEARNED]
         if pin.get("idea"):   # a link to one idea starts there
             left = sorted(left, key=lambda i: i["id"] != pin["idea"])
-        if left:
-            ranked = [{"iid": i["id"], "topic": pin["topic"], "module": m} for i in left] + ranked
-        else:
-            s["pin"] = None
+        ranked = [{"iid": i["id"], "topic": pin["topic"], "module": m} for i in left]
     for r in ranked:
         rec = st["ideas"].get(r["iid"]) or {}
         if rec.get("state") in planner.LEARNED or any(q["iid"] == r["iid"] for q in s.get("requeue", [])):
@@ -408,11 +410,57 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
         c = _continue_idea(vault, st, s, t, items_for=items)
         if c:
             return c
-    for d in due:
+    for d in due + (mdue if s.get("since_retest", 99) >= 1 else []):
         c = _serve_due(vault, st, s, t, d)
         if c:
             return c
+    if pinned:   # the pinned topic is done: say so, never drift into another topic
+        s["pin"] = None
+        nxt = next((r for r in planner.rank_ideas(vault, m, t) if r["topic"] != pin["topic"]), None)
+        return {"kind": "topic-done", "engine": "study", "module": m, "topic": pin["topic"], "next_topic": (nxt or {}).get("topic", "")}
     return {"kind": "study-done", "engine": "study", "module": m, "why": "Nothing on the frontier right now."}
+
+
+def _scope(s: dict) -> dict | str:
+    """What you picked: a pinned topic beats a picked module; otherwise Auto."""
+    pin = s.get("pin")
+    if pin and pin.get("topic"):
+        return {"topic": pin["topic"], "module": pin["module"]}
+    if s.get("pick") and s["pick"] not in ("auto", "*"):
+        return {"module": s["pick"]}
+    return "auto"
+
+
+def in_scope(item: dict | None, scope) -> bool:
+    if scope == "auto" or not item:
+        return True
+    if "topic" in scope:
+        return item.get("topic") == scope["topic"]
+    return item.get("module") == scope["module"]
+
+
+def _park(s: dict, scope, t: dt.datetime) -> None:
+    """Work outside the scope waits in s["parked"][module] (requeue counters frozen) and comes back when it's in scope."""
+    parked = s.setdefault("parked", {})
+    for mod, p in list(parked.items()):
+        if p.get("current") and not s.get("current") and in_scope(p["current"], scope):
+            s["current"], p["current"] = p["current"], None
+        back = [r for r in p.get("requeue", []) if in_scope(r, scope)]
+        if back:
+            s.setdefault("requeue", []).extend(back)
+            p["requeue"] = [r for r in p["requeue"] if r not in back]
+        if not p.get("current") and not p.get("requeue"):
+            parked.pop(mod)
+    cur = s.get("current")
+    if cur and not in_scope(cur, scope):
+        slot = parked.setdefault(cur["module"], {"current": None, "requeue": [], "at": t.isoformat(timespec="minutes")})
+        slot["current"] = cur   # one half-done idea per module (an older one goes back to the frontier)
+        s["current"] = None
+    out = [r for r in s.get("requeue", []) if not in_scope(r, scope)]
+    for r in out:
+        parked.setdefault(r["module"], {"current": None, "requeue": [], "at": t.isoformat(timespec="minutes")})["requeue"].append(r)
+    if out:
+        s["requeue"] = [r for r in s["requeue"] if in_scope(r, scope)]
 
 
 def _continue_idea(vault: Path, st: dict, s: dict, t: dt.datetime, items_for: list[dict]) -> dict | None:
@@ -573,10 +621,29 @@ def _due(vault: Path, st: dict, s: dict, t: dt.datetime, plan: dict) -> list[dic
         final = {}
         for mm in mods:   # the last 48 h before an exam: a final pass over every open or risky mistake
             e = planner.exam_dt(vault, mm)
-            if e and dt.timedelta(0) < e - t <= dt.timedelta(hours=48):
-                final[mm] = (e - dt.timedelta(hours=48)).date().isoformat()
+            fs = planner.stop_new(vault, mm) or (e - dt.timedelta(hours=48) if e else None)
+            if e and fs and fs <= t < e:
+                final[mm] = fs.date().isoformat()
+        taught = {r["topic"] for r in st["ideas"].values() if r.get("taught")}
+        if not st.get("held_migrated"):   # one-off: open mistakes on untaught topics are held
+            st["held_migrated"] = mistakes.hold(vault, taught) or True
+        complete = {}
+        def topic_complete(mm, tp):   # every idea of the topic checked (or learned)
+            if (mm, tp) not in complete:
+                e_ = _entry(vault, mm, tp)
+                complete[(mm, tp)] = bool(e_) and all((st["ideas"].get(i["id"]) or {}).get("state") in planner.LEARNED
+                                                      or (st["ideas"].get(i["id"]) or {}).get("checked") for i in e_["ideas"])
+            return complete[(mm, tp)]
         for x in mistakes.load(vault):
             if x.get("module") not in mods or x["id"] in done or x.get("my_status") == "ignore":
+                continue
+            if x.get("held"):   # held until its topic is taught, then retested right after the topic
+                if x.get("concept") in taught and topic_complete(x["module"], x["concept"]):
+                    mistakes.release(vault, x["id"], planner.study_day(t))
+                    x = x | {"held": False, "due": _day(t)}
+                else:
+                    continue
+            elif x.get("concept") not in taught and x.get("status") != "fixed":
                 continue
             fp = x["module"] in final and (x.get("status") != "fixed" or x.get("pre_exam")) and \
                 not any(r["date"] >= final[x["module"]] and r.get("correct") for r in x.get("retests", []))
@@ -693,11 +760,9 @@ def _timed_next(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict | None:
             return _serve(c | {"idea": iid}, m, "timed", _head(vault, m, topic, _entry(vault, m, topic), st),
                           {"iid": iid, "label": f"Mixed quiz {tb['i']}/{len(tb['ideas'])} · no notes", "timed_i": tb["i"],
                            "timed_n": len(tb["ideas"]), "pace": tb["pace"]})
-        done = tb
         s["timed"] = None
         s["since_timed_min"] = 0.0
-        return {"kind": "break", "engine": "study", "offer": True, "until": "",
-                "why": f"Mixed quiz done: {done['right']}/{len(done['ideas'])} right. A 5-minute break now helps it stick."}
+        return None
     items = {i["id"]: i for i in bank.load(vault, m)}
     while tb["i"] < len(tb["qids"]):
         it = items.get(tb["qids"][tb["i"]])
@@ -709,12 +774,9 @@ def _timed_next(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict | None:
         _tick(s, topic)
         return _serve(card, m, "timed", _head(vault, m, topic, _entry(vault, m, topic), st),
                       {"label": f"{'Mixed quiz' if tb.get('mixed') else 'Timed'} {tb['i']}/{len(tb['qids'])} · no notes", "timed_i": tb["i"], "timed_n": len(tb["qids"]), "pace": tb["pace"]})
-    done = tb
     s["timed"] = None
     s["since_timed_min"] = 0.0
-    return {"kind": "break", "engine": "study", "offer": True, "until": "",
-            "why": f"{'Mixed quiz' if done.get('mixed') else 'Timed block'} done: {done['right']}/{len(done['qids'])} right. "
-                   "A 5-minute break now helps it stick."}
+    return None
 
 
 def planner_short(m: str) -> str:
@@ -767,9 +829,7 @@ def take_break(vault: Path, action: str) -> dict:
     with _lock:
         st = load(vault)
         s = _sess(st, t)
-        if action == "late":   # past bedtime, asked for: 30 more minutes, then the bedtime card again
-            s["late_until"] = (t + dt.timedelta(minutes=30)).isoformat(timespec="seconds")
-        elif action == "start":
+        if action == "start":   # "Take a break" (P or the plan strip): never offered automatically
             s["break_until"] = (t + dt.timedelta(minutes=planner.settings(vault)["study"]["break_min"])).isoformat(timespec="seconds")
         else:
             s["break_until"] = ""
@@ -1015,8 +1075,7 @@ def _apply(vault: Path, p: dict, correct: bool, seconds, asked: bool, fb: dict) 
         tough = [x for x in s.get("recent", [])[-5:]]
         if (s.get("baseline") and len(rt) >= 6 and statistics.median(rt) > 1.4 * s["baseline"]) or \
                 (len(tough) >= 5 and tough.count(0) >= 3 and role in ("relearn", "review", "timed")):
-            s["break_until"] = (t + dt.timedelta(minutes=planner.settings(vault)["study"]["break_min"])).isoformat(timespec="seconds")
-            s["break_why"] = "You're slowing down or missing more than usual: a 5-minute break will help more than pushing on."
+            s["slowing"] = True   # shown as a hint only: breaks are never forced (P or "Take a break")
             s["rt"], s["baseline"] = [], None
         save(vault, st)
         _sync(vault, st)

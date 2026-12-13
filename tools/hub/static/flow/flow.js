@@ -48,7 +48,7 @@ export async function mountFlow(view) {
     </header>
     <div class="fl-bar" aria-hidden="true"><i class="s-bar" style="width:0"></i></div>
     <section class="fl-stage">
-      <div class="fl-where"><span class="w-topic"></span><span class="fl-dots" role="img" aria-label="Ideas in this topic"></span></div>
+      <div class="fl-where"><span class="w-topic"></span><span class="fl-dots" role="img" aria-label="Ideas in this topic"></span><span class="fl-scope pill" hidden></span><button class="fl-btn fl-breakbtn" data-act="break" title="Take a 5-minute break (P pauses)">Take a break</button></div>
       <div class="fl-cardroot" style="width:min(720px,100%);display:flex;justify-content:center"></div>
       <details class="fl-ask"><summary>Ask about this card <kbd>/</kbd></summary><div class="fl-askbox"></div></details>
     </section>
@@ -125,8 +125,16 @@ export async function mountFlow(view) {
   }
   function drawStudy(card) {
     if (card.coverage) drawCoverage(card);
-    else { $(".w-topic").textContent = card.kind === "bedtime" ? "Bedtime" : card.kind === "break" ? "Break" : "Study"; $(".fl-dots").innerHTML = ""; }
+    else { $(".w-topic").textContent = card.kind === "break" ? "Break" : "Study"; $(".fl-dots").innerHTML = ""; }
     if (card.module) $(".w-topic").insertAdjacentHTML("beforeend", ` · <span>${esc(card.module)}</span>`);
+    const chip = $(".fl-scope");   // what you picked; × goes back to Auto
+    if (chip) {
+      chip.hidden = !card.scope;
+      chip.innerHTML = card.scope ? `${esc(card.scope)} <button class="fl-btn" data-unscope title="Back to the plan (Auto)" aria-label="Back to the plan">×</button>` : "";
+      chip.querySelector("[data-unscope]")?.addEventListener("click", () => {
+        S.pick = "auto"; set("flow-study-pick", "auto"); $(".fl-mod").value = "auto"; player.unpin();
+      });
+    }
     if (card.ready != null) $(".s-ready").textContent = card.ready + "%";
   }
   async function refreshStats() {
@@ -186,6 +194,7 @@ export async function mountFlow(view) {
     <label><input type="checkbox" data-s="ttsnext"> Move on by itself when it finishes reading</label>
     <h3>Marking</h3>
     <label><input type="checkbox" data-s="nowait"> Don't wait for written marks (move on; the mark shows in the tray)</label>
+    <div class="fl-stopnew"><b>Stop new learning</b> (date and time, or Off; empty = the night before the exam)</div>
     <p class="fl-tag">Press <kbd>?</kbd> for every key.</p>
     <h3>This topic</h3><ul class="fl-cov"></ul>
     <h3>Materials and exams</h3>
@@ -203,6 +212,19 @@ export async function mountFlow(view) {
       drawer.querySelector(".fl-ttsv").textContent = (localStorage.getItem("flow-tts-rate") || "1") + "×";
       drawer.querySelector('[data-s="ttsnext"]').checked = localStorage.getItem("flow-tts-next") === "1";
       drawer.querySelector('[data-s="nowait"]').checked = localStorage.getItem("flow-nowait") === "1";
+      window.api("/api/flow/study/plan").then((p) => {
+        const box = drawer.querySelector(".fl-stopnew");
+        box.querySelectorAll("label").forEach((x) => x.remove());
+        Object.entries(p.modules || {}).forEach(([m, x]) => {
+          const l = document.createElement("label");
+          l.innerHTML = `${esc(m)} <input data-stopnew="${esc(m)}" value="${esc(x.stop_new || "off")}" size="16">`;
+          l.querySelector("input").onchange = async (e) => {
+            const r = await fetch("/api/flow/study/stop-new", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ module: m, value: e.target.value }) }).then((r) => r.json());
+            window.toast(r.error || `Saved: ${m} stops new learning ${e.target.value || "the night before"}`, 3000);
+          };
+          box.appendChild(l);
+        });
+      }).catch(() => {});
       const cov = (S.overview?.coverage) || [];
       drawer.querySelector(".fl-cov").innerHTML = cov.map((c) => `<li><span>${c.state === "done" ? "✓" : c.state === "doing" ? "◐" : "○"}</span><span>${window.marked.parseInline(esc(c.label))}</span></li>`).join("") || "<li>–</li>";
       drawer.querySelector("[data-x]").focus();
@@ -237,9 +259,10 @@ export async function mountFlow(view) {
     const v = e.target.value;
     S.pick = v; set("flow-study-pick", v);
     if (v !== "auto") { S.module = v; set("flow-module", v); }
-    refreshStats(); player.start();
+    refreshStats(); S.mode === "study" ? player.unpin() : player.start();
   };
   view.querySelector('[data-act="find"]').onclick = () => window.flowFind?.();
+  view.querySelector('[data-act="break"]').onclick = () => { if (S.mode === "study") player.takeBreak(); };
   view.querySelector('[data-act="settings"]').onclick = () => openSettings(true);
   const topics = createTopics({ onStudy: (m, t) => { if (S.mode !== "study") setMode("study"); player.studyTopic(m, t); } });
   view.querySelector('[data-act="topics"]').onclick = () => topics.toggle();

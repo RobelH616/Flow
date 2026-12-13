@@ -180,7 +180,7 @@ def retest_due(m: dict, today: dt.date | None = None) -> bool:
     """Is it time to retest this one? Schema 2: its `due` date has come (once a day). Older records: open, once a
     day; improving, two days after the last retest."""
     today = today or dt.date.today()
-    if m["status"] == "fixed" or m.get("my_status") in ("fixed", "ignore"):
+    if m["status"] == "fixed" or m.get("my_status") in ("fixed", "ignore") or m.get("held"):
         return False
     if m.get("schema") == SCHEMA and m.get("due"):
         last = max((r["date"] for r in m.get("retests", []) if not r.get("session")), default="")
@@ -308,6 +308,33 @@ def result(vault: Path, mid: str, correct: bool, note_text: str = "", today: dt.
     elif m["status"] != "fixed" and m["note"] and (vault / m["note"]).exists() and m.get("class") != "fragile" and m.get("reopen_count"):
         _add_gap(vault / m["note"], gap_line(m))
     return m
+
+
+def hold(vault: Path, taught: set[str]) -> int:
+    """Open mistakes on topics Flow hasn't taught yet are held: not retested, not overdue (held=True, due=None) until
+    the topic is taught; the topic's explanations still use them. Returns how many were newly held."""
+    n = 0
+    with _lock:
+        items = load(vault)
+        for m in items:
+            if m.get("status") != "fixed" and not m.get("held") and m.get("concept") not in taught \
+                    and m.get("my_status") not in ("fixed", "ignore"):
+                m["held"], m["due"] = True, None
+                n += 1
+        if n:
+            save(vault, items)
+    return n
+
+
+def release(vault: Path, mid: str, today: dt.date) -> None:
+    """The held mistake's topic has been taught: an ordinary retest from today on."""
+    with _lock:
+        items = load(vault)
+        for m in items:
+            if m["id"] == mid and m.get("held"):
+                m["held"], m["due"] = False, f"{today}"
+                save(vault, items)
+                return
 
 
 def migrate(vault: Path, today: dt.date | None = None) -> int:

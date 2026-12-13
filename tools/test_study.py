@@ -137,11 +137,8 @@ def test_a_miss_comes_back_in_3_to_5_cards_with_the_full_explanation(tmp_path):
     assert any(m for m in mistakes.load(v))   # a miss after teaching IS a mistake
 
 
-def test_bedtime_card_and_break(tmp_path):
+def test_break_only_when_asked(tmp_path):
     v = vault(tmp_path)
-    planner.CLOCK = Clock(dt.datetime(2026, 12, 11, 23, 25))
-    assert study.next_card(v)["kind"] == "bedtime"
-    assert study.take_break(v, "late")["kind"] != "bedtime"   # asked for 30 more minutes
     planner.CLOCK = Clock(dt.datetime(2026, 12, 11, 15, 0))
     c = study.take_break(v, "start")
     assert c["kind"] == "break"
@@ -546,6 +543,10 @@ def test_a_due_mistake_comes_first_and_its_retest_counts(tmp_path):
     v = vault(tmp_path)
     x = mistakes.add(v, A, "What does [^a] match?", "the start of the line", "any one character except a", "concept",
                      why="negation inside brackets", source="Flow (learn)", module=M, today=dt.date(2026, 12, 10))
+    st = study.load(v)   # the topic has been taught (a mistake on an untaught topic is held)
+    i0 = ideas.topic_entry(v, M, A)["ideas"][0]["id"]
+    st["ideas"][i0] = study._idea_rec(M, A, state="learned") | {"taught": "2026-12-10T10:00", "checked": "2026-12-10T10:00", "learned_on": "2026-12-11"}
+    study.save(v, st)
     c = study.next_card(v)
     assert c["kind"] == "check" and c["role"] == "mistake" and "mistake" in c["label"].lower()
     r = session.answer(v, M, c["card_id"], tf.right_answer(c), seconds=8, confidence="sure")
@@ -667,3 +668,95 @@ def test_a_missed_idea_with_one_question_is_asked_again_not_counted_learned(tmp_
     assert rec.get("checked") or rec["state"] not in planner.LEARNED   # never learned on a miss alone
     from flow import guard
     assert not [x for x in guard.invariants(v, write=False) if x["code"] == "DONE_UNCHECKED"]
+
+
+# ---------------------------------------------------------------- urgent fixes: scope, held mistakes, rationing, no night rules
+def _mk_miss(v, topic, n=1, **kw):
+    for k in range(n):
+        mistakes.add(v, topic, f"Q{k} about {topic}?", "wrong", "right", "concept", module=M, today=dt.date(2026, 12, 10), **kw)
+
+
+def test_switching_scope_parks_and_resumes_current_and_requeue_frozen():
+    t = dt.datetime(2026, 12, 11, 14, 0)
+    s = {"pick": "Other module", "current": {"iid": "i1", "module": M, "topic": A, "phase": "check"},
+         "requeue": [{"iid": "i2", "module": M, "topic": A, "after": 2}]}
+    study._park(s, study._scope(s), t)
+    assert s["current"] is None and s["requeue"] == [] and s["parked"][M]["current"]["iid"] == "i1"
+    study._tick(s, "x"); study._tick(s, "x")
+    s["pick"] = M
+    study._park(s, study._scope(s), t)
+    assert s["current"]["iid"] == "i1" and s["requeue"][0]["after"] == 2 and not s["parked"]
+
+
+def test_pinned_topic_beats_picked_module_and_serves_only_that_topic(tmp_path):
+    v = vault(tmp_path)
+    st = study.load(v)
+    for i in ideas.topic_entry(v, M, A)["ideas"]:
+        st["ideas"][i["id"]] = study._idea_rec(M, A, state="learned") | {"taught": "2026-12-10T10:00", "checked": "2026-12-10T10:00"}
+    study.save(v, st)
+    _mk_miss(v, A, 3)
+    c = study.next_card(v, M, topic=B)
+    seen, _ = walk(v, c, limit=6)
+    assert all(x.split(":")[0] in ("topic-start", "pretrain", "explain", "check", "topic-done") for x in seen)
+    c2 = study.next_card(v, "auto")   # a plain next (the page's pick is Auto) keeps the pin
+    assert c2.get("topic") in (B, None) and c2.get("role") != "mistake"
+    assert not any(x.endswith(":mistake") for x in seen)
+
+
+def test_pinned_topic_done_gives_topic_done_card(tmp_path):
+    v = vault(tmp_path)
+    st = study.load(v)
+    for i in ideas.topic_entry(v, M, A)["ideas"]:
+        st["ideas"][i["id"]] = study._idea_rec(M, A, state="learned") | {"taught": "2026-12-10T10:00", "checked": "2026-12-10T10:00", "learned_on": "2026-12-11"}
+    study.save(v, st)
+    c = study.next_card(v, M, topic=A)
+    assert c["kind"] == "topic-done" and c["topic"] == A
+
+
+def test_retests_are_rationed_one_in_four_never_adjacent(tmp_path):
+    v = vault(tmp_path)
+    st = study.load(v)
+    for i in ideas.topic_entry(v, M, A)["ideas"]:
+        st["ideas"][i["id"]] = study._idea_rec(M, A, state="learned") | {"taught": "2026-12-10T10:00", "checked": "2026-12-10T10:00", "learned_on": "2026-12-11"}
+    study.save(v, st)
+    _mk_miss(v, A, 15)
+    roles, c = [], study.next_card(v)
+    for _ in range(40):
+        if c["kind"] in ("topic-start", "explain", "pretrain"):
+            c = study.advance(v, c.get("card_id", ""), 10); continue
+        if c["kind"] != "check":
+            break
+        roles.append(c.get("role"))
+        c = session.answer(v, M, c["card_id"], tf.right_answer(c), seconds=8)["next"] or study.next_card(v)
+    r = [x == "mistake" for x in roles]
+    assert sum(r) <= max(1, len(r) // 4 + 1) and not any(a and b for a, b in zip(r, r[1:]))
+
+
+def test_mistake_on_untaught_topic_is_held_and_tailors(tmp_path):
+    v = vault(tmp_path)
+    _mk_miss(v, B, 1, misconception="anchors-match-chars")
+    c = study.next_card(v)
+    seen, _ = walk(v, c, limit=12)
+    assert not any(x.endswith(":mistake") for x in seen)
+    m = mistakes.load(v)[0]
+    assert m.get("held") and not mistakes.retest_due(m, dt.date(2026, 12, 11))
+    from flow import adapt
+    e = ideas.topic_entry(v, M, B)
+    ctx = adapt.learner_context(v, M, B, e["ideas"][0])
+    assert "anchors-match-chars" in json.dumps(ctx)
+
+
+def test_no_bedtime_and_stop_new_moves_or_turns_off(tmp_path):
+    v = vault(tmp_path)
+    planner.CLOCK = Clock(dt.datetime(2026, 12, 11, 23, 50))
+    c = study.next_card(v)
+    assert c["kind"] not in ("bedtime", "break")
+    v2 = vault(tmp_path / "b", stop_new="off")
+    planner.CLOCK = Clock(dt.datetime(2026, 12, 16, 22, 0))
+    planner._memo.clear()
+    assert planner.stop_new(v2, M) is None
+    c = study.next_card(v2)
+    c = study.next_card(v2) if c["kind"] == "mock" else c
+    assert c["kind"] in ("topic-start", "pretrain", "explain", "check")
+    assert planner.MODULE_DEFAULTS["Mathematics A"]["stop_new"] == "2026-12-16T21:00"
+    assert planner.MODULE_DEFAULTS["Imperative and Functional Programming"]["stop_new"] == "2026-12-17T21:00"

@@ -4605,7 +4605,24 @@ def api_flow_study_next():
     from flow import study
     b = request.get_json(force=True) or {}
     return jsonify(study.next_card(VAULT, str(b.get("module", "auto") or "auto"), bool(b.get("resume")), str(b.get("topic") or ""),
-                                   str(b.get("idea") or "")))
+                                   str(b.get("idea") or ""), bool(b.get("unpin"))))
+
+
+@app.post("/api/flow/study/stop-new")
+def api_flow_study_stop_new():
+    """Settings: a module's stop-new time ("2026-12-16T21:00", "off", or "" for the default: the night before)."""
+    import cram
+    from flow import planner
+    b = request.get_json(force=True) or {}
+    m, v = str(b.get("module", "")), str(b.get("value", "")).strip()
+    if v and v.lower() != "off":
+        try:
+            dt.datetime.fromisoformat(v)
+        except ValueError:
+            return jsonify({"error": "Use a date and time like 2026-12-16T21:00, or Off."}), 400
+    cram.save_settings({"modules": {m: {"stop_new": v.lower() if v.lower() == "off" else v}}}, VAULT)
+    planner._memo.clear()
+    return jsonify({"ok": True, "stop_new": {k: str(x.get("stop_new", "")) for k, x in planner.settings(VAULT)["modules"].items()}})
 
 
 @app.get("/api/flow/read")

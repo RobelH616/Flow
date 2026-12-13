@@ -34,8 +34,8 @@ DEFAULTS = {"plan_share": 0.75, "block_min": 25, "review_every": 4, "warmup_min"
             "timed_n": 10, "timed_max_min": 15, "band": [0.70, 0.75, 0.85, 0.90], "mock_window_h": 36,
             "bedtime": "23:30", "sequence_mode": "strict", "ewma_start": 3.0}
 MODULE_DEFAULTS = {   # the student's prompt, 2026-12-11; exam times are placeholders until confirmed
-    "Mathematics A": {"stop_new": "2026-12-15T21:00", "exam_at": "2026-12-17T09:00"},
-    "Imperative and Functional Programming": {"stop_new": "2026-12-16T21:00", "exam_at": "2026-12-18T09:00"},
+    "Mathematics A": {"stop_new": "2026-12-16T21:00", "exam_at": "2026-12-17T09:00"},   # the night before each exam
+    "Imperative and Functional Programming": {"stop_new": "2026-12-17T21:00", "exam_at": "2026-12-18T09:00"},
 }
 GUESS = 0.25
 LEARNED = ("learned", "retired")
@@ -79,6 +79,8 @@ def exam_dt(vault: Path, m: str) -> dt.datetime | None:
 
 def stop_new(vault: Path, m: str) -> dt.datetime | None:
     ms = settings(vault)["modules"].get(m, {})
+    if str(ms.get("stop_new", "")).lower() == "off":   # Settings: new learning right up to the exam
+        return None
     if ms.get("stop_new"):
         return dt.datetime.fromisoformat(ms["stop_new"])
     ex = exam_dt(vault, m)
@@ -308,8 +310,6 @@ def capacity(vault: Path, m: str, t: dt.datetime, share: float) -> float:
     total, d = 0.0, study_day(t)
     while d <= sn.date():
         mins = hours_on(vault, d) * 60 * st["plan_share"]
-        if d == study_day(t):
-            mins = min(mins, max(0.0, (bedtime_dt(vault, t) - t).total_seconds() / 60))
         if d == sn.date():
             mins = min(mins, max(0.0, (sn - max(t, dt.datetime.combine(d, dt.time(8)))).total_seconds() / 60 * st["plan_share"]))
         total += mins * share
@@ -336,8 +336,8 @@ def _today(vault: Path, t: dt.datetime) -> dict:
     mdl = model.build(vault, events.load(vault), d)
     plans = {m: module_plan(vault, m, t, mdl) for m in mods}
     budget = cram_flow.minutes_left(int(hours_on(vault, d) * 60 * st["plan_share"]), "", t)
-    bed = bedtime_dt(vault, t)
-    budget = max(0, min(budget, int((bed - t).total_seconds() // 60)))
+    bed = bedtime_dt(vault, t)   # shown only: the budget runs until you stop
+    budget = max(0, budget)
     learning = [m for m in mods if (stop_new(vault, m) or t) > t]
     tops = {m: sum(sorted((r["gain"] for r in plans[m]["rows"] if r["state"] not in LEARNED), reverse=True)[:10]) for m in learning}
     z = sum(tops.values()) or 1
@@ -387,7 +387,7 @@ def _today(vault: Path, t: dt.datetime) -> dict:
             "share": round(sh, 3), "minutes": round(budget * sh), "depth": dep, "stop_new": sn.isoformat(timespec="minutes") if sn else "",
             "past_stop": bool(sn and t >= sn), "exam": ex.isoformat(timespec="minutes"),
             "exam_confirmed": settings(vault)["modules"].get(m, {}).get("exam_confirmed", False),
-            "days": mp["days"], "mock_window": (ex - t).total_seconds() / 3600 <= st["mock_window_h"],
+            "days": mp["days"], "mock_window": (t >= sn) if sn else (ex - t).total_seconds() / 3600 <= st["mock_window_h"],
             "ready": round(ready(mp)), "projected": round(ready(mp, cover, dep)), "ideas_left": len(todo),
             "minutes_left": mins_left, "capacity": round(cap), "group": group, "need_min": round(need, 2),
             "fits_all": not none, "quick": quick, "not_covered": none,

@@ -28,9 +28,9 @@ export function createPlayer(root, shell) {
   const cramOn = () => shell.mode === "cram";
   const studyOn = () => shell.mode === "study";
   const studyNext = (resume = false) => safeShow(() => post("/api/flow/study/next", { module: shell.pick || "auto", resume }));
-  async function safeShow(fn, tries = 0) {   // a failed request draws a Retry card instead of a dead screen
-    try { return show(await fn()); } catch (e) {
-      if (tries < 3) { await sleep(1000 * 2 ** tries); return safeShow(fn, tries + 1); }
+  async function safeShow(fn, tries = 0, gen = P.gen) {   // a failed request draws a Retry card instead of a dead screen
+    try { const c = await fn(); if (gen !== P.gen) return; return show(c); } catch (e) {   // a reply from before a module/topic switch is dropped
+      if (tries < 3) { await sleep(1000 * 2 ** tries); return safeShow(fn, tries + 1, gen); }
       P.card = { kind: "error" }; P.enter = () => safeShow(fn);
       root.innerHTML = `<div class="fl-card" data-kind="error"><div class="fl-kind">Connection</div><div class="fl-body">The hub didn't answer (${esc(e.message || "")}). Your progress is saved.</div>
         <div class="fl-actions"><button class="fl-btn primary">Retry <kbd>Enter</kbd></button></div></div>`;
@@ -42,6 +42,7 @@ export function createPlayer(root, shell) {
 
   async function show(card) {
     if (!card || P.stopped) return;
+    if (P.back > 0) { P.queued = card; return; }   // looking back: a late reply waits until you return to the live card
     // a reply that arrives after switching mode belongs to the other mode: drop it
     const isReview = card.mode === "review" || card.kind === "review-done";
     const isCram = card.mode === "cram";
@@ -54,8 +55,8 @@ export function createPlayer(root, shell) {
     tts.stop(); P.gotit = null; P.step = null; P.vkey = null; P.skip = null; P.enter = null; clearTimeout(P.poll);
     if (card.kind !== "writing") P.writes = 0;
     if (card.kind !== "wait") P.waits = 0;
-    if (P.card && !["wait", "writing"].includes(P.card.kind)) { P.history.push(root.querySelector(".fl-card")?.outerHTML || ""); P.history = P.history.slice(-30); }
-    P.back = 0; P.live = null;
+    pushHistory();
+    P.back = 0; P.live = null; P.queued = null;
     P.card = card; P.next = null; P.widget = null; P.phase = "answer"; P.confidence = "";
     P.started = performance.now();
     shell.onCard(card);
@@ -88,7 +89,7 @@ export function createPlayer(root, shell) {
     if (k === "pretrain") return drawPretrain(el, card);
     if (k === "explain") return drawExplain(el, card);
     if (k === "break") return drawBreak(el, card);
-    if (k === "bedtime") return drawBedtime(el, card);
+    if (k === "topic-done") return drawTopicDone(el, card);
     if (k === "mock") return drawMock(el, card);
     if (k === "study-done") return drawStudyDone(el, card);
     if (k === "cl-done") return drawClDone(el, card);
@@ -632,6 +633,11 @@ export function createPlayer(root, shell) {
     el.querySelector(".fl-btn.primary").onclick = go; P.enter = go; P.skip = skip;
     el.querySelector(".fl-btn.primary").focus();
   }
+  function pushHistory() {   // every finished card (feedback, retests, read checks included), as it was last shown
+    if (!P.card || ["wait", "writing"].includes(P.card.kind)) return;
+    const html = (P.live || root.querySelector(".fl-card"))?.outerHTML || "";
+    if (html) { P.history.push(html); P.history = P.history.slice(-30); }
+  }
   function fwdBack(d) { if (d < 0) { if (P.back < P.history.length) { P.back++; peek(); } } else if (P.back > 0) { P.back--; P.back ? peek() : restore(); } }
   function drawWriting(el, c) {   // the explanation is streaming in: ask again soon (600 ms x 10, then every 1.5 s)
     el.innerHTML = kindLine("Learn") + `<div class="fl-body fl-explain"><span class="fl-pulse">${esc(c.text || "Writing your explanation…")}</span></div>`;
@@ -669,11 +675,15 @@ export function createPlayer(root, shell) {
     el.querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => act(b.dataset.go)));
     P.enter = () => act(c.offer ? "start" : "end");
   }
-  function drawBedtime(el, c) {
-    el.innerHTML = kindLine("Bedtime") + `<div class="fl-big">Sleep: it's part of learning.</div>
-      <div class="fl-body">Your brain files today's ideas while you sleep. Tomorrow starts with a short warm-up on them.${(c.tomorrow || []).length ? `<br>Tomorrow: ${c.tomorrow.map(esc).join(" · ")}` : ""}</div>
-      <div class="fl-actions"><button class="fl-btn" data-go="late">Keep going 30 more minutes</button></div>`;
-    el.querySelector('[data-go="late"]').onclick = async () => safeShow(() => post("/api/flow/study/break", { action: "late" }));
+  function drawTopicDone(el, c) {   // a pinned topic is finished: never drift into another one silently
+    el.innerHTML = kindLine("Topic done", `<span class="pill">${esc(MOD_SHORT(c.module))}</span>`) + `<div class="fl-big">${esc(c.topic)}: done</div>
+      <div class="fl-body">Every idea in it is learned and checked.</div>
+      <div class="fl-actions">${c.next_topic ? `<button class="fl-btn primary" data-go="next">Next topic: ${esc(c.next_topic)} <kbd>Enter</kbd></button>` : ""}<button class="fl-btn${c.next_topic ? "" : " primary"}" data-go="plan">Back to plan</button></div>`;
+    const nxt = () => { P.enter = null; P.card = null; safeShow(() => post("/api/flow/study/next", { module: c.module, topic: c.next_topic })); };
+    const plan = () => { P.enter = null; safeShow(() => post("/api/flow/study/next", { module: shell.pick || "auto", unpin: true })); };
+    el.querySelector('[data-go="plan"]').onclick = plan;
+    if (c.next_topic) el.querySelector('[data-go="next"]').onclick = nxt;
+    P.enter = c.next_topic ? nxt : plan;
   }
   function drawMock(el, c) {
     el.innerHTML = kindLine("Mock exam", `<span class="pill">${esc(MOD_SHORT(c.module))}</span>`) + `<div class="fl-big">Time for a full mock</div>
@@ -764,11 +774,13 @@ export function createPlayer(root, shell) {
 
   return {
     show,
+    unpin() { restore(true); P.gen = (P.gen || 0) + 1; clearTimeout(P.poll); P.card = null; return safeShow(() => post("/api/flow/study/next", { module: shell.pick || "auto", unpin: true })); },
+    takeBreak() { restore(true); return safeShow(() => post("/api/flow/study/break", { action: "start" })); },
     stop() { P.stopped = true; P.enter = null; },
-    studyTopic(module, topic, idea = "") { P.card = null; P.history = []; P.read = null; P.readReturn = null; return safeShow(() => post("/api/flow/study/next", { module, topic, idea })); },
+    studyTopic(module, topic, idea = "") { restore(true); P.gen = (P.gen || 0) + 1; clearTimeout(P.poll); P.card = null; P.history = []; P.read = null; P.readReturn = null; return safeShow(() => post("/api/flow/study/next", { module, topic, idea })); },
     readTopic: (module, topic) => readMode(module, topic),
     async start(topic) {
-      root.innerHTML = `<div class="fl-card"><div class="fl-body">Loading…</div></div>`;
+      restore(true); root.innerHTML = `<div class="fl-card"><div class="fl-body">Loading…</div></div>`;
       P.card = null; P.history = [];
       if (review()) { await post("/api/flow/review/start", { module: "*" }); return show(await post("/api/flow/review/next", { module: "*" })); }
       if (studyOn()) return studyNext(true);
@@ -777,7 +789,12 @@ export function createPlayer(root, shell) {
     },
     key(e) {
       if (e.key === "Enter" && e.repeat) { e.preventDefault(); return true; }
-      if (e.key === "Enter" && P.back > 0) { e.preventDefault(); P.back = 0; restore(); return true; }
+      if (P.back > 0) {   // looking back: only ←/→/Enter/Esc/J/K do anything (no U, I or answers)
+        if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); P.back = 0; restore(); return true; }
+        if (e.key === "ArrowLeft") { e.preventDefault(); fwdBack(-1); return true; }
+        if (e.key === "ArrowRight") { e.preventDefault(); fwdBack(1); return true; }
+        return !["j", "k"].includes(e.key.toLowerCase());
+      }
       if (e.key === "Enter" && !e.shiftKey && P.enter && !(e.target instanceof HTMLTextAreaElement)) { e.preventDefault(); P.enter(); return true; }
       if (P.card?.kind === "offer-testout" && e.key.toLowerCase() === "t") { testout(true); return true; }
       const scope = scopeOf(P, e);
@@ -786,11 +803,12 @@ export function createPlayer(root, shell) {
         if (e.key === "ArrowRight" || e.key === " ") { e.preventDefault(); P.step.next(); return true; }
         if (e.key === "ArrowLeft") { e.preventDefault(); P.step.prev(); return true; }
       }
+      if (e.key === "ArrowLeft" && P.history.length && (e.altKey || (scope !== "typing" && !(P.phase === "answer" && P.widget)))) {
+        e.preventDefault(); fwdBack(-1); return true;   // ← from explain, feedback and read cards; Alt+← from inside an input
+      }
       if (P.card?.kind === "explain" && scope !== "typing") {
         if (lk === "k" && P.skip) { P.skip(); return true; }
         if (e.key === " ") { e.preventDefault(); P.enter?.(); return true; }
-        if (e.key === "ArrowLeft") { fwdBack(-1); return true; }
-        if (e.key === "ArrowRight" && P.back > 0) { fwdBack(1); return true; }
         if (P.vkey && P.vkey(e.key === "[" || e.key === "]" ? e.key : lk)) return true;
       }
       if (P.phase === "answer" && P.widget && P.widget.key(e)) return true;
@@ -815,9 +833,14 @@ export function createPlayer(root, shell) {
     if (!c) return;
     c.style.opacity = ".75";
     c.querySelectorAll("button, textarea").forEach((x) => (x.disabled = true));
-    const note = document.createElement("div"); note.className = "fl-tag"; note.textContent = `Earlier card (${P.back} back) · K to go forward`;
+    const note = document.createElement("div"); note.className = "fl-tag"; note.textContent = `Earlier card (${P.back} back) · → forward · Enter back to your card`;
     c.prepend(note);
     root.replaceChildren(c);
   }
-  function restore() { if (P.live) { root.replaceChildren(P.live); P.live = null; } }
+  function restore(drop = false) {
+    P.back = 0;
+    if (P.live) { root.replaceChildren(P.live); P.live = null; }
+    const q = P.queued; P.queued = null;
+    if (q && !drop) show(q);   // a reply that came in while looking back
+  }
 }
