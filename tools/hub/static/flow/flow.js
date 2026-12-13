@@ -102,7 +102,13 @@ export async function mountFlow(view) {
     const cov = card.coverage || [];
     const done = cov.filter((c) => c.state === "done").length;
     $(".w-topic").innerHTML = `<a href="#/flow?module=${encodeURIComponent(card.module || S.module)}&topic=${encodeURIComponent(card.topic || "")}&view=read" title="Read the note">${esc(card.topic || "")}</a>${card.lecture ? ` · <span>${esc(card.lecture)}</span>` : ""}`;
-    $(".fl-dots").innerHTML = cov.map((c) => `<i class="${c.state}" title="${esc((c.state === "done" ? "✓ " : c.state === "doing" ? "… " : "○ ") + c.label)}"></i>`).join("");
+    const SL = { todo: "not taught", taught: "taught", checked: "checked", gap: "gap / skipped" };
+    if (card.dots?.length) {   // the topic's sections: click (or , / .) to jump
+      const box = $(".fl-dots");
+      box.innerHTML = card.dots.map((d, k) => `<button class="fl-dot s-${d.state}${d.current ? " cur" : ""}" data-dot="${esc(d.id)}" data-k="${k}" title="${k + 1}. ${esc(d.label)} (${SL[d.state] || ""})" aria-label="Section ${k + 1}: ${esc(d.label)}, ${SL[d.state] || ""}"></button>`).join("");
+      box.querySelectorAll("[data-dot]").forEach((b) => (b.onclick = () => player.jumpTo(card.module, card.topic, b.dataset.dot)));
+      box.querySelector(".cur")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    } else $(".fl-dots").innerHTML = cov.map((c) => `<i class="${c.state}" title="${esc((c.state === "done" ? "✓ " : c.state === "doing" ? "… " : "○ ") + c.label)}"></i>`).join("");
     $(".s-cov").textContent = cov.length ? `${done}/${cov.length}` : "–";
     $(".s-bar").style.width = cov.length ? `${(100 * done) / cov.length}%` : "0";
   }

@@ -211,7 +211,7 @@ def terminal(card: dict, answer) -> dict | None:
     if runner.same_output(r["out"], card["expected_out"]):
         return _g(2, "Right: it prints exactly the expected output.", evidence=cmd)
     shown = "\n".join(r["out"].strip().splitlines()[:8]) or "(nothing)"
-    return _g(0, f"Yours printed:\n\n```\n{shown}\n```", f"expected output:\n{card['expected_out'][:300]}", evidence=cmd)
+    return _g(0, f"Yours printed:\n\n```\n{shown}\n```", f"expected output:\n{card['expected_out'][:1500]}{'…' if len(card['expected_out']) > 1500 else ''}", evidence=cmd)
 
 
 GRADERS = {"cloze": cloze, "maths": maths, "boolean": boolean, "truthtable": truthtable, "sql": sql,

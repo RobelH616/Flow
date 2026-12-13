@@ -115,6 +115,26 @@ with sync_playwright() as pw:
         pg.keyboard.press("Enter")
         time.sleep(1)
         shot("read")
+    try:   # long expected answer: 4 lines, then "Show full answer" (the answer is forced wrong with a 750-character key)
+        LONG = ("A proposition is a statement that can be evaluated to produce a truth value once its variables are fixed. " * 7).strip()
+        def fake(route):
+            r = route.fetch(); d = r.json()
+            d["feedback"] = (d.get("feedback") or {}) | {"correct": False, "score": 0, "status": "done", "expected": LONG, "wait": False}
+            route.fulfill(response=r, json=d)
+        pg.goto(a.url + "/#/flow"); time.sleep(3)
+        pg.route("**/api/flow/answer", fake)
+        for _ in range(15):
+            if pg.get_attribute(".fl-card", "data-kind") == "check" and pg.query_selector('[data-go="submit"]'):
+                if pg.query_selector(".fl-card textarea"): pg.fill(".fl-card textarea", "not sure")
+                elif pg.query_selector(".fl-opt"): pg.click(".fl-opt")
+                pg.click('[data-go="submit"]'); time.sleep(2.5); break
+            pg.keyboard.press("Enter"); time.sleep(2.5)
+        shot("long-expected")
+        if pg.query_selector("[data-expmore]"):
+            pg.click("[data-expmore]"); time.sleep(0.3); shot("long-expected-open")
+        pg.unroute_all(behavior="ignoreErrors")
+    except Exception as e:
+        print("long-expected shot skipped:", e)
     pg.keyboard.press("Control+k")
     time.sleep(0.3)
     pg.keyboard.type(topic.split()[0] if topic else "the")

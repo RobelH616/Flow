@@ -28,6 +28,10 @@ export function createPlayer(root, shell) {
   const cramOn = () => shell.mode === "cram";
   const studyOn = () => shell.mode === "study";
   const studyNext = (resume = false) => safeShow(() => post("/api/flow/study/next", { module: shell.pick || "auto", resume }));
+  if (!window.__flExpMore) {   // once per page (the player is created again each time Flow opens)
+    window.__flExpMore = true;
+    document.addEventListener("click", (e) => { const b = e.target.closest?.("[data-expmore]"); if (b) toggleExpected(b); });
+  }
   async function safeShow(fn, tries = 0, gen = P.gen) {   // a failed request draws a Retry card instead of a dead screen
     try { const c = await fn(); if (gen !== P.gen) return; return show(c); } catch (e) {   // a reply from before a module/topic switch is dropped
       if (tries < 3) { await sleep(1000 * 2 ** tries); return safeShow(fn, tries + 1, gen); }
@@ -67,6 +71,12 @@ export function createPlayer(root, shell) {
     el.className = "fl-card";
     el.dataset.kind = k; el.dataset.type = card.type || "";
     root.replaceChildren(el);
+    if (card.dots?.length) { P.dots = card.dots; P.dotTopic = card.topic; P.dotModule = card.module; }
+    if (card.kind === "check" && P.drafts?.[card.iid || card.idea]) setTimeout(() => {   // a parked section's draft comes back
+      const ta = el.querySelector("textarea, input[type=text]");
+      if (ta && !ta.value) ta.value = P.drafts[card.iid || card.idea];
+      delete P.drafts[card.iid || card.idea];
+    }, 60);
     if ((card.iid || card.idea) && card.module && ["explain", "check", "teach"].includes(k)) setTimeout(() => {   // Source (O)
       if (P.card !== card || el.querySelector("[data-src]")) return;
       const b = document.createElement("button"); b.className = "fl-linkbtn"; b.dataset.src = "1";
@@ -457,7 +467,9 @@ export function createPlayer(root, shell) {
     if (fb.feedback) parts.push(fb.feedback);
     if (!fb.correct && fb.diagnosis && !/^[a-z0-9-]+$/.test(fb.diagnosis)) parts.push(`**What went wrong:** ${fb.diagnosis}`);
     else if (!fb.correct && fb.diagnosis) parts.push(`**Misconception:** ${fb.diagnosis.replace(/-/g, " ")}`);
-    if (fb.expected && !fb.correct) parts.push(`**Expected:** ${fb.expected}`);
+    if (fb.expected && !fb.correct) parts.push(fb.expected.length > 320   // long: 4 lines, then "Show full answer" (Space)
+      ? `<div class="fl-exp">\n\n**Expected:** ${fb.expected}\n\n</div><button class="fl-btn fl-expmore" data-expmore>Show full answer <kbd>Space</kbd></button>`
+      : `**Expected:** ${fb.expected}`);
     if (fb.explain) parts.push(fb.explain);
     if (fb.relapse) parts.push("⚠ This mistake had been fixed and has come back.");
     const why = { misconception: "a wrong idea: next time it's tackled head-on", missing: "not learned yet: it's re-taught in a few cards",
@@ -699,7 +711,7 @@ export function createPlayer(root, shell) {
     const first = d.spans.findIndex((x) => !x.seen);
     P.read = { module, topic, d, i: first < 0 ? d.spans.length : first };
     P.readReturn = null; P.card = null;
-    show({ kind: "read", engine: "study", module, topic, note: d.note, lecture: d.lecture });
+    show({ kind: "read", engine: "study", module, topic, note: d.note, lecture: d.lecture, dots: d.dots, coverage: [] });
   }
   function drawRead(el, c) {
     const R = P.read;
@@ -774,6 +786,14 @@ export function createPlayer(root, shell) {
 
   return {
     show,
+    jumpTo(module, topic, iid) {   // a dot: that section now; the half-done one is parked (with its draft)
+      if (P.read && P.card?.kind === "read") return readJump(iid);
+      const ta = root.querySelector(".fl-card textarea, .fl-card input[type=text]");
+      const cur = P.card?.iid || P.card?.idea;
+      if (ta && ta.value && cur && cur !== iid) (P.drafts ||= {})[cur] = ta.value;
+      restore(true); P.gen = (P.gen || 0) + 1; clearTimeout(P.poll); P.card = null;
+      return safeShow(() => post("/api/flow/study/next", { module, topic, idea: iid }));
+    },
     unpin() { restore(true); P.gen = (P.gen || 0) + 1; clearTimeout(P.poll); P.card = null; return safeShow(() => post("/api/flow/study/next", { module: shell.pick || "auto", unpin: true })); },
     takeBreak() { restore(true); return safeShow(() => post("/api/flow/study/break", { action: "start" })); },
     stop() { P.stopped = true; P.enter = null; },
@@ -813,6 +833,13 @@ export function createPlayer(root, shell) {
       }
       if (P.phase === "answer" && P.widget && P.widget.key(e)) return true;
       if (scope === "check-feedback" && P.fix && (lk === "u" || (lk === "i" && root.querySelector('[data-fix="right"]')))) { P.fix(lk === "u" ? "undo" : "right"); return true; }
+      if ((e.key === "," || e.key === ".") && scope !== "typing" && !e.ctrlKey && !e.metaKey && P.dots?.length) {
+        const k = Math.max(0, P.dots.findIndex((d) => d.current || (P.card?.iid && d.ids?.includes(P.card.iid))));
+        const n = Math.min(P.dots.length - 1, Math.max(0, k + (e.key === "." ? 1 : -1)));
+        if (n !== k) jumpDot(n);
+        return true;
+      }
+      if (e.key === " " && scope !== "typing" && toggleExpected()) { e.preventDefault(); return true; }
       if (lk === "o" && scope !== "typing" && (P.card?.iid || P.card?.idea)) { shell.openSource?.({ module: P.card.module, idea: P.card.iid || P.card.idea }); return true; }
       return false;
     },
@@ -836,6 +863,30 @@ export function createPlayer(root, shell) {
     const note = document.createElement("div"); note.className = "fl-tag"; note.textContent = `Earlier card (${P.back} back) · → forward · Enter back to your card`;
     c.prepend(note);
     root.replaceChildren(c);
+  }
+  function toggleExpected(btn = root.querySelector("[data-expmore]")) {
+    const box = btn?.closest(".fl-fb, .fl-mark, .fl-card")?.querySelector(".fl-exp");
+    if (!box) return false;
+    const open = box.classList.toggle("open");
+    btn.firstChild.textContent = open ? "Show less " : "Show full answer ";
+    return true;
+  }
+  function jumpDot(n) {
+    P.dots = P.dots.map((d, k) => ({ ...d, current: k === n }));
+    if (P.read && P.card?.kind === "read") return readJump(P.dots[n].id);
+    restore(true); P.gen = (P.gen || 0) + 1; clearTimeout(P.poll); P.card = null;
+    return safeShow(() => post("/api/flow/study/next", { module: P.dotModule, topic: P.dotTopic, idea: P.dots[n].id }));
+  }
+  function readJump(iid) {   // Read mode: show up to that span group and scroll to it (nothing is marked read or taught)
+    const R = P.read, sp = R.d.spans;
+    const k = sp.findIndex((x) => (x.ideas || []).includes(iid));
+    if (k < 0) return;
+    if (k + 1 > R.i) R.i = k + 1;
+    const el = root.querySelector(".fl-card");
+    drawRead(el, P.card);
+    P.dots = (P.dots || []).map((d) => ({ ...d, current: d.ids?.includes(iid) }));
+    shell.onCard({ ...P.card, dots: P.dots, coverage: [] });
+    el.querySelectorAll(".fl-read .fl-span")[k]?.scrollIntoView({ block: "center", behavior: "smooth" });
   }
   function restore(drop = false) {
     P.back = 0;

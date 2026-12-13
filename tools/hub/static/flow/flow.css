@@ -40,7 +40,16 @@ body.flow-on main#view { margin: 0; max-width: none; padding: 0; }
 .fl-stage { flex: 1; display: flex; flex-direction: column; align-items: center; padding: 34px 18px 60px; gap: 14px; }
 .fl-where { width: min(720px, 100%); display: flex; justify-content: space-between; align-items: baseline; color: var(--f-dim); font-size: 13px; gap: 12px; }
 .fl-where a { color: inherit; }
-.fl-dots { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.fl-exp:not(.open) { max-height: 6.4em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
+.fl-expmore { margin-top: 4px; font-size: 12px; padding: 2px 8px; }
+.fl-dots { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+.fl-dot { width: 10px; height: 10px; padding: 0; border-radius: 50%; border: 1.5px solid var(--f-dim); background: transparent; cursor: pointer; flex: none; transition: transform .15s; }
+.fl-dot.s-taught { background: linear-gradient(90deg, var(--f-accent) 50%, transparent 50%); border-color: var(--f-accent); }
+.fl-dot.s-checked { background: var(--f-good); border-color: var(--f-good); }
+.fl-dot.s-gap { border: 2px dotted var(--f-warn, #d9a441); }
+.fl-dot.cur { transform: scale(1.6); box-shadow: 0 0 0 2px var(--f-surface), 0 0 0 3px var(--f-accent); }
+.fl-dot:focus-visible { outline: 2px solid var(--f-accent); outline-offset: 2px; }
+@media (max-width: 700px) { .fl-dots { flex-wrap: nowrap; overflow-x: auto; max-width: 60vw; padding: 4px; scrollbar-width: thin; } }
 .fl-dots i { width: 9px; height: 9px; border-radius: 50%; background: var(--f-line); display: inline-block; cursor: help; }
 .fl-dots i.doing { background: color-mix(in srgb, var(--f-accent) 45%, var(--f-line)); }
 .fl-dots i.done { background: var(--f-good); }

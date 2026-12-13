@@ -28,6 +28,8 @@ with sync_playwright() as p:
     chk("after switching module, cards are IFP", got and all(m == IFP for m in got), str(got[:5]))
     chk("scope chip shows the module", "Module: IFP" in (pg.text_content(".fl-scope") or ""), pg.text_content(".fl-scope"))
     # 2. back: ← shows an earlier card, Enter returns live
+    for _ in range(3):
+        pg.keyboard.press("Enter"); pg.wait_for_timeout(2000)
     live = pg.inner_html(".fl-card")[:200]
     pg.mouse.click(5, 5)
     pg.keyboard.press("ArrowLeft"); pg.wait_for_timeout(400)
@@ -44,14 +46,57 @@ with sync_playwright() as p:
     # 3. Topics drawer: pin a Maths A topic
     pg.keyboard.press("g"); pg.wait_for_timeout(2500)
     btns = pg.query_selector_all('[data-study^="Mathematics A|"]')
-    target = btns[5].get_attribute("data-study").split("|", 1)[1]
+    import random
+    pick = random.randrange(20, len(btns))   # a topic the earlier runs haven't finished
+    target = btns[pick].get_attribute("data-study").split("|", 1)[1]
     n1 = len(cards)
-    btns[5].click(); pg.wait_for_timeout(5000)
+    btns[pick].click(); pg.wait_for_timeout(5000)
     for _ in range(2):
         pg.keyboard.press("Enter"); pg.wait_for_timeout(2500)
-    got = [c.get("topic") for c in cards[n1:] if c.get("kind") in ("check", "explain", "topic-start", "pretrain")]
+    shown = pg.text_content(".w-topic") or ""
+    got = [shown.split(" · ")[0]] if shown else []   # what's on screen (late replies from before the click are dropped)
     chk("drawer click: the cards are that topic", got and all(t == target for t in got), f"{target} vs {got[:4]}")
     chk("chip says Pinned", "Pinned" in (pg.text_content(".fl-scope") or ""), pg.text_content(".fl-scope"))
+    # 4. dots: clicking a dot serves that section
+    dots = pg.query_selector_all(".fl-dot")
+    if len(dots) >= 4:
+        want = dots[3].get_attribute("data-dot")
+        n2 = len(cards)
+        dots[3].click(); pg.wait_for_timeout(5000)
+        for _ in range(3):
+            if any((c.get("iid") or c.get("idea")) == want for c in cards[n2:]):
+                break
+            pg.keyboard.press("Enter"); pg.wait_for_timeout(2500)
+        chk("dot 4 serves section 4", any((c.get("iid") or c.get("idea")) == want for c in cards[n2:]),
+            str([(c.get("kind"), c.get("iid") or c.get("idea")) for c in cards[n2:]][:4]) + " want " + want)
+        chk("the clicked dot is now current", pg.get_attribute(f'.fl-dot[data-dot="{want}"]', "class").find("cur") >= 0)
+    else:
+        chk("topic has 4+ dots", False, str(len(dots)))
+    # 5. a long expected answer is complete (answer marked wrong, expected forced to 600+ chars)
+    LONG = ("A proposition is a statement that can be evaluated to produce a truth value once its variables are fixed. " * 7).strip()
+    hits = []
+    def fake(route):
+        r = route.fetch(); d = r.json(); hits.append(1)
+        d["feedback"] = (d.get("feedback") or {}) | {"correct": False, "score": 0, "status": "done", "expected": LONG, "wait": False}
+        route.fulfill(response=r, json=d)
+    pg.route("**/api/flow/answer", fake)
+    for _ in range(15):
+        k = pg.get_attribute(".fl-card", "data-kind")
+        if k == "check" and pg.query_selector('[data-go="submit"]'):
+            if pg.query_selector(".fl-card textarea"): pg.fill(".fl-card textarea", "not sure")
+            elif pg.query_selector(".fl-opt"): pg.click(".fl-opt")
+            pg.click('[data-go="submit"]'); pg.wait_for_timeout(2500); break
+        pg.keyboard.press("Enter"); pg.wait_for_timeout(2500)
+    pg.wait_for_timeout(2000)
+    if 0: print("KINDS/HITS:", pg.get_attribute(".fl-card", "data-kind"), len(hits), (pg.text_content(".fl-card") or "")[:200])
+    btn = pg.query_selector("[data-expmore]")
+    chk("long expected: 'Show full answer' shown", bool(btn))
+    if btn:
+        btn.click(); pg.wait_for_timeout(300)
+        txt = pg.text_content(".fl-exp") or ""
+        chk("full expected text on the card after the toggle", LONG[-80:] in txt and "open" in (pg.get_attribute(".fl-exp", "class") or ""), str(len(txt)))
+        pg.screenshot(path="long_expected.png")
+    pg.unroute_all(behavior="ignoreErrors")
     chk("no console errors", not errs, str(errs[:3]))
     b.close()
 sys.exit(0 if all(ok) else 1)

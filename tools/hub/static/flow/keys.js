@@ -21,6 +21,7 @@ export const KEYMAP = [
   ["U", "undo that answer (a misclick)", "check-feedback"],
   ["I", "I was right: the marker got it wrong", "check-feedback"],
   ["G", "every topic (Topics drawer)", "any"],
+  [", / .", "previous / next section of this topic (the dots)", "any"],
   ["O", "the note and slides for this idea (Source)", "any"],
   ["/", "ask about this card", "any"],
   ["Esc", "close", "any"],

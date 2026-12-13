@@ -760,3 +760,81 @@ def test_no_bedtime_and_stop_new_moves_or_turns_off(tmp_path):
     assert c["kind"] in ("topic-start", "pretrain", "explain", "check")
     assert planner.MODULE_DEFAULTS["Mathematics A"]["stop_new"] == "2026-12-16T21:00"
     assert planner.MODULE_DEFAULTS["Imperative and Functional Programming"]["stop_new"] == "2026-12-17T21:00"
+
+
+# ---------------------------------------------------------------- section dots
+def _start(v, topic=A):
+    c = study.next_card(v, M, topic=topic)
+    for _ in range(6):
+        if c["kind"] in ("topic-start", "pretrain"):
+            c = study.advance(v, c.get("card_id", ""), 5)
+    return c
+
+
+def test_dots_one_per_idea_in_note_order_with_current(tmp_path):
+    v = vault(tmp_path)
+    c = _start(v)
+    e = ideas.topic_entry(v, M, A)
+    d = c["dots"]
+    assert [x["id"] for x in d] == [i["id"] for i in e["ideas"]] and sum(x["current"] for x in d) <= 1
+    assert {x["state"] for x in d} <= {"todo", "taught", "checked", "gap"}
+
+
+def test_dot_jump_serves_that_section_and_skipped_are_not_taught(tmp_path):
+    v = vault(tmp_path)
+    c = _start(v)
+    e = ideas.topic_entry(v, M, A)
+    k = min(3, len(e["ideas"]) - 1)
+    target = e["ideas"][k]["id"]
+    c = study.next_card(v, M, topic=A, idea=target)
+    for _ in range(4):
+        if c["kind"] in ("topic-start", "pretrain"):
+            c = study.advance(v, c.get("card_id", ""), 5)
+    assert (c.get("iid") or c.get("idea")) == target
+    st = study.load(v)
+    for i in e["ideas"][1:k]:
+        r = st["ideas"].get(i["id"]) or {}
+        assert not r.get("taught") and not r.get("checked")
+
+
+def test_dot_jump_parks_half_done_section_and_it_resumes(tmp_path):
+    v = vault(tmp_path)
+    c = _start(v)
+    first = study.load(v)["session"]["current"]
+    e = ideas.topic_entry(v, M, A)
+    other = next(i["id"] for i in e["ideas"] if i["id"] != first["iid"])
+    study.next_card(v, M, topic=A, idea=other)
+    s = study.load(v)["session"]
+    assert first["iid"] in s["parked_ideas"]
+    c = study.next_card(v, M, topic=A, idea=first["iid"])
+    s = study.load(v)["session"]
+    assert s["current"]["iid"] == first["iid"] and s["current"]["phase"] == first["phase"]
+
+
+def test_dots_group_by_heading_past_25_ideas():
+    entry = {"ideas": [{"id": f"i{k}", "label": f"L{k}", "section": f"H{k // 10}"} for k in range(30)]}
+    d = study.dots(entry, {"ideas": {}, "session": {}})
+    assert len(d) == 3 and d[0]["ids"] == [f"i{k}" for k in range(10)]
+
+
+def test_long_expected_answer_is_complete(tmp_path):
+    from flow import cards
+    long = ("A proposition is a statement whose meaning adheres to the rules of logic, so that once its free variables "
+            "are fixed it can be evaluated to produce a truth value, in other words true or false; " * 4).strip()
+    assert len(long) > 600
+    note = f"## Explanation\n\n- {long}\n\n- Another idea here that is long enough to count.\n"
+    label = long[:160]
+    c = cards.note_check({"id": "x", "topic": "T", "label": label, "where": "explanation", "terms": []}, note)
+    assert c["expected"].startswith(label) and len(c["expected"]) > 160 and not c["expected"].endswith(" i")
+    assert c["expected"].endswith(".") or c["expected"].endswith(";") or c["expected"] in long
+    assert cards.full_text(label, "nothing matches") .endswith("…")
+
+
+def test_pinned_topic_is_taught_even_when_struggling(tmp_path):
+    v = vault(tmp_path)
+    st = study.load(v)
+    s = study._sess(st, planner.now())
+    s["recent"] = [0] * 10   # accuracy far below the band: normally reviews / a timed block only
+    study.save(v, st)
+    c = study.next_card(v, M, topic=B)
+    assert c.get("topic") == B and c.get("role") != "timed"

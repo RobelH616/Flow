@@ -37,7 +37,7 @@ def read_view(vault: Path, module: str, topic: str) -> dict:
                      "ideas": owner.get(sp["sid"], []), "check_after": (last.get(k) or [None])[0], "checks": last.get(k) or [],
                      "seen": sp["sid"] in rd.get("seen", [])})
     return {"module": module, "topic": topic, "note": e["note"], "lecture": e["lecture"], "spans": rows,
-            "cursor": rd.get("cursor", 0), "status": mastery.topic_status(e, st)}
+            "cursor": rd.get("cursor", 0), "status": mastery.topic_status(e, st), "dots": study.dots(e, st)}
 
 
 def seen(vault: Path, module: str, topic: str, sid: str) -> dict:

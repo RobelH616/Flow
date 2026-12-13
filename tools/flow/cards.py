@@ -59,6 +59,24 @@ def _overlap(idea: dict, text: str) -> float:
     return hits / max(1, len(words)) if hits >= 2 else 0.0
 
 
+def full_text(label: str, note_text: str) -> str:
+    """An idea's label is cut at 160 characters (its id depends on it): the note's whole sentence, for showing and
+    marking. Falls back to the label with an ellipsis, never a silent cut mid-word."""
+    if len(label) < 155 or not note_text:
+        return label
+    from note_items import MARKER
+    best = ""
+    text = MARKER.sub("", note_text)
+    for block in re.split(r"\n\s*\n", text) + text.splitlines():
+        c = re.sub(r"\s+", " ", re.sub(r"^\s*[-*]\s+", "", block)).strip(" -:")
+        if c.startswith(label) and len(c) > len(label) and (not best or len(c) < len(best)):
+            best = c
+    if not best:
+        return label.rstrip() + "…"
+    end = re.search(r"(?<=[.!?])\s", best[len(label):])
+    return best[:len(label) + end.start()] if end else best
+
+
 def note_items_words(label: str) -> list[str]:
     import note_items
     return note_items._words(re.sub(r"`[^`]*`", " ", label))
@@ -90,7 +108,7 @@ def note_teach(idea: dict, note_rel: str) -> dict:
 
 def note_check(idea: dict, note_text: str) -> dict | None:
     """A written check whose expected answer is the note's own words."""
-    label = idea["label"]
+    label = full_text(idea["label"], note_text)
     if idea["where"] == "flashcard":
         for q, a in ideas_mod.flashcards(note_text):
             if ideas_mod.norm(q)[:30] and ideas_mod.norm(q)[:30] in ideas_mod.norm(label):

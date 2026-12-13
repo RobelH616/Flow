@@ -129,7 +129,43 @@ def _head(vault: Path, m: str, topic: str, entry: dict | None, st: dict) -> dict
         state = {"learned": "done", "retired": "done", "taught": "doing", "pretested": "doing"}.get(rec.get("state", ""), "todo")
         cov.append({"id": i["id"], "label": i["label"], "state": state})
     return {"engine": "study", "module": m, "topic": topic, "note": (entry or {}).get("note", ""),
-            "lecture": (entry or {}).get("lecture", ""), "coverage": cov}
+            "lecture": (entry or {}).get("lecture", ""), "coverage": cov, "dots": dots(entry, st)}
+
+
+DOTS_MAX = 25
+
+
+def _dot_state(rec: dict) -> str:
+    if rec.get("checked") or (rec.get("state") in planner.LEARNED and not rec.get("nocheck") and rec.get("state") != "retired"):
+        return "checked"
+    if rec.get("state") == "retired" or rec.get("skipped"):
+        return "gap"
+    return "taught" if rec.get("taught") else "todo"
+
+
+def dots(entry: dict | None, st: dict) -> list[dict]:
+    """The topic's sections in note order: one dot per idea, or per note heading past DOTS_MAX ideas.
+    Each: id (the idea a click jumps to), label, state (todo|taught|checked|gap), ids, current."""
+    ideas_ = (entry or {}).get("ideas", [])
+    cur = ((st.get("session") or {}).get("current") or {}).get("iid", "")
+    rows = [{"id": i["id"], "label": i["label"], "state": _dot_state(st["ideas"].get(i["id"]) or {}), "ids": [i["id"]],
+             "section": i.get("section") or ""} for i in ideas_]
+    if len(rows) > DOTS_MAX:
+        groups: dict[str, dict] = {}
+        for r in rows:
+            g = groups.setdefault(r["section"] or "Other", {"label": r["section"] or "Other", "ids": [], "states": []})
+            g["ids"].append(r["id"]); g["states"].append(r["state"])
+        rows = []
+        for g in groups.values():
+            sts = g["states"]
+            state = "checked" if all(x == "checked" for x in sts) else "taught" if any(x in ("taught", "checked") for x in sts) \
+                else "gap" if all(x == "gap" for x in sts) else "todo"
+            first = next((i for i, x in zip(g["ids"], sts) if x not in ("checked",)), g["ids"][0])
+            rows.append({"id": first, "label": f"{g['label']} ({len(g['ids'])})", "state": state, "ids": g["ids"]})
+    for r in rows:
+        r.pop("section", None)
+        r["current"] = cur in r["ids"]
+    return rows
 
 
 def chunks_for(vault: Path, m: str, entry: dict, idea: dict) -> tuple[list[dict], dict]:
@@ -219,11 +255,18 @@ def next_card(vault: Path, module: str = "auto", resume: bool = False, topic: st
             s["pick"] = module
         elif module == "auto":
             s["pick"] = "auto"
-        if topic and module not in ("", "auto", "*"):   # Study this topic now (deep link / Topics drawer)
+        if topic and module not in ("", "auto", "*"):   # Study this topic now (deep link / Topics drawer / a dot)
             s["pin"] = {"module": module, "topic": topic, "idea": idea}
             s["live"] = {}
-            if s.get("current") and (s["current"]["topic"] != topic or (idea and s["current"].get("iid") != idea)):
+            cur = s.get("current")
+            if cur and cur["topic"] == topic and idea and cur.get("iid") != idea:   # a dot: the half-done section waits
+                pk = s.setdefault("parked_ideas", {})
+                pk[cur["iid"]] = cur
+                while len(pk) > 8:
+                    pk.pop(next(iter(pk)))
                 s["current"] = None
+            elif cur and cur["topic"] != topic:
+                s["current"] = None   # another topic's idea: parked by scope below
         card = _resume_card(vault, st, s, t) if resume else None
         live = s.get("live") or {}
         lp = session.PENDING.get(live.get("card_id", ""))
@@ -345,12 +388,12 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
         if c:
             return c
     # 10. no new ideas when struggling or past the stop-new time
-    if (acc is not None and acc < sett["band"][0]) or past_stop:
+    if (acc is not None and acc < sett["band"][0] and not pinned) or past_stop:   # a topic you pinned is taught anyway
         for d in due:
             c = _serve_due(vault, st, s, t, d)
             if c:
                 return c
-        c = _timed_start(vault, st, s, t, m, items)
+        c = _timed_start(vault, st, s, t, m, items) if not pinned else None
         if c:
             return c
         if past_stop:
@@ -365,6 +408,22 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
         if pin.get("idea"):   # a link to one idea starts there
             left = sorted(left, key=lambda i: i["id"] != pin["idea"])
         ranked = [{"iid": i["id"], "topic": pin["topic"], "module": m} for i in left]
+        want = pin.get("idea")
+        if want and not s.get("current"):
+            back = (s.get("parked_ideas") or {}).pop(want, None)
+            if back:   # a section left half-done: carry on where it was
+                s["current"] = back
+                pin["idea"] = ""
+                c = _continue_idea(vault, st, s, t, items_for=items)
+                if c:
+                    return c
+            elif want not in [r["iid"] for r in ranked]:   # already learned: its check
+                pin["idea"] = ""
+                c = review._fresh_check(vault, m, pin["topic"], idea_id=want)
+                if c:
+                    _tick(s, pin["topic"])
+                    return _serve(c | {"idea": want}, m, "review", _head(vault, m, pin["topic"], entry, st),
+                                  {"iid": want, "label": "Check: the section you picked"})
     for r in ranked:
         rec = st["ideas"].get(r["iid"]) or {}
         if rec.get("state") in planner.LEARNED or any(q["iid"] == r["iid"] for q in s.get("requeue", [])):
@@ -403,6 +462,13 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
                 if w:
                     return w
             s["pretrained"].append(key)
+        back = (s.get("parked_ideas") or {}).pop(r["iid"], None)
+        if back:   # a section parked by a jump resumes where it was
+            s["current"] = back
+            c = _continue_idea(vault, st, s, t, items_for=items)
+            if c:
+                return c
+            continue
         st["ideas"].setdefault(r["iid"], _idea_rec(m, r["topic"]))
         st["ideas"][r["iid"]]["depth"] = st["ideas"][r["iid"]].get("depth") or mp["depth"]
         s["current"] = {"iid": r["iid"], "module": m, "topic": r["topic"], "phase": "pretest", "chunk": 0,
