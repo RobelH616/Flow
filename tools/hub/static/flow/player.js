@@ -512,6 +512,13 @@ export function createPlayer(root, shell) {
       <div class="fl-gotit" hidden>Got it? <button class="fl-btn" data-g="y">Yes <kbd>Y</kbd></button><button class="fl-btn" data-g="n">Not yet, simpler <kbd>N</kbd></button></div>
       <div class="fl-actions"><button class="fl-btn" data-go="back">← Back</button><button class="fl-btn primary">Continue <kbd>Enter</kbd></button>
       <span class="fl-hint fl-vkeys"><kbd>S</kbd> simpler · <kbd>E</kbd> example · <kbd>W</kbd> why · <kbd>D</kbd> diagram · <kbd>K</kbd> check me · <kbd>T</kbd> read aloud</span></div>`;
+    if (c.tailored?.reasons?.length) {   // why it's tailored comes from my record, never from the model
+      const pill = document.createElement("span");
+      pill.className = "fl-tailored" + (c.for_you ? " on" : "");
+      pill.textContent = `Tailored to you · because ${c.tailored.reasons[0]}`;
+      pill.title = c.tailored.reasons.join(" · ") + (c.tailored.skipped?.length ? ` · (${c.tailored.skipped.length} basic chunk(s) skipped)` : "");
+      el.querySelector(".fl-chunkdots").after(pill);
+    }
     const body = el.querySelector(".fl-explain");
     const vers = P.variants[c.card_id] = P.variants[c.card_id] || [{ label: "v1", text: c.text || "", tag: c.tag || "" }];
     let cur = 0;

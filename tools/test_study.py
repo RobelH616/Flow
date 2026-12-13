@@ -477,3 +477,65 @@ def test_natural_lecture_order():
     from learner import path
     assert sorted(["10", "2", "1"], key=path.natural) == ["1", "2", "10"]
     assert path.natural("W02") < path.natural("W10")
+
+
+# ---------------------------------------------------------------- 8f: tailored to my answers
+from flow import adapt  # noqa: E402
+
+
+def _miss(v, topic, mine, slug=""):
+    mistakes.add(v, topic, "What does [^a] match?", mine, "any one character except a", "concept",
+                 why="negation inside brackets", source="Flow (learn)", misconception=slug) if slug else \
+        mistakes.add(v, topic, "What does [^a] match?", mine, "any one character except a", "recall", source="Flow (learn)")
+
+
+def test_context_quotes_my_answer_and_fingerprint_is_stable(tmp_path):
+    v = vault(tmp_path)
+    e = ideas.topic_entry(v, M, A)
+    idea = e["ideas"][1]
+    ctx0 = adapt.learner_context(v, M, A, idea)
+    assert not adapt.material(ctx0)
+    _miss(v, A, "the start of the line", "caret-inside-means-anchor")
+    ctx = adapt.learner_context(v, M, A, idea)
+    assert ctx["known"]["recent"][0]["mine"] == "the start of the line"   # verbatim
+    assert ctx["misconceptions"][0]["slug"] == "caret-inside-means-anchor" and len(json.dumps(ctx)) / 4 <= adapt.TOKENS
+    assert adapt.learner_context(v, M, A, idea)["fp"] == ctx["fp"]   # nothing new: same fingerprint
+    _miss(v, A, "a literal caret", "caret-is-literal")
+    assert adapt.learner_context(v, M, A, idea)["fp"] != ctx["fp"]   # a new misconception changes it
+    assert any("caret" in r or "negation" in r for r in adapt.reasons(ctx))
+
+
+def test_last_time_chunk_without_ai_and_pill_reason_from_context(tmp_path):
+    v = vault(tmp_path)
+    e = ideas.topic_entry(v, M, A)
+    idea = e["ideas"][1]
+    _miss(v, A, "the start of the line")
+    base = [{"k": "claim", "text": "c", "tag": ""}, {"k": "trap", "text": "t", "tag": ""}]
+    shown, info = adapt.tailor(v, M, e, idea, base)   # generation is off in tests: the free last-time chunk
+    assert any(c.get("tag") == "[from your answers]" and "the start of the line" in c["text"] for c in shown)
+    assert info and "the start of the line" in info["reasons"][0]
+
+
+def test_delta_grounding_drops_ungrounded_facts_and_tags_learner_words(tmp_path, monkeypatch):
+    v = vault(tmp_path)
+    e = ideas.topic_entry(v, M, A)
+    idea = e["ideas"][1]
+    _miss(v, A, "the start of the line", "caret-inside-means-anchor")
+    ctx = adapt.learner_context(v, M, A, idea)
+
+    def run(system, prompt):
+        assert "the start of the line" in prompt and "caret-inside-means-anchor" in prompt
+        yield json.dumps({"kind": "delta", "slot": "before_trap", "type": "learner", "k": "trap", "text": "You wrote: the start of the line."}) + "\n"
+        yield json.dumps({"kind": "delta", "slot": "before_trap", "type": "course_fact", "k": "trap", "text": "Zebras orbit quantum nebulae daily.", "excerpt": 0, "quote": ""}) + "\n"
+        yield {"type": "result", "total_cost_usd": 0.001}
+    d = adapt.make_delta(v, M, e, idea, ctx, runner=run, search=lambda m, q, n: [PAGE])
+    assert len(d["chunks"]) == 1 and d["chunks"][0]["tag"] == "[from your answers]"   # the made-up fact is dropped
+    shown, info = adapt.tailor(v, M, e, idea, [{"k": "claim", "text": "c", "tag": ""}, {"k": "trap", "text": "t", "tag": ""}])
+    assert [c["text"] for c in shown][1] == "You wrote: the start of the line." and info["delta"] == "ready"
+
+
+def test_pretest_right_fast_skips_basics_but_still_checks(tmp_path):
+    v = vault(tmp_path)
+    ctx = {"known": {"pretest": "right_fast", "recent": []}, "misconceptions": [], "struggling": False}
+    plan = adapt.adapt_plan([{"k": "claim"}, {"k": "example"}, {"k": "trap"}], ctx)
+    assert plan["skip"] == [0, 1]

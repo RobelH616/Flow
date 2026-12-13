@@ -26,7 +26,7 @@ sys.path.insert(0, str(TOOLS))
 import note_items  # noqa: E402,F401
 from learner import bank, events, model  # noqa: E402
 
-from . import cards, cram_flow, explain, ideas, planner, record, review, session  # noqa: E402
+from . import adapt, cards, cram_flow, explain, ideas, planner, record, review, session  # noqa: E402
 
 STATE = "Progress/flow/study.json"
 MODE_FOR = {"pretest": "testout", "check": "learn", "relearn": "review", "review": "review", "timed": "cram", "recap": "review",
@@ -457,6 +457,15 @@ def _continue_idea(vault: Path, st: dict, s: dict, t: dt.datetime, items_for: li
         if acc is not None and acc > sett["band"][3] and not cur.get("reteach"):
             show = show[:1]   # going well: one chunk, then a check
         show = show or chunks[:1]
+        if "shown" not in cur:   # tailored once per pass through the idea, so chunk numbers stay put
+            if cur.get("chunk", 0) == 0:
+                try:
+                    tshow, tinfo = adapt.tailor(vault, m, entry, idea, show if not (rec.get("halts") and not full) else chunks, st)
+                except Exception as e:
+                    print("flow: tailor:", e)
+                    tshow, tinfo = show, None
+                cur["shown"], cur["tinfo"] = tshow, tinfo
+        show = cur.get("shown") or show
         i = cur.get("chunk", 0)
         if i < len(show):
             ch = show[i]
@@ -464,7 +473,8 @@ def _continue_idea(vault: Path, st: dict, s: dict, t: dt.datetime, items_for: li
             out = session._serve(card | {"engine": "study", "role": "explain"}, m, "learn", {"engine": "study", "role": "explain"})
             return head | {"kind": "explain", "card_id": out["card_id"], "iid": idea["id"], "chunk": i + 1, "of": len(show),
                            "k": ch["k"], "text": ch["text"], "tag": ch["tag"], "gen": gen, "label": idea["label"],
-                           "reteach": bool(cur.get("reteach")), "mode": "learn"}
+                           "reteach": bool(cur.get("reteach")), "mode": "learn", "tailored": cur.get("tinfo"),
+                           "for_you": bool(ch.get("tailored"))}
         rec["state"] = "taught" if rec["state"] in ("new", "pretested") else rec["state"]
         cur["phase"], cur["chunk"] = "check", 0
     if cur["phase"] == "check":
@@ -801,6 +811,7 @@ def _apply(vault: Path, p: dict, correct: bool, seconds, asked: bool, fb: dict) 
             same = cur.get("iid") == iid
             if role == "pretest":
                 fast = seconds is not None and seconds <= FAST_S.get(p["type"], 30)
+                rec["pretest"] = ("right_fast" if fast and p.get("confidence", "") != "guess" else "right") if correct else "wrong"
                 if correct and fast and p.get("confidence", "") != "guess":
                     rec["ok"] = 1
                     rec["state"] = "pretested"
@@ -884,6 +895,13 @@ def _missed(vault: Path, st: dict, s: dict, rec: dict, iid: str, m: str, fb: dic
     rec["state"] = "taught"
     if same:
         s["current"] = None
+    try:   # the re-teach 3-5 cards from now: a delta aimed at this mistake, written while other cards are shown
+        e2 = _entry(vault, m, rec["topic"])
+        i2 = _idea(e2, iid) if e2 else None
+        if i2:
+            adapt.request_delta(vault, m, e2, i2, adapt.learner_context(vault, m, rec["topic"], i2, st))
+    except Exception as e:
+        print("flow: delta request:", e)
     s.setdefault("requeue", []).append({"iid": iid, "module": m, "topic": rec["topic"], "after": RNG.randint(*REASK),
                                         "phase": "explain", "full": True, "mistake": fb.get("mistake", "")})
     if rec["halts"] >= 2:   # stuck twice: the weakest prerequisite idea first
