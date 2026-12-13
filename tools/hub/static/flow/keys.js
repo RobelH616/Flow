@@ -19,6 +19,7 @@ export const KEYMAP = [
   ["↑ ↓, Alt+↑ ↓", "choose / move a line", "check-answer"],
   ["Ctrl+Z", "undo a stroke (drawing)", "check-answer"],
   ["G", "every topic (Topics drawer)", "any"],
+  ["O", "the note and slides for this idea (Source)", "any"],
   ["/", "ask about this card", "any"],
   ["Esc", "close", "any"],
   ["Ctrl+K", "find anything", "any"],

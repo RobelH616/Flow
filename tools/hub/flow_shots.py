@@ -72,7 +72,7 @@ with sync_playwright() as pw:
                 pg.wait_for_selector(".fl-card textarea")
                 pg.locator(".fl-card textarea").fill("I don't know" if wrong else "It matches one character from the set.")
                 pg.keyboard.press("Enter")
-        elif kind in ("topic-start", "explain", "pretrain", "resume", "mock", "study-done", "break"):   # Study mode cards
+        elif kind in ("topic-start", "explain", "pretrain", "resume", "mock", "study-done", "break", "read"):   # Study mode cards
             pg.keyboard.press("Enter")
         elif kind == "writing":
             time.sleep(1)
@@ -104,6 +104,23 @@ with sync_playwright() as pw:
     pg.goto(a.url + "/#/legacy/drill")
     time.sleep(1.5)
     shot("legacy-drill")
+    # §8c: an old topic link lands in Flow's Read mode; O opens the Source drawer; Ctrl+K finds inside Flow
+    pg.goto(a.url + "/#/flow")
+    pg.wait_for_selector(".fl-card .fl-kind", timeout=20000)
+    topic = pg.evaluate("() => (document.querySelector('.w-topic a') || {}).textContent || ''")
+    href = pg.evaluate("() => (document.querySelector('.w-topic a') || {}).getAttribute && document.querySelector('.w-topic a').getAttribute('href')")
+    if href:
+        pg.goto(a.url + "/" + href)
+        pg.wait_for_selector('.fl-card[data-kind="read"]', timeout=20000)
+        pg.keyboard.press("Enter")
+        time.sleep(1)
+        shot("read")
+    pg.keyboard.press("Control+k")
+    time.sleep(0.3)
+    pg.keyboard.type(topic.split()[0] if topic else "the")
+    time.sleep(1.2)
+    shot("find")
+    pg.keyboard.press("Escape")
     b.close()
 
 print(f"\n{sum(seen.values())} screenshots in {out}")

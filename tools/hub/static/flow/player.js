@@ -22,6 +22,8 @@ export function createPlayer(root, shell) {
   document.body.appendChild(tray);
 
   const renderMd = (md, el) => window.renderMd(md, el);
+  const readHref = (c) => `#/flow?module=${encodeURIComponent(c.module || shell.module || "")}&topic=${encodeURIComponent(c.topic || "")}&view=read`;
+  root.addEventListener("click", (e) => { if (e.target.closest("[data-exam]")) { e.preventDefault(); shell.openExam?.(); } });
   const review = () => shell.mode === "review";
   const cramOn = () => shell.mode === "cram";
   const studyOn = () => shell.mode === "study";
@@ -64,6 +66,12 @@ export function createPlayer(root, shell) {
     el.className = "fl-card";
     el.dataset.kind = k; el.dataset.type = card.type || "";
     root.replaceChildren(el);
+    if ((card.iid || card.idea) && card.module && ["explain", "check", "teach"].includes(k)) setTimeout(() => {   // Source (O)
+      if (P.card !== card || el.querySelector("[data-src]")) return;
+      const b = document.createElement("button"); b.className = "fl-linkbtn"; b.dataset.src = "1";
+      b.innerHTML = `Source <kbd>O</kbd>`; b.onclick = () => shell.openSource?.({ module: card.module, idea: card.iid || card.idea });
+      el.appendChild(b);
+    }, 0);
     if (k === "offer-testout") return drawTestout(el, card);
     if (k === "teach") return drawTeach(el, card);
     if (k === "check") return drawCheck(el, card);
@@ -84,6 +92,7 @@ export function createPlayer(root, shell) {
     if (k === "mock") return drawMock(el, card);
     if (k === "study-done") return drawStudyDone(el, card);
     if (k === "cl-done") return drawClDone(el, card);
+    if (k === "read") return drawRead(el, card);
     el.innerHTML = `<div class="fl-body">${esc(card.text || card.error || "Nothing to show.")}</div>`;
   }
 
@@ -124,7 +133,7 @@ export function createPlayer(root, shell) {
       after.hidden = false;
       after.innerHTML = `<div class="fl-body fl-lines"></div><div class="fl-tag"></div>
         <div class="fl-actions"><button class="fl-btn primary" data-go="cont">Got it <kbd>Enter</kbd></button>
-        <a class="fl-btn" href="#/legacy/note?path=${encodeURIComponent(c.note)}" target="_blank" rel="noopener">Open note</a>
+        <a class="fl-btn" href="${readHref(c)}">Read the note</a>
         <span class="fl-hint"><kbd>/</kbd> ask</span></div>`;
       renderMd(c.lines.map((l) => (c.lines.length > 1 ? "- " : "") + l).join("\n"), after.querySelector(".fl-lines"));
       renderMd(c.tag || "", after.querySelector(".fl-tag"));
@@ -308,7 +317,7 @@ export function createPlayer(root, shell) {
   function drawCramRead(el, c) {
     el.innerHTML = kindLine(c.kind === "cram-reteach" ? "Another way to see it" : "Quick first pass", `<span class="pill">${esc(c.topic)}</span>`)
       + `<div class="fl-body fl-lines"></div><div class="fl-tag"></div><div class="fl-actions"><button class="fl-btn primary">Carry on <kbd>Enter</kbd></button>
-      ${c.note ? `<a class="fl-btn" href="#/legacy/note?path=${encodeURIComponent(c.note)}" target="_blank" rel="noopener">Open note</a>` : ""}</div>`;
+      ${c.note ? `<a class="fl-btn" href="${readHref(c)}">Read the note</a>` : ""}</div>`;
     renderMd((c.lines || []).map((l) => (c.lines.length > 1 ? "- " : "") + l).join("\n"), el.querySelector(".fl-lines"));
     renderMd(c.tag || "", el.querySelector(".fl-tag"));
     el.querySelector("button").onclick = cramNext; P.enter = cramNext; el.querySelector("button").focus();
@@ -317,7 +326,7 @@ export function createPlayer(root, shell) {
     const pct = c.done ? Math.round((100 * c.right) / c.done) : null;
     el.innerHTML = kindLine("Cram") + `<div class="fl-big">${c.why === "time" ? "Time's up" : "Plan done"}${pct != null ? `: ${pct}%` : ""}</div>
       <div class="fl-body">${c.done ? `${c.right}/${c.done} right. Misses are in your mistakes list and come back in Review.` : "Nothing was answered."}
-      When every lecture is studied, the full mock is on the <a href="#/legacy/papers">Papers page</a>.</div>
+      When every lecture is studied, the full mock is in the <a href="#" data-exam>Exam drawer</a>.</div>
       ${(c.where || []).length ? `<h3 style="margin:14px 0 6px;font-size:14px">Where to look (open book): your slowest questions</h3><ul class="fl-where-list">${c.where.map((w) => `<li><b>${esc(w.topic)}</b>: ${esc(w.stem)}… <span class="pill">${w.seconds}s${w.wrong ? ", missed" : ""}</span> → <a href="/file/${encodeURI(w.file)}#page=${w.page}" target="_blank" rel="noopener">${esc(w.file.split("/").pop())} p.${w.page}</a></li>`).join("")}</ul>` : ""}
       <div class="fl-actions"><button class="fl-btn primary">New cram <kbd>Enter</kbd></button></div>`;
     const go = () => show({ kind: "cram-setup", mode: "cram" });
@@ -373,7 +382,7 @@ export function createPlayer(root, shell) {
     const act = document.createElement("div"); act.className = "fl-actions";
     act.innerHTML = `<button class="fl-btn primary">Continue <kbd>Enter</kbd></button>`;
     card.appendChild(act);
-    const go = () => { P.enter = null; studyOn() ? studyNext() : show(P.next); };
+    const go = () => { P.enter = null; if (P.readReturn) return P.readReturn(); studyOn() ? studyNext() : show(P.next); };
     act.querySelector("button").onclick = go; P.enter = go;
   }
   function showFeedback(c, fb) {
@@ -396,7 +405,7 @@ export function createPlayer(root, shell) {
     act.className = "fl-actions";
     act.innerHTML = `<button class="fl-btn primary">Next <kbd>Enter</kbd></button>`;
     card.appendChild(act);
-    const go = () => { P.enter = null; P.next ? show(P.next) : studyOn() ? studyNext() : null; };
+    const go = () => { P.enter = null; if (P.readReturn) return P.readReturn(); P.next ? show(P.next) : studyOn() ? studyNext() : null; };
     act.querySelector("button").onclick = go;
     P.enter = go;
     act.querySelector("button").focus();
@@ -493,10 +502,12 @@ export function createPlayer(root, shell) {
     el.innerHTML = kindLine("Next topic", `<span class="pill">${esc(MOD_SHORT(c.module))}</span>${c.depth === "recognition" ? `<span class="pill">quick pass</span>` : ""}`)
       + `<div class="fl-big"></div>
       <div class="fl-strip"><span>~<b>${c.minutes}</b> min</span><span>${c.ideas_left} ideas</span><span>${ms}</span><span><b>${c.ready}%</b> ready</span></div>
+      ${c.summary ? `<div class="fl-body fl-gist"></div>` : ""}
       <div class="fl-body fl-summary">${(c.triage || []).map((l) => `<div>${esc(l)}</div>`).join("")}${(c.warnings || []).map((w) => `<div class="fl-warn">${esc(w)}</div>`).join("")}</div>
       <div class="fl-actions"><button class="fl-btn primary">Start <kbd>Enter</kbd></button>
-      <a class="fl-btn" href="#/legacy/note?path=${encodeURIComponent(c.note || "")}" target="_blank" rel="noopener">Open note</a></div>`;
+      <a class="fl-btn" href="${readHref(c)}">Read the note</a></div>`;
     el.querySelector(".fl-big").textContent = c.topic;
+    if (c.summary) renderMd(c.summary, el.querySelector(".fl-gist"));
     const go = async () => { P.enter = null; safeShow(() => post("/api/flow/study/advance", { card_id: "" })); };
     el.querySelector("button").onclick = go; P.enter = go; el.querySelector("button").focus();
   }
@@ -624,9 +635,66 @@ export function createPlayer(root, shell) {
   }
   function drawMock(el, c) {
     el.innerHTML = kindLine("Mock exam", `<span class="pill">${esc(MOD_SHORT(c.module))}</span>`) + `<div class="fl-big">Time for a full mock</div>
-      <div class="fl-body">The exam is close: one full timed mock now shows where you'll lose marks. It's on the Papers page.</div>
-      <div class="fl-actions"><a class="fl-btn primary" href="#/legacy/papers">Open Papers</a><button class="fl-btn" data-go="later">Not now <kbd>Enter</kbd></button></div>`;
+      <div class="fl-body">The exam is close: one full timed mock now shows where you'll lose marks. It's in the Exam drawer.</div>
+      <div class="fl-actions"><button class="fl-btn primary" data-exam>Open the Exam drawer</button><button class="fl-btn" data-go="later">Not now <kbd>Enter</kbd></button></div>`;
     el.querySelector('[data-go="later"]').onclick = studyNext; P.enter = studyNext;
+  }
+  // ---------------------------------------------------------------- Read mode: the note span by span, checks in between
+  async function readMode(module, topic) {
+    root.innerHTML = `<div class="fl-card"><div class="fl-body">Loading the note…</div></div>`;
+    const d = await window.api(`/api/flow/read?module=${encodeURIComponent(module)}&topic=${encodeURIComponent(topic)}`);
+    if (d.error) { window.toast?.(d.error, 5000); return studyNext(); }
+    const first = d.spans.findIndex((x) => !x.seen);
+    P.read = { module, topic, d, i: first < 0 ? d.spans.length : first };
+    P.readReturn = null; P.card = null;
+    show({ kind: "read", engine: "study", module, topic, note: d.note, lecture: d.lecture });
+  }
+  function drawRead(el, c) {
+    const R = P.read;
+    const sp = R.d.spans;
+    const st = R.d.status || {};
+    el.innerHTML = kindLine("Read the note", `<span class="pill">${esc(MOD_SHORT(c.module))}</span>`)
+      + `<div class="fl-big"></div><div class="fl-hint fl-rstat">${esc(st.header || "")}${st.fully_learned ? ` · <b>Fully learned</b>` : ""}</div>
+      <div class="fl-read"></div><div class="fl-actions"></div>`;
+    el.querySelector(".fl-big").textContent = c.topic;
+    const box = el.querySelector(".fl-read");
+    sp.slice(0, R.i).forEach((x, k) => {
+      const d = document.createElement("div");
+      d.className = "fl-span k-" + x.kind + (x.nonexam ? " nonexam" : "") + (k === R.i - 1 ? " last" : "");
+      if (x.kind === "heading") d.innerHTML = `<h4>${esc(x.md)}</h4>`; else renderMd(x.md, d);
+      if (x.nonexam) d.insertAdjacentHTML("afterbegin", `<span class="fl-chip">non-examinable · context</span>`);
+      box.appendChild(d);
+    });
+    const done = R.i >= sp.length;
+    const act = el.querySelector(".fl-actions");
+    act.innerHTML = done ? `<button class="fl-btn primary">Back to Study <kbd>Enter</kbd></button>` :
+      `<button class="fl-btn primary">${R.i ? "Next" : "Start reading"} <kbd>Enter</kbd></button><button class="fl-btn" data-out>Back to Study</button>
+       <span class="fl-hint">${R.i}/${sp.length}</span>`;
+    const go = done ? () => { P.read = null; location.hash = "#/flow"; } : nextSpan;
+    act.querySelector("button").onclick = go; P.enter = go;
+    act.querySelector("[data-out]")?.addEventListener("click", () => { P.read = null; location.hash = "#/flow"; });
+    box.lastElementChild?.scrollIntoView({ block: "nearest" });
+  }
+  async function nextSpan() {
+    const R = P.read;
+    if (!R) return;
+    R.pending = R.pending || [];
+    do {   // a heading comes with what follows it
+      const x = R.d.spans[R.i++];
+      x.seen = true;
+      post("/api/flow/read/seen", { module: R.module, topic: R.topic, sid: x.sid }).catch(() => {});
+      R.pending.push(...(x.checks || (x.check_after ? [x.check_after] : [])));
+    } while (R.i < R.d.spans.length && R.d.spans[R.i - 1].kind === "heading");
+    return nextReadCheck();
+  }
+  async function nextReadCheck() {   // each idea whose last span was just read gets its check, one after another
+    const R = P.read;
+    while (R && R.pending.length) {
+      const iid = R.pending.shift();
+      const c = await post("/api/flow/read/check", { module: R.module, topic: R.topic, idea: iid }).catch(() => null);
+      if (c && c.kind === "check") { P.readReturn = () => { P.readReturn = null; nextReadCheck(); }; return show(c); }
+    }
+    if (R) show({ kind: "read", engine: "study", module: R.module, topic: R.topic });
   }
   function drawStudyDone(el, c) {
     el.innerHTML = kindLine("Study") + `<div class="fl-big">Nothing more right now</div><div class="fl-body">${esc(c.why || "")}</div>
@@ -655,7 +723,8 @@ export function createPlayer(root, shell) {
   return {
     show,
     stop() { P.stopped = true; P.enter = null; },
-    studyTopic(module, topic) { P.card = null; P.history = []; return safeShow(() => post("/api/flow/study/next", { module, topic })); },
+    studyTopic(module, topic, idea = "") { P.card = null; P.history = []; P.read = null; P.readReturn = null; return safeShow(() => post("/api/flow/study/next", { module, topic, idea })); },
+    readTopic: (module, topic) => readMode(module, topic),
     async start(topic) {
       root.innerHTML = `<div class="fl-card"><div class="fl-body">Loading…</div></div>`;
       P.card = null; P.history = [];
@@ -683,12 +752,13 @@ export function createPlayer(root, shell) {
         if (P.vkey && P.vkey(e.key === "[" || e.key === "]" ? e.key : lk)) return true;
       }
       if (P.phase === "answer" && P.widget && P.widget.key(e)) return true;
+      if (lk === "o" && scope !== "typing" && (P.card?.iid || P.card?.idea)) { shell.openSource?.({ module: P.card.module, idea: P.card.iid || P.card.idea }); return true; }
       return false;
     },
     askOpened() { if (P.card?.kind === "check" && P.phase === "answer") P.asked.add(P.card.card_id); },
     context() {
       const c = P.card || {};
-      return { topic: c.topic, note: c.note, kind: c.kind, text: c.kind === "check" ? (c.prompt || c.public?.stem || "") : (c.lines || []).join(" ") };
+      return { topic: c.topic, note: c.note, kind: c.kind, module: c.module, iid: c.iid || c.idea, text: c.kind === "check" ? (c.prompt || c.public?.stem || "") : (c.lines || []).join(" ") };
     },
     // J/K: look back at earlier cards (read-only); K returns to the live card
     backward() { if (P.back < P.history.length) { P.back++; peek(); } },

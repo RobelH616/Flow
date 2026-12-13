@@ -29,7 +29,7 @@ TYPE_MAP = {"mcq": "mcq", "predict": "short", "written": "explain", "cloze": "sh
             "trace": "trace", "truthtable": "calculation", "boolean": "calculation", "choice": "mcq",
             "faded": "calculation"}
 MODES = {"learn": ("prompted", "check"), "testout": ("unprompted", "placement"), "boss": ("unprompted", "final"),
-         "review": ("unprompted", "retest"), "cram": ("unprompted", "check")}
+         "review": ("unprompted", "retest"), "cram": ("unprompted", "check"), "read": ("prompted", "check")}
 
 
 def how(mode: str, asked: bool) -> tuple[str, str, str]:

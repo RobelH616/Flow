@@ -22,6 +22,7 @@ import note_items  # noqa: E402
 from learner import model, path as learn_path  # noqa: E402
 
 MIN_IDEAS = 2
+CACHE_V = 2   # 2: ideas carry their note spans; leftover spans are ideas too (coverage map, §8c)
 
 
 def norm(label: str) -> str:
@@ -105,18 +106,33 @@ def _cache(vault: Path, module: str) -> Path:
 _memo: dict = {}
 
 
-def _stamp(vault: Path) -> tuple:
-    """Changes whenever any concept or lecture note changes (cheap: file times only)."""
-    ts = [p.stat().st_mtime_ns for p in vault.glob("Modules/*/Concepts/*.md")]
-    ts += [p.stat().st_mtime_ns for p in vault.glob("Modules/*/Lectures/*.md")]
-    return (len(ts), max(ts, default=0), sum(ts) % 1_000_003)
+_stamps: dict = {}
+STAMP_TTL = 2.0   # seconds a module's file-time stamp is trusted (tests set 0)
+
+
+def _stamp(vault: Path, module: str = "") -> tuple:
+    """Changes whenever a concept or lecture note changes (file times only), checked at most every 2 s per module."""
+    import time
+    key = (str(vault), module)
+    hit = _stamps.get(key)
+    if hit and time.monotonic() - hit[0] < STAMP_TTL:
+        return hit[1]
+    root = vault / "Modules"
+    ts = [p.stat().st_mtime_ns for p in root.glob("*/Concepts/**/*.md")]   # topics may live in another module's folder
+    ts += [p.stat().st_mtime_ns for p in root.glob("*/Lectures/*.md")]
+    for f in (_cache(vault, module).with_name(f"{module}.extra.json"), vault / ".hub" / "flow" / "coverage" / f"{module}.extra.json"):
+        if f.exists():
+            ts.append(f.stat().st_mtime_ns)
+    st = (len(ts), max(ts, default=0), sum(ts) % 1_000_003)
+    _stamps[key] = (time.monotonic(), st)
+    return st
 
 
 def module_ideas(vault: Path, module: str) -> list[dict]:
     """[{topic, lecture, note, prereqs, links, ideas: [...]}] in teaching order (learner/path.py's order).
     Kept in memory until a note changes (reading every note took ~0.8 s per card)."""
     key = (str(vault), module)
-    stamp = _stamp(vault)
+    stamp = _stamp(vault, module)
     hit = _memo.get(key)
     if hit and hit[0] == stamp:
         return hit[1]
@@ -133,6 +149,8 @@ def _build(vault: Path, module: str) -> list[dict]:
     except (OSError, ValueError):
         cache = {}
     out, fresh = [], {}
+    from flow import coverage
+    extras = coverage.load_extra(vault, module)
     for topic, lecture in learn_path.ordered(vault, module, graph):
         node = graph[topic]
         p = vault / node["path"]
@@ -142,15 +160,54 @@ def _build(vault: Path, module: str) -> list[dict]:
             continue
         h = content_hash(text)
         hit = cache.get(node["path"])
-        ideas = hit["ideas"] if hit and hit.get("hash") == h else split(text, node["path"], topic)
-        fresh[node["path"]] = {"hash": h, "ideas": ideas}
+        if hit and hit.get("hash") == h and hit.get("v") == CACHE_V:
+            ideas, retired = hit["ideas"], hit.get("retired", [])
+        else:
+            from flow import coverage
+            ideas, _ = coverage.map_ideas(text, split(text, node["path"], topic), node["path"], topic)
+            old = (hit or {}).get("ideas") or []
+            ideas, gone = coverage.match(old, ideas) if old else ([i | {"status": "same"} for i in ideas], [])
+            if hit and hit.get("v") != CACHE_V:   # first build with spans: nothing really changed
+                ideas = [dict(i, status="same") if i.get("status") == "changed" else i for i in ideas]
+            retired = ((hit or {}).get("retired") or []) + gone
+        fresh[node["path"]] = {"hash": h, "v": CACHE_V, "ideas": ideas, "retired": retired}
+        extra = extras.get(topic, [])
+        have = {i["id"] for i in ideas}
+        ideas = ideas + [dict(i, status="new") for i in extra if i["id"] not in have]
         links = [n for n in dict.fromkeys(model.LINK.findall(text)) if n in graph and n != topic]
         out.append({"topic": topic, "lecture": lecture, "note": node["path"], "prereqs": node["prereqs"],
-                    "links": links, "hash": h, "ideas": ideas})
+                    "links": links, "hash": h, "ideas": [i for i in ideas if not i.get("nonexam")],
+                    "nonexam_ideas": [i for i in ideas if i.get("nonexam")],
+                    "slide_refs": [r for i in extra for r in i.get("slide_refs", [])]})
     if fresh != cache:
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(json.dumps(fresh, ensure_ascii=False, indent=1), encoding="utf-8")
     return out
+
+
+def retired(vault: Path, module: str) -> list[str]:
+    """Ids of ideas whose text left the note (idea_srs skips them)."""
+    try:
+        cache = json.loads(_cache(vault, module).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [i["id"] for v in cache.values() for i in v.get("retired", [])]
+
+
+def find(vault: Path, module: str, terms: str, k: int = 10) -> list[dict]:
+    """Ideas matching some words, best first, with their Flow links (for the tutor's links)."""
+    from urllib.parse import quote
+    from flow import coverage
+    q = coverage.words(terms)
+    out = []
+    for e in module_ideas(vault, module):
+        for i in e["ideas"]:
+            w = coverage.words(i["label"] + " " + e["topic"])
+            s = len(q & w) / max(1, len(q))
+            if s > 0:
+                out.append((s, {"topic": e["topic"], "idea": i["id"], "label": i["label"],
+                                "href": f"#/flow?module={quote(module)}&topic={quote(e['topic'])}&idea={i['id']}&view=study"}))
+    return [x for _, x in sorted(out, key=lambda t: -t[0])[:k]]
 
 
 def topic_entry(vault: Path, module: str, topic: str) -> dict | None:
@@ -160,9 +217,37 @@ def topic_entry(vault: Path, module: str, topic: str) -> dict | None:
 def main():
     import os
     ap = argparse.ArgumentParser()
-    ap.add_argument("--module", required=True)
+    ap.add_argument("--module", default="")
+    ap.add_argument("--audit", action="store_true")
+    ap.add_argument("--all", action="store_true")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--strict", action="store_true")
+    ap.add_argument("--find", default="")
     a = ap.parse_args()
     vault = Path(os.environ.get("STUDY_VAULT") or TOOLS.parent)
+    if a.find:
+        for h in find(vault, a.module, a.find):
+            print(f"{h['topic']} :: {h['label'][:90]}\n   {h['href']}")
+        return
+    if a.audit:
+        from flow import coverage, planner
+        mods = planner.exam_modules(vault, planner.now()) if a.all or not a.module else [a.module]
+        bad = 0
+        res = []
+        for m in mods:
+            cov = coverage.build(vault, m)
+            r = coverage.audit(vault, m, cov)
+            res.append(r)
+            bad += len(r["gaps"])
+            if not a.json:
+                pcts = [t["pct"] for t in cov["topics"].values()]
+                print(f"{m}: coverage {round(sum(pcts) / max(1, len(pcts)))}% · gaps {len(r['gaps'])} · no_teach {len(r['no_teach'])} · "
+                      f"no_check {len(r['no_check'])} · weak_check {len(r['weak_check'])} · changed {len(r['changed'])} · dups {len(r['dups'])}")
+                for g in r["gaps"][:30]:
+                    print(f"   gap  {g['topic']}: {g['ref']}")
+        if a.json:
+            print(json.dumps(res, ensure_ascii=False, indent=1))
+        sys.exit(1 if a.strict and bad else 0)
     topics = module_ideas(vault, a.module)
     for t in topics:
         print(f"{t['topic']}  ({t['lecture']}, {len(t['ideas'])} ideas)")

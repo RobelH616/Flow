@@ -5,6 +5,9 @@ import { createPlayer } from "./player.js";
 import { confetti, sound } from "./juice.js";
 import { helpHTML } from "./keys.js";
 import { createTopics } from "./topics.js";
+import { createSource } from "./source.js";
+import { createFind } from "./find.js";
+import { createMaterials, createExam } from "./drawers.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const get = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
@@ -96,7 +99,7 @@ export async function mountFlow(view) {
   function drawCoverage(card) {
     const cov = card.coverage || [];
     const done = cov.filter((c) => c.state === "done").length;
-    $(".w-topic").innerHTML = `<a href="#/legacy/topic?path=${encodeURIComponent(card.note || "")}" title="Open the topic page">${esc(card.topic || "")}</a>${card.lecture ? ` · <span>${esc(card.lecture)}</span>` : ""}`;
+    $(".w-topic").innerHTML = `<a href="#/flow?module=${encodeURIComponent(card.module || S.module)}&topic=${encodeURIComponent(card.topic || "")}&view=read" title="Read the note">${esc(card.topic || "")}</a>${card.lecture ? ` · <span>${esc(card.lecture)}</span>` : ""}`;
     $(".fl-dots").innerHTML = cov.map((c) => `<i class="${c.state}" title="${esc((c.state === "done" ? "✓ " : c.state === "doing" ? "… " : "○ ") + c.label)}"></i>`).join("");
     $(".s-cov").textContent = cov.length ? `${done}/${cov.length}` : "–";
     $(".s-bar").style.width = cov.length ? `${(100 * done) / cov.length}%` : "0";
@@ -183,9 +186,9 @@ export async function mountFlow(view) {
     <label><input type="checkbox" data-s="nowait"> Don't wait for written marks (move on; the mark shows in the tray)</label>
     <p class="fl-tag">Press <kbd>?</kbd> for every key.</p>
     <h3>This topic</h3><ul class="fl-cov"></ul>
-    <h3>Materials and jobs</h3>
-    <ul><li><a href="#/legacy/home">Course material, sign-in and inbox (Today page)</a></li><li><a href="#/legacy/activity">Running jobs</a></li>
-    <li><a href="#/legacy/usage">Claude usage</a></li><li><a href="#/legacy/health">Vault health</a></li></ul>
+    <h3>Materials and exams</h3>
+    <div class="fl-actions"><button class="fl-btn" data-open="materials">Course material and jobs</button><button class="fl-btn" data-open="exam">Exam: personal mocks</button></div>
+    <ul><li><a href="#/legacy/usage">Claude usage</a></li><li><a href="#/legacy/health">Vault health</a></li><li><a href="#/legacy/schedule">Schedule</a></li></ul>
     <h3>Old pages</h3><ul>${OLD_PAGES.map(([k, n]) => `<li><a href="#/legacy/${k}">${n}</a></li>`).join("")}</ul>`;
   const openSettings = (on) => {
     drawer.classList.toggle("open", on);
@@ -234,10 +237,32 @@ export async function mountFlow(view) {
     if (v !== "auto") { S.module = v; set("flow-module", v); }
     refreshStats(); player.start();
   };
-  view.querySelector('[data-act="find"]').onclick = () => window.openFind();
+  view.querySelector('[data-act="find"]').onclick = () => window.flowFind?.();
   view.querySelector('[data-act="settings"]').onclick = () => openSettings(true);
   const topics = createTopics({ onStudy: (m, t) => { if (S.mode !== "study") setMode("study"); player.studyTopic(m, t); } });
   view.querySelector('[data-act="topics"]').onclick = () => topics.toggle();
+  const source = createSource({ onRead: (m, t) => { location.hash = `#/flow?module=${encodeURIComponent(m)}&topic=${encodeURIComponent(t)}&view=read`; } });
+  const materials = createMaterials(), exam = createExam();
+  shell.openSource = (q) => source.open(q);
+  shell.openExam = () => exam.open();
+  drawer.querySelector('[data-open="materials"]').onclick = () => { openSettings(false); materials.open(); };
+  drawer.querySelector('[data-open="exam"]').onclick = () => { openSettings(false); exam.open(); };
+  const find = createFind({ actions: {
+    "every topic (Topics drawer)": () => topics.open(), "this list": () => document.body.appendChild(help),
+    "the note and slides for this idea (Source)": () => { const c = player.context(); if (c.iid) source.open({ module: c.module, idea: c.iid }); },
+  } });
+  window.flowFind = (pre) => find.open(pre);
+  const drawers = () => [source, materials, exam];
+  // links to lecturers' PDFs inside Flow open the Source drawer (Ctrl-click: the raw PDF)
+  const onPdf = (e) => {
+    const a = e.target.closest?.('a[href^="/file/Modules/"]');
+    if (!a || e.ctrlKey || e.metaKey || !view.contains(a) && !a.closest(".fl-drawer")) return;
+    const m = a.getAttribute("href").match(/^\/file\/(Modules\/([^/]+)\/[^#]+\.pdf)(?:#page=(\d+))?/i);
+    if (!m) return;
+    e.preventDefault();
+    source.open({ module: decodeURIComponent(m[2]), file: decodeURIComponent(m[1]), page: m[3] || 1 });
+  };
+  document.addEventListener("click", onPdf, true);
 
   // keyboard (? shows this list)
   const help = document.createElement("div");
@@ -252,11 +277,13 @@ export async function mountFlow(view) {
     if (e.key === "Escape") {
       if (help.isConnected) return help.remove();
       if (topics.isOpen()) return topics.close();
+      const dr = drawers().find((d) => d.isOpen());
+      if (dr) return dr.close();
       if (drawer.classList.contains("open")) return openSettings(false);
       if ($(".fl-ask").open) { $(".fl-ask").open = false; return; }
       return;
     }
-    if (drawer.classList.contains("open") || topics.isOpen()) return;
+    if (drawer.classList.contains("open") || topics.isOpen() || find.isOpen() || drawers().some((d) => d.isOpen())) return;
     if (!typing && e.key === "/") { e.preventDefault(); $(".fl-ask").open = true; return; }
     if (typing && !e.target.closest(".fl-cardroot")) return;   // typing in Ask: keys are text, not answers
     if (player.key(e)) return;
@@ -274,14 +301,28 @@ export async function mountFlow(view) {
       player.stop();
       document.removeEventListener("keydown", onKey);
       drawer.remove(); shade.remove(); help.remove(); topics.el.remove();
+      drawers().forEach((d) => d.el.remove()); find.close(); window.flowFind = null;
+      document.removeEventListener("click", onPdf, true);
       document.querySelector(".fl-tray")?.remove();
       document.body.classList.remove("flow-on", "flow-light");
     },
   };
   refreshStats();
-  const link = new URLSearchParams((location.hash.split("?")[1]) || "");   // #/flow?module=&topic=&view=study
-  if (link.get("topic") && link.get("module")) { if (S.mode !== "study") setMode("study"); return player.studyTopic(link.get("module"), link.get("topic")); }
-  await player.start();
+  // deep links: #/flow?module=&topic=&idea=&view=study|read|source|review[&file=&page=]
+  async function applyLink(q) {
+    const m = q.get("module"), t = q.get("topic"), v = q.get("view") || "study";
+    if (v === "review") { setMode("review"); return; }
+    if (v === "source") {
+      if (q.get("file")) source.open({ module: m, file: q.get("file"), page: q.get("page") || 1 });
+      else if (q.get("idea")) source.open({ module: m, idea: q.get("idea") });
+      return player.start();
+    }
+    if (!m || !t) return player.start();
+    if (S.mode !== "study") setMode("study");
+    if (v === "read") return player.readTopic(m, t);
+    return player.studyTopic(m, t, q.get("idea") || "");
+  }
+  await applyLink(new URLSearchParams((location.hash.split("?")[1]) || ""));
 }
 
 export function unmountFlow() { current?.destroy(); current = null; }

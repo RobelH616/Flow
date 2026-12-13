@@ -58,8 +58,16 @@ class Ideas:
 
     def due(self, module: str = "") -> list[dict]:
         now = self.now()
-        out = [{"idea": k} | v for k, v in self.state["ideas"].items()
-               if (not module or v.get("module") == module) and dt.datetime.fromisoformat(v["fsrs"]["due"]) <= now]
+        gone = set()
+        try:   # ideas whose text left the note are retired: never due again
+            from flow import ideas as _ideas
+            for m in {v.get("module") for v in self.state["ideas"].values()} if not module else {module}:
+                if m:
+                    gone |= set(_ideas.retired(self.vault, m))
+        except Exception:
+            pass
+        out = [{"idea": k} | v for k, v in self.state["ideas"].items() if k not in gone
+               and (not module or v.get("module") == module) and dt.datetime.fromisoformat(v["fsrs"]["due"]) <= now]
         return sorted(out, key=lambda r: r["fsrs"]["due"])
 
     def review(self, idea: dict, grade: str, review_id: str, logged: bool = False) -> dict:

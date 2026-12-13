@@ -117,13 +117,20 @@ def material(ctx: dict) -> bool:
     return bool(ctx["misconceptions"] or ctx["known"]["recent"] or ctx["prereqs"] or ctx["struggling"])
 
 
+def real_answer(mine: str) -> bool:
+    """Something they actually wrote (not a blank, "(no answer)" or "I don't know")."""
+    m = re.sub(r"[^a-z ]", "", (mine or "").lower()).strip()
+    return bool(m) and m not in ("no answer", "i dont know", "dont know", "idk", "not sure", "skipped", "skip")
+
+
 def reasons(ctx: dict) -> list[str]:
     out = []
     for m in ctx["misconceptions"]:
         lab = re.sub(r"^(the )?(student|learner|you)\s+(thinks?|believes?|assumes?|said|wrote)\s+(that\s+)?", "", m["label"] or "", flags=re.I)
         out.append(f"you thought {lab[:1].lower() + lab[1:]}" if lab else f"of a past mistake ({m['slug'].replace('-', ' ')})")
     if ctx["known"]["recent"] and not ctx["misconceptions"]:
-        out.append(f"you answered “{_words(ctx['known']['recent'][0]['mine'], 10)}” last time")
+        mine = ctx["known"]["recent"][0]["mine"]
+        out.append(f"you answered “{_words(mine, 10)}” last time" if real_answer(mine) else "you didn't have this one last time")
     for p in ctx["prereqs"]:
         out.append(f"{p['topic']} is shaky ({round(p['now'] * 100)}%)")
     if ctx["struggling"]:
@@ -144,7 +151,7 @@ def adapt_plan(chunks: list[dict], ctx: dict) -> dict:
 
 def last_time(ctx: dict) -> dict | None:
     r = (ctx["known"]["recent"] or [None])[0]
-    if not r or not r.get("mine"):
+    if not r or not real_answer(r.get("mine", "")):
         return None
     return {"k": "trap", "text": f"**Last time** you answered: “{r['mine']}”. The lecture's answer: {r['expected']}",
             "tag": "[from your answers]", "verified": False, "tailored": True}

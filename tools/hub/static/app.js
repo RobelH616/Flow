@@ -2112,7 +2112,7 @@ function openFind() {
   }, 180); });
   input.focus();
 }
-document.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openFind(); } });
+document.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); window.flowFind ? window.flowFind() : openFind(); } });
 
 // ---------------------------------------------------------------- Skills (beyond the marks; tools/skills.py)
 async function pageSkills() {
@@ -2908,6 +2908,12 @@ new MutationObserver(() => { if (subTabs && !subTabs.isConnected && !document.bo
 async function route() {
   const me = ++alive;
   // Flow is the front page; every old page still opens, also as #/legacy/<page> (Flow -> Settings -> Old pages)
+  const raw = location.hash.replace(/^#\//, "");
+  if (raw && !/^(flow|legacy\/)/.test(raw)) {   // an old Study Hub link: open its Flow equivalent (logged), else the legacy page
+    const r = await api("/api/flow/resolve?hash=" + encodeURIComponent(location.hash)).catch(() => null);
+    if (me !== alive) return;
+    if (r?.href && r.href !== location.hash) { location.replace(r.href); return; }
+  }
   const name = (location.hash.replace(/^#\//, "").split("?")[0]).replace(/^legacy\//, "") || "flow";
   if (name === "flow") {
     $$("#tabs a").forEach((x) => x.classList.toggle("active", x.dataset.tab === "flow"));

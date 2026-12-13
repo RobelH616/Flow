@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["flask>=3.0", "python-frontmatter>=1.1", "waitress>=3.0", "fsrs==6.3.2", "pypdf>=4.0"]
+# dependencies = ["flask>=3.0", "python-frontmatter>=1.1", "waitress>=3.0", "fsrs==6.3.2", "pypdf>=4.0", "pypdfium2>=4.30"]
 # ///
 """Study Hub: a local web front end for the Uni Vault.
 
@@ -118,8 +118,8 @@ Workflow for every message, keeping it fast:
 2. COURSE FACTS, NON-NEGOTIABLE: every piece of course content you state or mark against (definitions, notation, methods, layouts, worked answers, and the expected answer to any check question you set) must come from the lecturers' material via
    `python tools/ask_course.py "<one focused question>" --module "<Module>"`
    Run it EVERY time, even if the vault already has an answer: it reads the matching pages of the lecturers' files, checks every quote word-for-word, cross-references the stored answer and saves the verified one to Saved/Lecture checks/. Use the lecture's notation exactly and cite the file and page it quotes (e.g. lec-03-2_n.pdf p.21). Ignore any source it marks "quote NOT found". To browse the material yourself, `python tools/course_index.py "<terms>" --module "<Module>"` prints the best-matching pages. If its output starts with UNVERIFIED, start your reply with "⚠️ Not yet verified against your lecture notes". Then use the cached/extract material it points to and say the question has been queued for checking. Never present an unverified answer as the course's answer. When you need several facts, check them in ONE call so they run in parallel: `python tools/ask_course.py --module "<Module>" --many "<q1>" --many "<q2>"`. For the student's overall state (all topics, mastery, gaps, open work) run `python tools/snapshot.py --module "<Module>"` once instead of opening notes one by one.
-2b. LINKS: when the student asks for a resource ("find my notes on X", "where's the lab sheet for Y", "open the K-map slides"), find it (Glob/Grep, or `python tools/course_index.py "<terms>" --module "<Module>"` for a page in the lecturers' files) and reply with clickable Study Hub links, using vault-relative paths with spaces as %20:
-   topic note `[Karnaugh Maps](#/topic?path=Modules/Computer%20Architecture/Concepts/Karnaugh%20Maps.md)` · lecture note `[L03 …](#/note?path=Modules/…/Lectures/L03%20….md)` · a page of a lecturer's file `[lec-03-1_n.pdf p.12](/file/Modules/…/Sources/…/lec-03-1_n.pdf#page=12)` · paper `[…](#/paper?path=Papers/…)` · coding problem `[…](#/problem?dir=Practice/…/001-…)` · flashcards `[Flashcards](#/cards)`. Give the link first, then one line on what's there.
+2b. LINKS: when the student asks for a resource ("find my notes on X", "where's the lab sheet for Y", "open the K-map slides"), find it (Glob/Grep, or `python tools/course_index.py "<terms>" --module "<Module>"` for a page in the lecturers' files) and reply with clickable links into Flow (the only app now), with spaces as %20:
+   a topic's note `[Karnaugh Maps](#/flow?module=Computer%20Architecture&topic=Karnaugh%20Maps&view=read)` · one idea (`python tools/flow/ideas.py --find "<terms>" --module "<Module>"` prints idea ids with links) `[…](#/flow?module=…&topic=…&idea=<id>&view=study)` · a page of a lecturer's file `[lec-03-1_n.pdf p.12](#/flow?module=…&view=source&file=Modules/…/Sources/…/lec-03-1_n.pdf&page=12)` · paper `[…](#/paper?path=Papers/…)` · coding problem `[…](#/problem?dir=Practice/…/001-…)` · flashcards `[Flashcards](#/cards)`. Give the link first, then one line on what's there.
 2c. {SOURCE_RULE}
 3. TEACH: answer concisely and pitch it at their mastery. When explaining or answering a question about a topic (student, 2026-12-06: "don't ask follow-ups there"), give the full answer and do NOT end with a question, an \"explain it back\" or any other follow-up (the student is cramming and wants the time). Instead end with ONE line: `**Check later:** <the specific extra depth this answer needed: the subtle point, the gap you filled or the misconception you corrected, in a few words>`. The lecture's 10-minute quick check (3 questions) tests exactly those points later. When quizzing (exam practice, a quick check, or they asked for a question), ask ONE question at a time and end the message at the question. Outside exam practice, when an answer is wrong, ask a narrower question that exposes the flaw before you explain; explain directly after 2-3 failed attempts (or when they say "just tell me"), then test the same idea again from a different angle.
    MATHS ANSWERS: before you call a typed maths answer right or wrong, run `uv run tools/math_equiv.py "<their answer>" "<expected answer>"` (Boolean algebra or logic in the lecture's a'b + c notation: `uv run tools/verify_math.py equiv "<theirs>" "<expected>"`). EQUIVALENT means it is correct even when it looks different from the model answer (add `--form simplified_fraction|integer|expanded|factorised` when the question asked for a form). DIFFERENT means wrong: use the counterexample it prints. UNPARSED means it could not read the answer as maths, so judge it yourself.
@@ -690,7 +690,7 @@ def handle_event(job: dict, ev: dict):
                 elif line.startswith("UNVERIFIED"):
                     job["checks"].append({"ok": False})
     elif t == "result":
-        job["result"] = fix_file_links(ev.get("result", "") or job["stream"])
+        job["result"] = fix_links(ev.get("result", "") or job["stream"])
         job["session_id"] = ev.get("session_id", job.get("session_id"))
         job["ended_ok"] = not ev.get("is_error")
         if ev.get("is_error"):
@@ -1137,6 +1137,41 @@ def fix_file_links(text: str) -> str:
     return FILE_LINK.sub(sub, text or "")
 
 
+def flow_href(kind: str, path: str, page: int = 0, anchor: str = "") -> str:
+    """The one way every link into the vault is made (§8c.4): notes, ideas and lecturers' pages open inside Flow."""
+    from flow import reader
+    if kind == "pdf":
+        m = re.match(r"Modules/([^/]+)/", path)
+        return f"#/flow?module={quote(m.group(1)) if m else ''}&view=source&file={quote(path)}&page={page or 1}"
+    if kind in ("topic", "note", "lecture"):
+        old = f"#/{'topic' if kind == 'topic' else 'note'}?path={quote(path)}" + (f"#{anchor}" if anchor else "")
+        new = reader.resolve(VAULT, old)
+        return new if not new.startswith("#/legacy/") else f"#/legacy/note?path={quote(path)}"
+    if kind == "saved":
+        return f"#/legacy/note?path={quote(path)}"
+    if kind == "paper":
+        return f"#/legacy/paper?path={quote(path)}"
+    if kind == "problem":
+        return f"#/legacy/problem?dir={quote(path)}"
+    return f"#/legacy/note?path={quote(path)}"
+
+
+PDF_LINK = re.compile(r"\]\(/file/(Modules/[^)\s\"'#>]+?\.pdf)(?:#page=(\d+))?\)")
+OLD_LINK = re.compile(r"\]\(#/(topic|note)\?path=([^)\s]+)\)")
+
+
+def fix_links(text: str) -> str:
+    """Tutor output: real file paths first, then /file/…pdf#page=N, #/topic and #/note links become Flow links."""
+    text = fix_file_links(text)
+    try:
+        text = PDF_LINK.sub(lambda m: f"]({flow_href('pdf', unquote(m.group(1)), int(m.group(2) or 1))})", text)
+        text = OLD_LINK.sub(lambda m: "](" + flow_href(m.group(1), unquote(m.group(2)).split("#")[0], 0,
+                                                       unquote(m.group(2)).split("#")[1] if "#" in unquote(m.group(2)) else "") + ")", text)
+    except Exception as e:
+        print("fix_links:", e)
+    return text
+
+
 @app.get("/api/resolve-file")
 def api_resolve_file():
     return jsonify({"path": find_source(request.args.get("path", ""))})
@@ -1487,23 +1522,9 @@ def lecture_files(module: str, lec: dict) -> list[dict]:
     worksheets, labs, code: what was taught that day, to open from the timetable."""
     post = load(VAULT / lec["path"])
     src = str(post.get("source") or "")
-    tokens = {t.lower() for t in re.findall(r"[\w-]+(?:\.[\w-]+)*\.(?:pdf|hs|c|md|v|sh|sql)\b", src)}   # COMS10016_13.pdf, TypesBP.hs
-    tokens |= {t.lower() for t in re.findall(r"'([^']+)'", src)}
-    for base, a, b in re.findall(r"\b((?:lec|lab)-\d\d(?:-\d)?)_(\w)/_(\w)\b", src):   # lec-05-1_s/_n → both
-        tokens |= {f"{base}_{a}".lower(), f"{base}_{b}".lower()}
-    tokens |= {t.lower() for t in re.findall(r"\b((?:lec|lab|chap)-[\w-]+)\b", src)}
-    for a, b in re.findall(r"\b(sheet\d\d)/(answer\d\d)\b", src):
-        tokens |= {a.lower(), b.lower()}
-    tokens |= {t.lower() for t in re.findall(r"\b[A-Za-z][\w-]{7,}\b", src)}   # a bare file name: StructuralInductiveProofs
-    tokens = {t.strip(" .") for t in tokens if t.strip(" .")}
-    out, seen = [], set()
-    for f in sorted((VAULT / "Modules" / module / "Sources").rglob("*")):
-        if not f.is_file() or ".bundles" in f.parts or "Dyslexic" in f.name or f.suffix.lower() not in (".pdf", ".md", ".hs", ".c", ".v", ".sh", ".sql"):
-            continue
-        if f.name.lower() in tokens or f.stem.lower() in tokens or f.name.lower().removesuffix(".pdf") in tokens:
-            if f.name not in seen:
-                seen.add(f.name)
-                out.append({"name": f.name, "path": rel(f), "kind": file_kind(f)})
+    import lecture_sources
+    out = lecture_sources.files(VAULT, module, src)   # shared with Flow's coverage map
+    seen = {f["name"] for f in out}
     for w in worksheets_for(module, lec["name"]):   # the lecture's worksheet / lab / problem sheet (+ solutions)
         for path, kind in ((w["path"], "worksheet"), (w.get("solutions"), "solutions")):
             if path and Path(path).name not in seen:
@@ -2708,14 +2729,26 @@ def api_find():
     q = request.args.get("q", "").strip()
     if len(q) < 2:
         return jsonify({"notes": [], "pages": [], "work": []})
+    flow = bool(request.args.get("flow"))
+
     def note_href(h):
         if h["kind"] == "topic":
-            return f"#/topic?path={quote(h['path'])}"
+            return flow_href("topic", h["path"]) if flow else f"#/topic?path={quote(h['path'])}"
         if h["kind"] == "paper":
-            return f"#/paper?path={quote(h['path'])}"
+            return flow_href("paper", h["path"]) if flow else f"#/paper?path={quote(h['path'])}"
         if h["kind"] == "problem" and h["path"].endswith("/README.md"):
-            return f"#/problem?dir={quote(h['path'][:-len('/README.md')])}"
-        return f"#/note?path={quote(h['path'])}"
+            d = h["path"][:-len('/README.md')]
+            return flow_href("problem", d) if flow else f"#/problem?dir={quote(d)}"
+        if flow and "/Lectures/" in h["path"]:
+            return flow_href("lecture", h["path"])
+        if flow and h["path"].startswith("Saved/Explanations/"):
+            from flow import planner as fplanner
+            stem = Path(h["path"]).stem
+            for mod in fplanner.exam_modules(VAULT, fplanner.now()):
+                from flow import ideas as fideas
+                if fideas.topic_entry(VAULT, mod, stem):
+                    return f"#/flow?module={quote(mod)}&topic={quote(stem)}&view=read"
+        return flow_href("note", h["path"]) if flow else f"#/note?path={quote(h['path'])}"
     notes = [{**h, "href": note_href(h)} for h in vault_index.search(q, k=12)]
     pages = []
     try:
@@ -2726,7 +2759,8 @@ def api_find():
             i = max(0, min((text.lower().find(t) for t in q.lower().split() if t in text.lower()), default=0) - 60)
             pages.append({"file": h["file"], "path": h["path"], "page": h["page"],
                           "module": parts[1] if len(parts) > 1 and parts[0] == "Modules" else "",
-                          "snippet": ("…" if i else "") + text[i:i + 180] + "…"})
+                          "snippet": ("…" if i else "") + text[i:i + 180] + "…"}
+                         | ({"href": flow_href("pdf", h["path"], int(h["page"]))} if flow else {}))
     except Exception:
         pass
     words = [w for w in re.findall(r"\w+", q.lower()) if len(w) > 1]
@@ -2736,7 +2770,16 @@ def api_find():
             name = p.parent.name if kind == "problem" else p.stem
             if all(w in name.lower() for w in words):
                 work.append({"kind": kind, "name": name, "path": rel(p if kind != "problem" else p.parent)})
-    return jsonify({"notes": notes, "pages": pages, "work": work[:12]})
+    out = {"notes": notes, "pages": pages, "work": work[:12]}
+    if flow:   # ideas: labels and explanation text, each opening at that idea
+        from flow import ideas as fideas, planner as fplanner
+        found = []
+        for mod in fplanner.exam_modules(VAULT, fplanner.now()):
+            found += [h | {"module": mod} for h in fideas.find(VAULT, mod, q, 8)]
+        out["ideas"] = found[:12]
+        for w in out["work"]:
+            w["href"] = flow_href(w["kind"], w["path"])
+    return jsonify(out)
 
 
 @app.get("/api/lectures")
@@ -4556,7 +4599,92 @@ def api_flow_study_next():
     """Study mode: the next card (module 'auto' = the planner picks; a module name pins it)."""
     from flow import study
     b = request.get_json(force=True) or {}
-    return jsonify(study.next_card(VAULT, str(b.get("module", "auto") or "auto"), bool(b.get("resume")), str(b.get("topic") or "")))
+    return jsonify(study.next_card(VAULT, str(b.get("module", "auto") or "auto"), bool(b.get("resume")), str(b.get("topic") or ""),
+                                   str(b.get("idea") or "")))
+
+
+@app.get("/api/flow/read")
+def api_flow_read():
+    """A topic's note in Read mode: its spans in note order, each idea's check straight after its last span."""
+    from flow import reader
+    return jsonify(reader.read_view(VAULT, request.args.get("module", ""), request.args.get("topic", "")))
+
+
+@app.post("/api/flow/read/seen")
+def api_flow_read_seen():
+    from flow import reader
+    b = request.get_json(force=True) or {}
+    return jsonify(reader.seen(VAULT, str(b.get("module", "")), str(b.get("topic", "")), str(b.get("sid", ""))))
+
+
+@app.post("/api/flow/read/check")
+def api_flow_read_check():
+    from flow import reader
+    b = request.get_json(force=True) or {}
+    return jsonify(reader.read_check(VAULT, str(b.get("module", "")), str(b.get("topic", "")), str(b.get("idea", ""))))
+
+
+@app.get("/api/flow/source")
+def api_flow_source():
+    """The Source drawer: an idea's exact lines in the note (highlighted) and the slide pages it came from."""
+    from flow import reader
+    a = request.args
+    return jsonify(reader.source(VAULT, a.get("module", ""), a.get("idea", ""), a.get("file", ""), int(a.get("page", "0") or 0)))
+
+
+@app.get("/api/flow/slide.png")
+def api_flow_slide_png():
+    from flow import reader
+    a = request.args
+    f = reader.slide_png(VAULT, a.get("path", ""), int(a.get("page", "1") or 1), int(a.get("w", "900") or 900))
+    if not f:
+        abort(404)
+    return send_from_directory(f.parent, f.name, max_age=86400)
+
+
+@app.get("/api/flow/resolve")
+def api_flow_resolve():
+    """Where an old Study Hub link goes now (every hit is logged, so unused old pages can be retired later)."""
+    from flow import reader
+    old = request.args.get("hash", "")
+    new = reader.resolve(VAULT, old)
+    reader.log_hit(VAULT, old, new)
+    return jsonify({"href": new})
+
+
+@app.post("/api/flow/fix")
+def api_flow_fix():
+    """One-tap fix for an audit problem: a gap becomes an idea; no_teach / no_check / changed regenerate the idea."""
+    from flow import coverage
+    b = request.get_json(force=True) or {}
+    r = coverage.fix(VAULT, str(b.get("module", "")), str(b.get("topic", "")), str(b.get("kind", "")), str(b.get("ref", "")))
+    if r.get("ok"):
+        threading.Thread(target=lambda: coverage.build(VAULT, str(b.get("module", ""))), daemon=True).start()
+    return jsonify(r)
+
+
+@app.get("/api/flow/audit")
+def api_flow_audit():
+    from flow import coverage
+    m = request.args.get("module", "")
+    cov = coverage.build(VAULT, m)
+    a = coverage.audit(VAULT, m, cov)
+    pcts = [t["pct"] for t in cov["topics"].values()]
+    return jsonify(a | {"pct": round(sum(pcts) / max(1, len(pcts)))})
+
+
+@app.get("/api/flow/exam")
+def api_flow_exam():
+    """The Exam drawer: each module's personal mock (Generate once unlocked, Start when ready)."""
+    out = []
+    for m in MOCK_MODULES:
+        s = mock_state(m)
+        try:
+            g = mock_design.learnt(VAULT, m)
+        except Exception:
+            g = {"ok": False, "studied": 0, "total": 0}
+        out.append({"module": m, "state": s, "unlocked": g.get("ok", False), "studied": g.get("studied"), "total": g.get("total")})
+    return jsonify(out)
 
 
 @app.get("/api/flow/topics")

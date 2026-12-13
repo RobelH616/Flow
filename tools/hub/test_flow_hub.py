@@ -65,3 +65,30 @@ def test_vendor_files_local_else_the_pinned_cdn(tmp_path, monkeypatch):
     assert r.status_code == 302 and "katex@0.16.9" in r.headers["Location"]
     assert client.get("/vendor/web/katex/fonts/KaTeX_Main-Regular.woff2").headers["Location"].endswith("KaTeX_Main-Regular.woff2")
     assert client.get("/vendor/web/nothing.js").status_code == 404
+
+
+def test_flow_notes_routes_find_and_links(tmp_path, monkeypatch):
+    """§8c: Read / Source / resolve routes, Find inside Flow links into Flow, and tutor links are rewritten."""
+    monkeypatch.setattr(hub, "VAULT", tmp_path)
+    hub._model_cache.clear()
+    tf.make_vault(tmp_path)
+    from flow import ideas
+    ideas.STAMP_TTL = 0
+    ideas._memo.clear()
+    A = "Character Classes and Anchors"
+    r = client.get("/api/flow/read", query_string={"module": tf.M, "topic": A}).get_json()
+    assert r["spans"] and any(s["checks"] for s in r["spans"])
+    assert client.post("/api/flow/read/seen", json={"module": tf.M, "topic": A, "sid": r["spans"][2]["sid"]}).get_json()["ok"]
+    iid = ideas.topic_entry(tmp_path, tf.M, A)["ideas"][0]["id"]
+    s = client.get("/api/flow/source", query_string={"module": tf.M, "idea": iid}).get_json()
+    assert s["note"]["spans"] and any(x["highlight"] for x in s["note"]["spans"])
+    note = f"Modules/{tf.M}/Concepts/{A}.md".replace(" ", "%20")
+    h = client.get("/api/flow/resolve", query_string={"hash": f"#/topic?path={note}"}).get_json()["href"]
+    assert h.startswith("#/flow?") and "view=read" in h
+    assert (tmp_path / ".hub" / "flow" / "legacy_hits.jsonl").exists()   # every old link is logged
+    monkeypatch.setattr(hub.vault_index, "search", lambda q, k=12: [{"kind": "topic", "path": f"Modules/{tf.M}/Concepts/{A}.md", "title": A}])
+    f = client.get("/api/find", query_string={"q": "bracket", "flow": "1"}).get_json()
+    hrefs = [x["href"] for x in f["notes"]] + [x["href"] for x in f.get("ideas", [])] + [x["href"] for x in f["pages"] if "href" in x]
+    assert hrefs and all(x.startswith("#/flow?") for x in hrefs)
+    out = hub.fix_links(f"see [it](#/topic?path={note}) and [p.3](/file/Modules/{tf.M.replace(' ', '%20')}/Sources/w03.pdf#page=3)")
+    assert "#/topic?" not in out and "view=read" in out and "view=source&file=" in out

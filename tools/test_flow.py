@@ -97,6 +97,7 @@ def fake_grader(score):
 
 
 def setup_function(_):
+    ideas.STAMP_TTL = 0
     session.PENDING.clear()
     session.RESULTS.clear()
     session.GRADER = fake_grader(2)

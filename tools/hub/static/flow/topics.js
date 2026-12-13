@@ -27,10 +27,11 @@ export function createTopics({ onStudy }) {
           if (!ts.length) return "";
           return `<h4>${esc(L.lecture)}</h4><ul class="fl-tlist">${ts.map((t) => `<li class="st-${t.status.replace(/ /g, "-")}">
             <details><summary><span class="fl-tname">${esc(t.topic)}</span> <span class="fl-chip">${esc(t.status)}</span>${t.flag ? `<span class="fl-chip warn">${esc(CODE[t.flag] || t.flag)}</span>` : ""}
-            <span class="fl-hint">${t.ideas.learned}/${t.ideas.total}</span>
+            <span class="fl-hint" title="${esc(t.stages?.header || "")}">${t.stages?.dot || ""} ${t.ideas.learned}/${t.ideas.total}${t.pct != null && t.pct < 100 ? ` · ${t.pct}% mapped` : ""}</span>
             <span class="fl-tact"><button class="fl-btn" data-study="${esc(m.module)}|${esc(t.topic)}">Study</button>
             ${t.skip ? `<button class="fl-btn" data-unskip="${esc(m.module)}|${esc(t.topic)}">Unskip</button>` : `<button class="fl-btn" data-skip="${esc(m.module)}|${esc(t.topic)}">Skip</button>`}</span></summary>
-            <div class="fl-why">ⓘ ${esc(t.why)}</div>
+            <div class="fl-why">ⓘ ${esc(t.why)}${t.stages ? ` · ${esc(t.stages.header)}` : ""} · <a href="${t.links.read}">Read the note</a></div>
+            ${t.gaps?.length ? `<div class="fl-tgaps"><b>Not yet an idea:</b> ${t.gaps.map((g) => `<button class="fl-btn" data-fix="${esc(m.module)}|${esc(t.topic)}|${esc(g)}">${esc(g.includes("#p=") ? g.split("/").pop().replace("#p=", " p.") : "note line")}</button>`).join(" ")}</div>` : ""}
             <ol class="fl-tideas">${t.idea_list.map((i) => `<li class="s-${i.state}">${esc(i.label.replace(/\*\*/g, ""))}</li>`).join("")}</ol></details></li>`).join("")}</ul>`;
         }).join("")}</section>`;
       }).join("");
@@ -41,6 +42,12 @@ export function createTopics({ onStudy }) {
       e.preventDefault(); const [m, t] = pair(b.dataset.skip);
       await window.api("/api/flow/topics/skip", { module: m, topic: t, reason: "skipped by you" });
       window.toast?.(`Skipped ${t}. Undo: Unskip in Topics (G).`, 10000); load();
+    }));
+    body.querySelectorAll("[data-fix]").forEach((b) => (b.onclick = async (e) => {
+      e.preventDefault(); const [m, t, ref] = b.dataset.fix.split("|");
+      const r = await window.api("/api/flow/fix", { module: m, topic: t, kind: "gap", ref });
+      window.toast?.(r.ok ? "Added as an idea: it'll be explained and checked like the rest." : (r.error || "Couldn't fix it."), 5000);
+      b.remove();
     }));
     body.querySelectorAll("[data-unskip]").forEach((b) => (b.onclick = async (e) => { e.preventDefault(); const [m, t] = pair(b.dataset.unskip); await window.api("/api/flow/topics/unskip", { module: m, topic: t }); load(); }));
   };

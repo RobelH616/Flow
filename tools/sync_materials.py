@@ -581,6 +581,11 @@ def main():
                        text=True, encoding="utf-8", errors="replace", cwd=VAULT)
     for line in r.stdout.strip().splitlines():
         say("  " + line)
+    say("Checking that every line of every note and slide page maps to a Flow idea…")   # §8c coverage audit
+    r = subprocess.run([sys.executable, str(VAULT / "tools" / "flow" / "ideas.py"), "--audit", "--all"], capture_output=True,
+                       text=True, encoding="utf-8", errors="replace", cwd=VAULT, timeout=900)
+    for line in r.stdout.strip().splitlines()[:12]:
+        say("  " + line)
     state["baseline_done"] = True
     state["last_run"] = f"{dt.datetime.now():%Y-%m-%d %H:%M}"
     state["added"] = state["added"][-300:]

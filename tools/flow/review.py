@@ -187,6 +187,9 @@ def after(vault: Path, module: str, p: dict, correct: bool, seconds, logged: boo
     elif kind == "idea":
         r = _ideas(vault).review(p["idea_meta"], grade, f"flow-{p.get('served', 0)}-{p['idea_meta']['id']}", logged=logged)
         out["next_due"] = r.get("due", "")[:10]
+        if p.get("engine") != "study":   # Study's own reviews update the stages in study._apply
+            from . import study
+            study.note_review(vault, p["idea_meta"]["id"], correct)
     with _lock:
         q = QUEUES.get(module or "*")
         if q:
