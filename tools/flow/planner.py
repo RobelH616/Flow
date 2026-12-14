@@ -33,7 +33,7 @@ from . import cram_flow, ideas, triage  # noqa: E402
 DEFAULTS = {"plan_share": 0.75, "block_min": 25, "review_every": 4, "warmup_min": 10, "break_min": 5,
             "timed_n": 10, "timed_max_min": 15, "band": [0.70, 0.75, 0.85, 0.90], "mock_window_h": 36,
             "bedtime": "23:30", "sequence_mode": "strict", "ewma_start": 3.0,
-            "teach_pace": "fast", "per_module": {}, "triage": True,
+            "teach_pace": "fast", "per_module": {}, "triage": True, "reserve": 0.10, "skim_s": 12,
             "fast": {"section_target": 4, "section_max": 5, "section_min": 3, "worked_first": ["step", "example", "code"],
                      "quiz_types": ["mcq", "cloze", "maths", "boolean", "truthtable", "trace"], "written_in_quiz": False,
                      "topic_test_max": 12, "dwell_cap_s": 12}}
@@ -85,6 +85,15 @@ def _ws_hours(vault: Path, m: str) -> dict:
     except Exception as e:   # never break the plan for a sheet
         print("planner: worksheets:", e)
         return {}
+
+
+def mdl_state(vault: Path, iid: str) -> str:
+    try:
+        from . import study
+        r = study.load(vault).get("ideas", {}).get(iid) or {}
+        return "learned" if study._was_taught(r) else "new"   # a skimmed idea is done too: nothing left to skim
+    except Exception:
+        return "new"
 
 
 def teach_pace(vault: Path, m: str = "") -> str:
@@ -336,11 +345,21 @@ def capacity(vault: Path, m: str, t: dt.datetime, share: float) -> float:
         return 0.0
     st = settings(vault)["study"]
     total, d = 0.0, study_day(t)
+    mh = (cram.load_settings(vault).get("module_hours_by_date") or {}).get(m)
     while d <= sn.date():
-        mins = hours_on(vault, d) * 60 * st["plan_share"]
-        if d == sn.date():
-            mins = min(mins, max(0.0, (sn - max(t, dt.datetime.combine(d, dt.time(8)))).total_seconds() / 60 * st["plan_share"]))
-        total += mins * share
+        if mh is not None:   # the student's own hours for this module that day: real hours, no share and no haircut
+            mins = float(mh.get(d.isoformat(), 0.0)) * 60
+            if d == study_day(t):   # today: only what is left of the study day (it ends at DAY_START)
+                end = dt.datetime.combine(d + dt.timedelta(days=1), dt.time(DAY_START))
+                mins = min(mins, max(0.0, (end - t).total_seconds() / 60))
+            if d == sn.date():
+                mins = min(mins, max(0.0, (sn - max(t, dt.datetime.combine(d, dt.time(8)))).total_seconds() / 60))
+            total += mins * (1 - float(st.get("reserve", 0.10)))   # ~10% stays free for mocks and the notes sheet
+        else:
+            mins = hours_on(vault, d) * 60 * st["plan_share"]
+            if d == sn.date():
+                mins = min(mins, max(0.0, (sn - max(t, dt.datetime.combine(d, dt.time(8)))).total_seconds() / 60 * st["plan_share"]))
+            total += mins * share
         d += dt.timedelta(days=1)
     return total
 
@@ -399,15 +418,20 @@ def _today(vault: Path, t: dt.datetime) -> dict:
         none_q = sum(mp["q"].get(tp, 0) for tp in none)
         mins_left = round(len(todo) * per)
         # not everything fits: the quick pass (the key chunks) on every idea; never several ideas on one card
-        need = cap / max(1, len(todo)) if m in learning else 0
+        ws = _ws_hours(vault, m)   # worksheet time is listed apart, but it takes the same hours: core counts toward "needed"
+        ws_min = ws.get("ws_core_h", 0.0) * 60
+        skim_n = sum(1 for e in triage.entries(vault, m) for i in e.get("deferred_ideas", [])
+                     if mdl_state(vault, i["id"]) not in LEARNED) if teach_pace(vault, m) == "fast" else 0
+        skim_min = skim_n * float(st.get("skim_s", 12)) / 60
+        need = (cap - ws_min - skim_min) / max(1, len(todo)) if m in learning else 0
         group = 1
-        if st.get("cover_all", True) and m in learning and len(todo) and need < per:
-            dep, per = "recognition", min(per, mp["ewma"] * 0.67)
-            n_fit = int(cap // per) if per else 0
-            cover = {r["iid"] for r in todo[:n_fit]}
-            none = [tp for tp in none if not any(r["iid"] in cover for r in todo if r["topic"] == tp)]
-            quick = []
-            none_q = sum(mp["q"].get(tp, 0) for tp in none)
+        if m in learning and len(todo):
+            # every topic is scheduled, always. Only when the hours are genuinely short does the depth drop to recognition
+            # (lighter per idea); topics are never left out, so nothing is listed as "Not covered"
+            if need < per:
+                dep, per = "recognition", min(per, mp["ewma"] * 0.67)
+            cover = {r["iid"] for r in todo}
+            none, quick, none_q = [], [], 0.0
         out["modules"][m] = {
             "share": round(sh, 3), "minutes": round(budget * sh), "depth": dep, "stop_new": sn.isoformat(timespec="minutes") if sn else "",
             "past_stop": bool(sn and t >= sn), "exam": ex.isoformat(timespec="minutes"),
@@ -415,7 +439,9 @@ def _today(vault: Path, t: dt.datetime) -> dict:
             "days": mp["days"], "mock_window": (t >= sn) if sn else (ex - t).total_seconds() / 3600 <= st["mock_window_h"],
             "ready": round(ready(mp)), "projected": round(ready(mp, cover, dep)), "ideas_left": len(todo),
             "minutes_left": mins_left, "capacity": round(cap), "group": group, "need_min": round(need, 2),
-            "fast_ideas": len(todo), "fast_hours": round(len(todo) * per / 60, 1), **_ws_hours(vault, m),
+            "fast_ideas": len(todo), "fast_hours": round(len(todo) * per / 60, 1), **ws,
+            "needed_h": round((len(todo) * per + ws_min + skim_min) / 60, 1), "skim_ideas": skim_n, "skim_h": round(skim_min / 60, 1),
+            "ideas_covered": len(todo) + skim_n, "ideas_total": sum(e["all_ideas"] for e in triage.entries(vault, m)), "capacity_h": round(cap / 60, 1),
             "fits_all": not none, "quick": quick, "not_covered": none,
             "not_covered_q": round(none_q, 1)}
         short = {"Mathematics A": "Maths A", ifp: "IFP"}.get(m, m)

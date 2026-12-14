@@ -176,7 +176,9 @@ def test_cloze_in_a_quiz_reads_fill_the_gap(tmp_path, monkeypatch):
     assert c["prompt"] == "Fill the gap."
 
 
-def test_quiz_miss_reteaches_then_asks_a_different_question(tmp_path):
+def test_quiz_miss_reteaches_then_asks_a_different_question(tmp_path, monkeypatch):
+    from test_study import freeze_mistake_dates
+    freeze_mistake_dates(monkeypatch)
     v = fv(tmp_path)
     with_ai(v)
     log = _teach_run(v)
@@ -427,3 +429,45 @@ def test_worksheet_core_and_optional_split_and_minutes():
         w.questions = old
     assert [(r[0]["n"], r[2]) for r in rows] == [(1, True), (2, False)]   # core first, optional last
     assert worksheets.minutes(rows) == (2.0, 6.0)
+
+
+def test_deferred_ideas_are_skimmed_claim_only_at_topic_end_before_the_test_and_never_quizzed(tmp_path):
+    v = _vault(tmp_path, study_s={"teach_pace": "fast", "triage": True, "fast": {"section_min": 1}})
+    from flow import triage as tg
+    e0 = next(e for e in tg.entries(v, M) if e["deferred_ideas"])
+    topic, deferred = e0["topic"], [i["id"] for i in e0["deferred_ideas"]]
+    c = study.next_card(v, M, topic=topic)
+    seen_skim, log = [], []
+    for _ in range(200):
+        k = c.get("kind")
+        if k in ("topic-start", "pretrain"):
+            c = study.advance(v, c.get("card_id", ""), 5); continue
+        if k == "explain":
+            if c.get("skim"):
+                seen_skim.append(c["iid"])
+                assert c["parts"][0]["h"] == "Skim" and not c["deeper"] and c["dwell_s"] <= 3 and "Skim" in c["section_label"]
+            log.append(("skim" if c.get("skim") else "teach", c["iid"]))
+            c = study.advance(v, c["card_id"], 5); continue
+        if k == "check":
+            log.append((c.get("role"), c.get("iid")))
+            assert c["iid"] not in deferred, (c.get("role"), log[-4:])   # a skimmed idea is never asked about
+            c = session.answer(v, M, c["card_id"], tf.right_answer(c), seconds=8)["next"] or study.next_card(v, M); continue
+        if k == "endquiz-done":
+            log.append(("done", ""))
+            if c.get("section"):
+                c = study.next_card(v, M); continue
+        break
+    assert set(seen_skim) == set(deferred)   # every deferred idea skimmed
+    st = study.load(v)
+    assert all(st["ideas"][i]["taught_depth"] == "skim" and st["ideas"][i]["nocheck"] for i in deferred)
+    first_skim = next(n for n, x in enumerate(log) if x[0] == "skim")
+    assert all(x[0] != "endquiz" for x in log[:first_skim])   # before the topic test
+    assert not any(x[0] == "teach" for x in log[first_skim:])   # skims come after every budgeted idea
+
+
+def test_planner_plan_covers_every_idea_and_reserves_a_tenth(tmp_path):
+    v = fv(tmp_path)
+    p = planner.today(v)["modules"][M]
+    assert p["not_covered"] == [] and p["fits_all"] and p["ideas_covered"] <= p["ideas_total"]
+    assert "skim_h" in p and "capacity_h" in p and "needed_h" in p
+    assert planner.DEFAULTS["reserve"] == 0.10
