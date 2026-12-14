@@ -76,24 +76,30 @@ def settings(vault: Path) -> dict:
 def _ws_hours(vault: Path, m: str) -> dict:
     """Worksheet time, listed apart from the ideas: core (questions on taught ideas) and optional."""
     try:
-        from . import study
+        from . import study, triage
+        key = ("ws_hours", str(vault), m, hash(tuple(i["id"] for e in triage.entries(vault, m) for i in e["ideas"])))   # core vs optional only moves with the kept ideas
+        if key in _memo:
+            return _memo[key]
         core = opt = 0.0
         for sh in study._ws_sheets(vault, m):
             c, o = study._ws_minutes(vault, m, sh)
             core, opt = core + c, opt + o
-        return {"ws_core_h": round(core / 60, 1), "ws_optional_h": round(opt / 60, 1)} if core + opt else {}
+        out = {"ws_core_h": round(core / 60, 1), "ws_optional_h": round(opt / 60, 1)} if core + opt else {}
+        _memo[key] = out
+        return out
     except Exception as e:   # never break the plan for a sheet
         print("planner: worksheets:", e)
         return {}
 
 
-def mdl_state(vault: Path, iid: str) -> str:
+def _skim_left(vault: Path, m: str) -> int:
+    """Deferred ideas not yet skimmed or taught (state read once: this runs on every card)."""
+    from . import study, triage
     try:
-        from . import study
-        r = study.load(vault).get("ideas", {}).get(iid) or {}
-        return "learned" if study._was_taught(r) else "new"   # a skimmed idea is done too: nothing left to skim
+        sti = study.load(vault).get("ideas", {})
+        return sum(1 for e in triage.entries(vault, m) for i in e.get("deferred_ideas", []) if not study._was_taught(sti.get(i["id"])))
     except Exception:
-        return "new"
+        return 0
 
 
 def teach_pace(vault: Path, m: str = "") -> str:
@@ -420,8 +426,7 @@ def _today(vault: Path, t: dt.datetime) -> dict:
         # not everything fits: the quick pass (the key chunks) on every idea; never several ideas on one card
         ws = _ws_hours(vault, m)   # worksheet time is listed apart, but it takes the same hours: core counts toward "needed"
         ws_min = ws.get("ws_core_h", 0.0) * 60
-        skim_n = sum(1 for e in triage.entries(vault, m) for i in e.get("deferred_ideas", [])
-                     if mdl_state(vault, i["id"]) not in LEARNED) if teach_pace(vault, m) == "fast" else 0
+        skim_n = _skim_left(vault, m) if teach_pace(vault, m) == "fast" else 0
         skim_min = skim_n * float(st.get("skim_s", 12)) / 60
         need = (cap - ws_min - skim_min) / max(1, len(todo)) if m in learning else 0
         group = 1
