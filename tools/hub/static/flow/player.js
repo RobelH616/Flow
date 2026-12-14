@@ -382,6 +382,7 @@ export function createPlayer(root, shell) {
     if (out.error) { window.toast(out.error, 4000); return show(out.next); }
     P.next = out.next;
     const fb = out.feedback || {};
+    if (fb.status === "error") return showUnmarked(c, fb, c.card_id);
     if (fb.status === "marking" && fb.wait) return waitForMark(c, fb.card_id);   // stay on the card until it's marked
     if (fb.status === "marking") {   // "don't wait for written marks": the mark comes later; carry straight on
       trayWait(fb.card_id, c);
@@ -403,8 +404,8 @@ export function createPlayer(root, shell) {
       const r = await window.api(`/api/flow/result/${cardId}`).catch(() => null);
       if (r && (r.status === "done" || r.status === "error")) {
         line.remove();
-        if (r.status === "error") { window.toast(r.error || "Couldn't mark it.", 5000); }
-        return showFeedback(c, r.status === "error" ? { correct: false, feedback: r.error, expected: r.expected } : r);
+        if (r.status === "error") return showUnmarked(c, r, cardId);   // never shown as wrong
+        return showFeedback(c, r);
       }
     }
     if (P.card !== c) return;
@@ -415,6 +416,36 @@ export function createPlayer(root, shell) {
     card.appendChild(act);
     const go = () => { P.enter = null; if (P.readReturn) return P.readReturn(); studyOn() ? studyNext() : show(P.next); };
     act.querySelector("button").onclick = go; P.enter = go;
+  }
+  function showUnmarked(c, r, cardId) {   // the grader failed: your answer beside the expected one; you mark it (or move on)
+    const card = root.querySelector(".fl-card");
+    card.querySelector(".fl-actions")?.remove();
+    P.phase = "feedback";
+    const box = document.createElement("div");
+    box.className = "fl-unmarked";
+    box.innerHTML = `${r.budget ? `<div class="fl-banner">Daily AI budget reached: mark yourself / showing your notes</div>` : r.paused ? `<div class="fl-banner">AI marking paused (usage)</div>` : ""}
+      <div class="fl-fbhead">Couldn't mark this right now</div>
+      <div class="fl-cmp"><div><b>Your answer</b><div class="fl-mine"></div></div><div><b>Expected</b><div class="fl-exp"></div></div></div>
+      <div class="fl-actions">Mark myself: <button class="fl-btn" data-sm="1">Right <kbd>I</kbd></button>
+        <button class="fl-btn" data-sm="0">Wrong</button> <button class="fl-btn" data-sm="skip">Skip for now <kbd>Enter</kbd></button></div>`;
+    card.appendChild(box);
+    box.querySelector(".fl-mine").textContent = r.given || "(your drawing)";
+    renderMd(r.expected || "", box.querySelector(".fl-exp"));
+    let busy = false;
+    const mark = async (correct) => {
+      if (busy) return; busy = true;
+      box.querySelectorAll("button").forEach((b) => (b.disabled = true));
+      const out = await post("/api/flow/study/self-mark", { card_id: cardId, correct }).catch((e) => ({ error: e.message }));
+      if (out.error && !out.next) { busy = false; box.querySelectorAll("button").forEach((b) => (b.disabled = false)); return window.toast(out.error, 4000); }
+      P.next = out.next;
+      return out.feedback ? showFeedback(c, out.feedback) : show(out.next);
+    };
+    const skip = () => { P.enter = null; studyOn() ? studyNext() : show(P.next); };
+    box.querySelector('[data-sm="1"]').onclick = () => mark(true);
+    box.querySelector('[data-sm="0"]').onclick = () => mark(false);
+    box.querySelector('[data-sm="skip"]').onclick = skip;
+    P.enter = skip;
+    P.vkey = (k) => { if (k === "i") { mark(true); return true; } return false; };
   }
   function showFeedback(c, fb) {
     P.phase = "feedback";
@@ -564,13 +595,18 @@ export function createPlayer(root, shell) {
     if (c.fresh) shell.celebrate();
   }
 
+  document.addEventListener("visibilitychange", () => {   // no AI generation while the Flow tab is hidden
+    post("/api/flow/presence", { hidden: document.hidden }).catch(() => {});
+  });
+
   // ---------------------------------------------------------------- Study mode cards
   const KIND_NAME = { claim: "The idea", example: "Example", why: "Why", trap: "Watch out", exam: "In the exam", reteach: "Another way to see it" };
   function drawTopicStart(el, c) {
     const ms = c.exam_days != null ? `Exam in ${c.exam_days} day${c.exam_days === 1 ? "" : "s"}` : "";
     el.innerHTML = kindLine("Next topic", `<span class="pill">${esc(MOD_SHORT(c.module))}</span>${c.depth === "recognition" ? `<span class="pill">quick pass</span>` : ""}`)
       + `<div class="fl-big"></div>
-      <div class="fl-strip"><span>~<b>${c.minutes}</b> min</span><span>${c.ideas_left} ideas</span><span>${ms}</span><span><b>${c.ready}%</b> ready</span></div>
+      <div class="fl-strip"><span>~<b>${c.minutes}</b> min</span><span>${c.ideas_left} ideas</span><span>${ms}</span><span><b>${c.ready}%</b> ready</span>${c.ai ? `<span>AI today <b>$${Number(c.ai.usd).toFixed(2)}</b> / $${Number(c.ai.cap).toFixed(2)}</span>` : ""}</div>
+      ${c.ai?.capped ? `<div class="fl-banner">Daily AI budget reached: mark yourself / showing your notes</div>` : ""}
       ${c.summary ? `<div class="fl-body fl-gist"></div>` : ""}
       <div class="fl-body fl-summary">${(c.triage || []).map((l) => `<div>${esc(l)}</div>`).join("")}${(c.warnings || []).map((w) => `<div class="fl-warn">${esc(w)}</div>`).join("")}</div>
       <div class="fl-actions"><button class="fl-btn primary">Start <kbd>Enter</kbd></button>
@@ -590,7 +626,7 @@ export function createPlayer(root, shell) {
       + `<div class="fl-chunkdots">${dots}</div><div class="fl-vers" hidden></div><div class="fl-body fl-explain"></div><div class="fl-tag"></div>
       ${c.fast ? `<div class="fl-deeper" hidden></div>` : ""}
       <div class="fl-vwait" hidden><span class="fl-pulse">writing…</span></div>
-      ${c.fallback ? `<div class="fl-fallback">AI explanation still generating, showing your note for now. <button class="fl-btn" data-g="explain">Explain this properly <kbd>E</kbd></button> <span class="fl-hint fl-fbstate"></span></div>` : ""}
+      ${c.fallback && c.ai?.capped ? `<div class="fl-fallback">Daily AI budget reached: mark yourself / showing your notes</div>` : c.fallback ? `<div class="fl-fallback">AI explanation still generating, showing your note for now. <button class="fl-btn" data-g="explain">Explain this properly <kbd>E</kbd></button> <span class="fl-hint fl-fbstate"></span></div>` : ""}
       <div class="fl-gotit" hidden>Got it? <button class="fl-btn" data-g="y">Yes <kbd>Y</kbd></button><button class="fl-btn" data-g="s">Not yet, simpler <kbd>S</kbd></button></div>
       <div class="fl-actions"><button class="fl-btn" data-go="back">← Back</button><button class="fl-btn primary"><i class="fl-dwell"></i>Continue <kbd>Enter</kbd></button>
       ${c.fast ? `<span class="fl-hint fl-vkeys">${c.known ? "You know this, " : ""}<kbd>S</kbd> more · <kbd>Shift</kbd>+<kbd>S</kbd> simpler · <kbd>E</kbd> example · <kbd>W</kbd> why · <kbd>T</kbd> read aloud</span>`
@@ -672,7 +708,7 @@ export function createPlayer(root, shell) {
         await sleep(tries < 5 ? 2000 : 4000);
       }
     };
-    if (c.fallback) el.querySelector('[data-g="explain"]').onclick = explainNow;
+    if (c.fallback && !c.ai?.capped) el.querySelector('[data-g="explain"]').onclick = explainNow;
     const showDeeper = () => {   // S on a fast card: the why / trap / how it's examined, in place
       const box = el.querySelector(".fl-deeper");
       if (!box || !(c.deeper || []).length) { if (box) { box.hidden = false; box.textContent = "Nothing deeper for this idea yet."; } return; }
@@ -941,6 +977,7 @@ export function createPlayer(root, shell) {
         if (e.key === " ") { e.preventDefault(); P.enter?.(); return true; }
         if (P.vkey && P.vkey(e.key === "[" || e.key === "]" ? e.key : e.shiftKey && lk === "s" ? "shift-s" : lk)) return true;
       }
+      if (lk === "i" && scope !== "typing" && root.querySelector(".fl-unmarked") && P.vkey && P.vkey("i")) return true;   // couldn't mark: I = Right
       if (P.phase === "answer" && P.widget && P.widget.key(e)) return true;
       if (scope === "check-feedback" && P.fix && (lk === "u" || (lk === "i" && root.querySelector('[data-fix="right"]')))) { P.fix(lk === "u" ? "undo" : "right"); return true; }
       if ((e.key === "," || e.key === ".") && scope !== "typing" && !e.ctrlKey && !e.metaKey && P.dots?.length) {

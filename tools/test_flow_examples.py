@@ -62,7 +62,7 @@ def test_overnight_backfill_only_at_night_and_under_the_usage_guard(monkeypatch)
     monkeypatch.setattr(explain, "night", lambda t=None: False)
     assert not explain._budget_ok(v, 3)
     monkeypatch.setattr(explain, "night", lambda t=None: True)
-    assert explain._budget_ok(v, 3)
+    assert not explain._budget_ok(v, 3)   # 2026-12-12: no overnight backfill at all (it spent the weekly usage)
     explain._rate({"type": "rate_limit_event", "rate_limit_info": {"rateLimitType": "five_hour", "utilization": 0.62, "status": "allowed"}})
     assert not explain._budget_ok(v, 3) and explain._budget_ok(v, 0)   # P0 (the idea you're on) still runs
     explain.RATE.clear()
