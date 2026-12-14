@@ -4,7 +4,7 @@
                            (never silently dropped: the Topics drawer lists them and can bring one back)
   band(share, mean)        "top" (up to 8 ideas, explained) | "middle" (4) | "low" (1-2: the topic's gist and its key
                            example, recognition depth, no end-of-topic test)
-  budget = cap by band x (1 - known); chosen first by what the exam is known to ask (bank questions, my open
+  budget = cap by band (ideas already taught count against it); chosen first by what the exam is known to ask (bank questions, my open
   mistakes), then definitions, then examples. Ideas already taught or learned are always kept.
 """
 from __future__ import annotations
@@ -110,11 +110,12 @@ def compute(vault: Path, module: str, entries: list[dict], q: dict[str, float], 
         mean = means[strand(e)]
         ids = e["ideas"]
         b = band(q.get(e["topic"], 0.0), mean)
-        done = [i for i in ids if (sti.get(i["id"]) or {}).get("taught") or (sti.get(i["id"]) or {}).get("state") in ("taught", "learned", "retired")]
-        known = len(done) / len(ids) if ids else 0.0
+        skimmed = {i["id"] for i in ids if (sti.get(i["id"]) or {}).get("taught_depth") == "skim"}   # skimmed ideas stay deferred
+        done = [i for i in ids if i["id"] not in skimmed and ((sti.get(i["id"]) or {}).get("taught") or (sti.get(i["id"]) or {}).get("state") in ("taught", "learned", "retired"))]
         caps = caps_for(vault, module, e.get("lecture", ""))
-        n_new = max(0 if done else 1, plan[e["topic"]] if e["topic"] in plan else round(caps[b] * (1 - known)))
-        rest = [i for i in ids if i not in done]
+        budget = plan[e["topic"]] if e["topic"] in plan else caps[b]   # the topic's TOTAL budget
+        n_new = max(0 if done else 1, budget - len(done))   # ideas already taught count against it (it must not keep growing)
+        rest = [i for i in ids if i not in done and i["id"] not in skimmed]
         if b == "low":
             n_new = min(n_new, caps["low"]) if not done else 0
         scored = sorted(rest, key=lambda i: (_prio(i, bool(cards.bank_for(items, e["topic"], i)), i["id"] in open_ideas), ids.index(i)))

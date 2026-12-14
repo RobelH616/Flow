@@ -352,6 +352,43 @@ def _fast_card(vault: Path, st: dict, s: dict, t: dt.datetime, entry: dict, idea
                    "fallback": bool(claim.get("fallback")), "section_label": label}
 
 
+def _skim(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, scope) -> dict | None:
+    """Fast pace covers EVERY idea: the ideas the budget deferred are skimmed at the end of their topic (after its section
+    quizzes, before its test): the claim only, ~12 s, no quiz. Taught at depth "skim"; nothing is ever checked on them."""
+    if not _fast(vault, m) or s.get("quiz") or s.get("quiz_due") or s.get("endquiz"):
+        return None
+    topic = scope["topic"] if scope != "auto" and "topic" in scope else s.get("last_topic", "")
+    entry = _entry(vault, m, topic) if topic else None
+    if not entry or not entry.get("deferred_ideas"):
+        return None
+    ts = (st.get("topics") or {}).get(f"{m}|{topic}") or {}
+    if any(not _was_taught(st["ideas"].get(i["id"])) for i in entry["ideas"] if not i.get("nonexam")):
+        return None
+    if _quiz_runs(vault, entry) and not ts.get("quiz_done"):
+        return None
+    idea = next((i for i in entry["deferred_ideas"] if not _was_taught(st["ideas"].get(i["id"]))), None)
+    if not idea:
+        return None
+    v4 = explain.load_idea(vault, m, entry, idea["id"])   # the AI claim if it already exists; never requested for a skim
+    tag = f"[from your note: {Path(entry['note']).stem}]"
+    if v4 and v4.get("chunks"):
+        text, tag = v4["chunks"][0]["text"], v4["chunks"][0].get("tag", tag)
+    else:
+        try:
+            text = cards.full_text(idea["label"], (vault / entry["note"]).read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            text = idea["label"]
+    done = sum(1 for i in entry["deferred_ideas"] if _was_taught(st["ideas"].get(i["id"])))
+    card = {"type": "explain", "idea": idea["id"], "topic": topic, "key": f"skim:{idea['id']}", "skim": True}
+    out = session._serve(card | {"engine": "study", "role": "skim"}, m, "learn", {"engine": "study", "role": "skim"})
+    parts = [{"h": "Skim", "k": "claim", "text": text, "tag": tag}]
+    return _head(vault, m, topic, entry, st) | {
+        "kind": "explain", "card_id": out["card_id"], "iid": idea["id"], "chunk": 1, "of": 1, "k": "claim", "text": text, "tag": tag,
+        "parts": parts, "deeper": [], "fast": True, "skim": True, "known": False, "dwell_s": round(min(3.0, len(text.split()) / 450 * 60), 1),
+        "gen": {"status": "ready"}, "label": idea["label"], "reteach": False, "mode": "learn", "tailored": None, "for_you": False,
+        "fallback": False, "section_label": f"Skim {done + 1}/{len(entry['deferred_ideas'])} · lower weight, claim only"}
+
+
 def _was_taught(rec: dict | None) -> bool:
     r = rec or {}
     return bool(r.get("taught") or r.get("state") in ("taught", "learned", "retired"))
@@ -762,7 +799,10 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
         if past_stop:
             return {"kind": "study-done", "engine": "study", "module": m,
                     "why": "New learning has stopped for this exam: reviews and timed practice only, and nothing is due right now."}
-    # 10b. the end-of-topic quiz: once every idea of the topic has been taught
+    # 10b. the topic's deferred ideas, skimmed (claim only), then its end-of-topic quiz
+    c = _skim(vault, st, s, t, m, scope)
+    if c:
+        return c
     c = _endquiz(vault, st, s, t, m, scope, items)
     if c:
         return c
@@ -1291,6 +1331,15 @@ def advance(vault: Path, card_id: str, seconds: float | None = None) -> dict:
         p = session.PENDING.pop(card_id, None)
         st = load(vault)
         s = _sess(st, t)
+        if p and p.get("role") == "skim":   # Enter: skimmed, taught at depth "skim" (no quiz, no check)
+            rec = st["ideas"].setdefault(p["idea"], _idea_rec(p["module"], p["topic"]))
+            rec["state"] = "taught" if rec["state"] in ("new", "pretested") else rec["state"]
+            rec.update(taught_depth="skim", nocheck=True)
+            mastery.mark(rec, "taught", t)
+            s["skim_n"] = s.get("skim_n", 0) + 1
+            _spend(st, s, t, p["module"], p["idea"], seconds)
+            save(vault, st)
+            return next_card(vault, "")
         if p and p.get("role") == "explain" and s.get("current") and s["current"]["iid"] == p.get("idea"):
             cur = s["current"]
             _spend(st, s, t, cur["module"], p.get("idea"), seconds)

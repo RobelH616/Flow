@@ -32,6 +32,19 @@ def vault(tmp_path, exam_at="2026-12-17T09:00", stop_new="2026-12-15T21:00", hou
     return v
 
 
+class _FrozenDate(dt.date):
+    @classmethod
+    def today(cls):
+        return cls(2026, 12, 11)
+
+
+def freeze_mistake_dates(monkeypatch):
+    """Mistakes are dated by the real day; a test that compares them with the test clock (2026-12-11) freezes it."""
+    import types
+    import mistakes as _m
+    monkeypatch.setattr(_m, "dt", types.SimpleNamespace(**(vars(dt) | {"date": _FrozenDate})))
+
+
 def setup_function(_):
     tf.setup_function(None)
     planner.CLOCK = Clock(dt.datetime(2026, 12, 11, 14, 0))
@@ -560,7 +573,8 @@ def test_pretest_right_fast_skips_basics_but_still_checks(tmp_path):
 
 
 # ---------------------------------------------------------------- 8d: mistakes drive the queue
-def test_a_due_mistake_comes_first_and_its_retest_counts(tmp_path):
+def test_a_due_mistake_comes_first_and_its_retest_counts(tmp_path, monkeypatch):
+    freeze_mistake_dates(monkeypatch)
     v = vault(tmp_path)
     x = mistakes.add(v, A, "What does [^a] match?", "the start of the line", "any one character except a", "concept",
                      why="negation inside brackets", source="Flow (learn)", module=M, today=dt.date(2026, 12, 10))
