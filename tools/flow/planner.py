@@ -73,6 +73,20 @@ def settings(vault: Path) -> dict:
     return {"study": st, "modules": mods, "all": s}
 
 
+def _ws_hours(vault: Path, m: str) -> dict:
+    """Worksheet time, listed apart from the ideas: core (questions on taught ideas) and optional."""
+    try:
+        from . import study
+        core = opt = 0.0
+        for sh in study._ws_sheets(vault, m):
+            c, o = study._ws_minutes(vault, m, sh)
+            core, opt = core + c, opt + o
+        return {"ws_core_h": round(core / 60, 1), "ws_optional_h": round(opt / 60, 1)} if core + opt else {}
+    except Exception as e:   # never break the plan for a sheet
+        print("planner: worksheets:", e)
+        return {}
+
+
 def teach_pace(vault: Path, m: str = "") -> str:
     """"fast" (one idea per card, a quiz per section) or "full" (the idea, its chunks, a check each)."""
     st = settings(vault)["study"]
@@ -401,7 +415,7 @@ def _today(vault: Path, t: dt.datetime) -> dict:
             "days": mp["days"], "mock_window": (t >= sn) if sn else (ex - t).total_seconds() / 3600 <= st["mock_window_h"],
             "ready": round(ready(mp)), "projected": round(ready(mp, cover, dep)), "ideas_left": len(todo),
             "minutes_left": mins_left, "capacity": round(cap), "group": group, "need_min": round(need, 2),
-            "fast_ideas": len(todo), "fast_hours": round(len(todo) * per / 60, 1),
+            "fast_ideas": len(todo), "fast_hours": round(len(todo) * per / 60, 1), **_ws_hours(vault, m),
             "fits_all": not none, "quick": quick, "not_covered": none,
             "not_covered_q": round(none_q, 1)}
         short = {"Mathematics A": "Maths A", ifp: "IFP"}.get(m, m)
