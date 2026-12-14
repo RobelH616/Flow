@@ -1,0 +1,102 @@
+"""Fast-pace triage: a per-topic idea budget by exam weight, so everything that can be examined fits the hours left.
+
+  entries(vault, module)   the module's topic entries with `ideas` cut to the budget; the rest are `deferred_ideas`
+                           (never silently dropped: the Topics drawer lists them and can bring one back)
+  band(share, mean)        "top" (up to 8 ideas, explained) | "middle" (4) | "low" (1-2: the topic's gist and its key
+                           example, recognition depth, no end-of-topic test)
+  budget = cap by band x (1 - known); chosen first by what the exam is known to ask (bank questions, my open
+  mistakes), then definitions, then examples. Ideas already taught or learned are always kept.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+from pathlib import Path
+
+CAPS = {"top": 8, "middle": 4, "low": 2}
+TOP_X, MID_X = 1.2, 0.9   # a topic's expected questions against the module's mean per topic
+_memo: dict = {}
+
+
+def band(q: float, mean: float) -> str:
+    x = q / mean if mean else 1.0
+    return "top" if x >= TOP_X else "middle" if x >= MID_X else "low"
+
+
+def _prio(idea: dict, has_bank: bool, open_miss: bool) -> tuple:
+    where = (idea.get("where") or "").lower() + " " + (idea.get("section") or "").lower()
+    label = (idea.get("label") or "").lower()
+    kind = 0
+    if re.search(r"definition|is defined|is called|means|\bis a\b|\bis the\b", label) or "definition" in where:
+        kind = 2
+    if "examined" in where or "common mistake" in where or "mistake" in where:
+        kind = max(kind, 2)
+    if "example" in where or "e.g." in label or idea.get("where") in ("example", "step", "code"):
+        kind = max(kind, 1)
+    return (-(3 if open_miss else 0) - (3 if has_bank else 0), -kind)
+
+
+def _study(vault: Path) -> dict:
+    f = vault / "Progress" / "flow" / "study.json"
+    try:
+        return json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def compute(vault: Path, module: str, entries: list[dict], q: dict[str, float], items: list[dict],
+            sti: dict, open_ideas: set[str], st_topics: dict | None = None) -> list[dict]:
+    from . import cards
+    mean = (sum(q.get(e["topic"], 0.0) for e in entries) / len(entries)) if entries else 0.0
+    out = []
+    for e in entries:
+        ids = e["ideas"]
+        b = band(q.get(e["topic"], 0.0), mean)
+        done = [i for i in ids if (sti.get(i["id"]) or {}).get("taught") or (sti.get(i["id"]) or {}).get("state") in ("taught", "learned", "retired")]
+        known = len(done) / len(ids) if ids else 0.0
+        n_new = max(0 if done else 1, round(CAPS[b] * (1 - known)))
+        rest = [i for i in ids if i not in done]
+        if b == "low":
+            n_new = min(n_new, 2) if not done else 0
+        scored = sorted(rest, key=lambda i: (_prio(i, bool(cards.bank_for(items, e["topic"], i)), i["id"] in open_ideas), ids.index(i)))
+        undeferred = set(((st_topics or {}).get(f"{module}|{e['topic']}") or {}).get("undefer", []))
+        keep = {i["id"] for i in done} | {i["id"] for i in scored[:n_new]} | undeferred
+        out.append(e | {"ideas": [i for i in ids if i["id"] in keep],
+                        "deferred_ideas": [i for i in ids if i["id"] not in keep], "band": b, "all_ideas": len(ids)})
+    return out
+
+
+def entries(vault: Path, module: str) -> list[dict]:
+    """The module's entries, budgeted (cached until the notes or study state change)."""
+    from . import ideas, planner
+    f = vault / "Progress" / "flow" / "study.json"
+    try:
+        stamp = (f.stat().st_mtime_ns, ideas._stamp(vault, module))
+    except OSError:
+        stamp = (0, ideas._stamp(vault, module))
+    key = (str(vault), module)
+    hit = _memo.get(key)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    base = ideas.module_ideas(vault, module)
+    if not planner.settings(vault)["study"].get("triage", True) or planner.teach_pace(vault, module) != "fast":
+        out = [e | {"deferred_ideas": [], "band": "top", "all_ideas": len(e["ideas"])} for e in base]
+    else:
+        from learner import bank
+        st = _study(vault)
+        try:
+            import mistakes
+            open_ideas = {m.get("idea") for m in mistakes.load(vault) if m.get("status") != "fixed" and not m.get("held")}
+        except Exception:
+            open_ideas = set()
+        q = planner.q_exp(vault, module, base, bank.load(vault, module))
+        out = compute(vault, module, base, q, bank.load(vault, module), st.get("ideas", {}), open_ideas, st.get("topics"))
+    _memo[key] = (stamp, out)
+    return out
+
+
+def counts(vault: Path, module: str) -> dict:
+    es = entries(vault, module)
+    return {"before": sum(e["all_ideas"] for e in es), "after": sum(len(e["ideas"]) for e in es),
+            "deferred": sum(len(e["deferred_ideas"]) for e in es)}

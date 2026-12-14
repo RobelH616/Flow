@@ -248,7 +248,7 @@ def test_source_drawer_highlights_the_note_lines(tmp_path):
     br = next(i for i in e["ideas"] if "Bracket Expressions" in i["label"])
     s = reader.source(v, M, br["id"])
     hl = [x for x in s["note"]["spans"] if x["highlight"]]
-    assert hl and "Bracket Expressions" in hl[0]["md"] and any(not x["highlight"] for x in s["note"]["spans"])
+    assert hl and any("Bracket Expressions" in x["md"] for x in hl) and any(not x["highlight"] for x in s["note"]["spans"])   # folded detail highlights with its host
     f = reader.source(v, M, file=f"Modules/{M}/Sources/w03_s.pdf", page=2)   # the page opens at the idea it's mapped to
     assert f["mapped"] and f["slides"][0]["page"] == 2 and f["slides"][0]["png"].startswith("/api/flow/slide.png")
     assert reader.source(v, M, file=f"Modules/{M}/Sources/w03_s.pdf", page=9)["mapped"] is False

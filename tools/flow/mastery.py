@@ -29,8 +29,7 @@ def study_day(ts: str) -> dt.date:
 def mark(rec: dict, stage: str, t: dt.datetime) -> bool:
     if rec.get(stage):
         return False
-    if stage == "checked" and not rec.get("taught"):
-        rec["taught"] = _ts(t)
+    # a check never makes an idea "taught" (that only happens when it is shown, or K earned by answering it)
     if stage == "retained" and (not rec.get("checked") or study_day(rec["checked"]) >= study_day(_ts(t))):
         return False
     rec[stage] = _ts(t)

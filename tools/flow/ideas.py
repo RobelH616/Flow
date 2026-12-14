@@ -171,6 +171,11 @@ def _build(vault: Path, module: str) -> list[dict]:
             ideas, gone = coverage.match(old, ideas) if old else ([i | {"status": "same"} for i in ideas], [])
             if hit and hit.get("v") != CACHE_V:   # first build with spans: nothing really changed
                 ideas = [dict(i, status="same") if i.get("status") == "changed" else i for i in ideas]
+            new_by_span = {sid: i["id"] for i in ideas for sid in i.get("spans", []) if i.get("folded") or i.get("origin") != "span"}
+            for o in gone:   # an old idea whose spans now sit inside another idea was folded into it
+                host = next((new_by_span[s] for s in o.get("spans", []) if s in new_by_span), None)
+                if host and host != o["id"]:
+                    o["merged_into"] = host
             retired = ((hit or {}).get("retired") or []) + gone
         fresh[node["path"]] = {"hash": h, "v": CACHE_V, "ideas": ideas, "retired": retired}
         extra = extras.get(topic, [])
@@ -184,6 +189,53 @@ def _build(vault: Path, module: str) -> list[dict]:
     if fresh != cache:
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(json.dumps(fresh, ensure_ascii=False, indent=1), encoding="utf-8")
+    return out
+
+
+def merged_map(vault: Path, module: str) -> dict[str, str]:
+    """{old idea id: the idea it was folded into}: kept so progress on old ids carries over."""
+    try:
+        cache = json.loads(_cache(vault, module).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {o["id"]: o["merged_into"] for hit in cache.values() for o in hit.get("retired", []) if o.get("merged_into")}
+
+
+def sections(entry: dict, target: int = 4, mx: int = 5, mn: int = 3) -> list[list[dict]]:
+    """The topic's ideas in runs for the section quiz: consecutive ideas of one note section, split into runs of
+    about `target` (never over `mx`); a run under `mn` is merged into the next (the last one into the one before).
+    The section quiz is the per-section check: the topic notes and the dots use the same sections."""
+    groups: list[list[dict]] = []
+    for i in entry["ideas"]:
+        sec = i.get("section") or i.get("where") or ""
+        if groups and (groups[-1][0].get("section") or groups[-1][0].get("where") or "") == sec:
+            groups[-1].append(i)
+        else:
+            groups.append([i])
+    runs: list[list[dict]] = []
+    for g in groups:
+        k = max(1, round(len(g) / target))
+        while -(-len(g) // k) > mx:
+            k += 1
+        base, extra, pos = divmod(len(g), k)[0], len(g) % k, 0
+        for n in range(k):
+            size = base + (1 if n < extra else 0)
+            runs.append(g[pos:pos + size])
+            pos += size
+    out: list[list[dict]] = []
+    carry: list[dict] = []
+    for r in runs:
+        r = carry + r
+        carry = []
+        if len(r) < mn:
+            carry = r
+        else:
+            out.append(r)
+    if carry:
+        if out:
+            out[-1] = out[-1] + carry
+        else:
+            out.append(carry)
     return out
 
 

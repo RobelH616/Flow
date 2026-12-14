@@ -32,8 +32,9 @@ export function createTopics({ onStudy }) {
             ${t.skip ? `<button class="fl-btn" data-unskip="${esc(m.module)}|${esc(t.topic)}">Unskip</button>` : `<button class="fl-btn" data-skip="${esc(m.module)}|${esc(t.topic)}">Skip</button>`}</span></summary>
             <div class="fl-why">ⓘ ${esc(t.why)}${t.stages ? ` · ${esc(t.stages.header)}` : ""} · <a href="${t.links.read}">Read the note</a></div>
             ${t.gaps?.length ? `<div class="fl-tgaps"><b>Not yet an idea:</b> ${t.gaps.map((g) => `<button class="fl-btn" data-fix="${esc(m.module)}|${esc(t.topic)}|${esc(g)}">${esc(g.includes("#p=") ? g.split("/").pop().replace("#p=", " p.") : "note line")}</button>`).join(" ")}</div>` : ""}
-            <ol class="fl-tideas">${t.idea_list.map((i) => `<li class="s-${i.state}">${esc(i.label.replace(/\*\*/g, ""))}</li>`).join("")}</ol></details></li>`).join("")}</ul>`;
-        }).join("")}</section>`;
+            <ol class="fl-tideas">${t.idea_list.map((i) => `<li class="s-${i.state}">${esc(i.label.replace(/\*\*/g, ""))}</li>`).join("")}</ol>
+            ${t.deferred?.length ? `<div class="fl-tdef"><b>Deferred, low weight (${t.deferred.length}):</b> <ul>${t.deferred.map((i) => `<li>${esc(i.label.replace(/\*\*/g, ""))} <button class="fl-btn" data-undefer="${esc(m.module)}|${esc(t.topic)}|${esc(i.id)}">Bring back</button></li>`).join("")}</ul></div>` : ""}</details></li>`).join("")}</ul>`;
+        }).join("")}${m.worksheets?.length ? `<h4>Worksheets</h4><ul class="fl-tlist">${m.worksheets.map((w) => `<li><span class="fl-tname">${esc(w.name)}</span> <span class="fl-chip">${w.done ? "done" : w.answered ? `${w.answered} answered` : w.ready ? "ready" : "waits for its lecture"}</span>${w.answered ? ` <span class="fl-hint">${w.right} right</span>` : ""} <button class="fl-btn" data-ws="${esc(m.module)}|${esc(w.id)}">${w.done || w.answered ? "Redo" : "Open"}</button></li>`).join("")}</ul>` : ""}</section>`;
       }).join("");
     const pair = (s) => s.split("|");
     body.querySelectorAll("[data-study]").forEach((b) => (b.onclick = (e) => { e.preventDefault(); const [m, t] = pair(b.dataset.study); close(); onStudy(m, t); }));
@@ -42,6 +43,12 @@ export function createTopics({ onStudy }) {
       e.preventDefault(); const [m, t] = pair(b.dataset.skip);
       await window.api("/api/flow/topics/skip", { module: m, topic: t, reason: "skipped by you" });
       window.toast?.(`Skipped ${t}. Undo: Unskip in Topics (G).`, 10000); load();
+    }));
+    body.querySelectorAll("[data-ws]").forEach((b) => (b.onclick = async () => { const [m, id] = pair(b.dataset.ws); await window.api("/api/flow/study/worksheet-open", { module: m, sheet: id }); close(); onStudy(m, ""); }));
+    body.querySelectorAll("[data-undefer]").forEach((b) => (b.onclick = async (e) => {
+      e.preventDefault(); const [m, t, iid] = b.dataset.undefer.split("|");
+      await window.api("/api/flow/study/undefer", { module: m, topic: t, iid });
+      window.toast?.("Brought back: Study will teach it.", 4000); load();
     }));
     body.querySelectorAll("[data-fix]").forEach((b) => (b.onclick = async (e) => {
       e.preventDefault(); const [m, t, ref] = b.dataset.fix.split("|");
