@@ -1049,3 +1049,31 @@ def test_plan_strip_has_no_topic_dots_and_study_never_groups_ideas(tmp_path):
     assert c["kind"] == "explain" and not c.get("group")
     st = json.loads((v / "Progress" / "flow" / "study.json").read_text(encoding="utf-8"))
     assert st["session"]["current"].get("group", 1) == 1 and "members" not in st["session"]["current"]
+
+
+def test_reset_from_an_idea_keeps_earlier_progress_voids_bad_marks_and_resumes_there(tmp_path, monkeypatch):
+    import results as results_mod
+    v = vault(tmp_path)
+    seen, c = walk(v, study.next_card(v), limit=60, stop=lambda card: card.get("topic") == B)
+    e = ideas.topic_entry(v, M, A)
+    ids = [i["id"] for i in e["ideas"]]
+    at = ids[len(ids) // 2]
+    before = {x: dict(study.load(v)["ideas"].get(x) or {}) for x in ids[:ids.index(at)]}
+    results_mod.add(v, "Flow: What does [^a] match?", [A], "explain", 0, 2)
+    mistakes.add(v, A, "What does [^a] match?", "x", "any one character except a", "recall", source="Flow (learn)")
+    day = results_mod.load(v)[-1]["date"][:10]
+    r = study.reset_from(v, M, A, at, day, void_q=["What does [^a] match?"])
+    assert r["voided_results"] >= 1 and r["voided_mistakes"] >= 1
+    assert not [x for x in results_mod.load(v) if "[^a]" in x.get("q", "")]   # never counted
+    assert not [m for m in mistakes.load(v) if m.get("question") == "What does [^a] match?" and m.get("my_status") != "ignore"]
+    assert not [m for m in mistakes.load(v) if m.get("amended") and mistakes.retest_due(m)]
+    st = study.load(v)
+    for x in ids[ids.index(at):]:
+        assert (st["ideas"].get(x) or {}).get("taught") is None
+    for x, rec in before.items():
+        assert {k: st["ideas"].get(x, {}).get(k) for k in ("state", "taught", "checked")} == {k: rec.get(k) for k in ("state", "taught", "checked")}
+    monkeypatch.setattr(explain, "RUNNER", fake_stream())
+    monkeypatch.setattr(explain, "SEARCH", lambda m, q, n: [PAGE])
+    explain.generate(v, M, e, ids, True, runner=fake_stream(), search=lambda m, q, n: [PAGE])
+    c = study.next_card(v)
+    assert c["kind"] == "explain" and c["iid"] == at and c["chunk"] == 1 and not c.get("fallback")

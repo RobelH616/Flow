@@ -40,7 +40,11 @@ def load(vault: Path = VAULT) -> list[dict]:
     f = _file(vault)
     if not f.exists():
         return []
-    return [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()]
+    rows = [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()]
+    return [r for r in rows if r.get("amended") not in VOID]   # voided marks (a bad card, not the student) never count
+
+
+VOID = {"reset-fallback"}
 
 
 def attempt_sidecar(vault: Path, paper: str) -> dict:

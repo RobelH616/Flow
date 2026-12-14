@@ -989,6 +989,75 @@ def advance(vault: Path, card_id: str, seconds: float | None = None) -> dict:
     return next_card(vault, "")
 
 
+def reset_from(vault: Path, m: str, topic: str, iid: str, day: str, void_q: list[str] = (),
+               reason: str = "reset-fallback") -> dict:
+    """Put the learner back at `iid`: it and every idea after it in the topic go back to untaught (earlier ideas keep
+    their progress), their retests and today's idea reviews go, the topic is not done, the topic is pinned with that
+    idea next. Marks recorded on `day` whose question starts with one of `void_q` (a bad card, not the student) are
+    voided: results rows get amended=reason (never counted), their mistakes my_status=ignore + amended (no retest).
+    Returns {ideas, voided_results, voided_mistakes}."""
+    import results as results_mod
+    entry = ideas.topic_entry(vault, m, topic)
+    ids = [i["id"] for i in entry["ideas"]]
+    span = ids[ids.index(iid):]
+    with _lock:
+        st = load(vault)
+        for x in span:
+            rec = st["ideas"].get(x)
+            if not rec:
+                continue
+            rec.update(state="new", taught=None, checked=None, retained=None, mixed=None, ok=0, await_check=False)
+            for k in ("learned_on", "halts", "full", "seen"):
+                rec.pop(k, None)
+        s = _sess(st, planner.now())
+        s["requeue"] = [r for r in s.get("requeue", []) if r.get("iid") not in span]
+        ts = st["topics"].setdefault(f"{m}|{topic}", {})
+        for k in ("done", "endquiz", "topic_done", "complete", "requeue"):
+            ts.pop(k, None)
+        (s.get("parked_ideas") or {}).pop(iid, None)
+        s["pin"] = {"module": m, "topic": topic, "idea": iid}
+        s["current"] = {"iid": iid, "module": m, "topic": topic, "phase": "explain", "chunk": 0, "full": False, "group": 1}
+        for k in [k for k, p in session.PENDING.items() if p.get("topic") == topic]:
+            session.PENDING.pop(k, None)
+        save(vault, st)
+    f = vault / "Progress" / "flow" / "idea_state.json"
+    try:
+        d = json.loads(f.read_text(encoding="utf-8"))
+        gone = [x for x in span if x in d.get("ideas", {}) and str((d["ideas"][x].get("fsrs") or {}).get("last_review", ""))[:10] == day]
+        for x in gone:
+            d["ideas"].pop(x)
+        if gone:
+            f.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    except (OSError, ValueError):
+        pass
+    vr = 0
+    rf = results_mod._file(vault)
+    if void_q and rf.exists():
+        lines = rf.read_text(encoding="utf-8").splitlines()
+        for k, l in enumerate(lines):
+            try:
+                r = json.loads(l)
+            except ValueError:
+                continue
+            q = (r.get("q") or "").removeprefix("Flow: ")
+            if str(r.get("date", "")).startswith(day) and not r.get("amended") and any(q.startswith(v[:60]) or v.startswith(q[:60]) for v in void_q):
+                r["amended"] = reason
+                lines[k] = json.dumps(r, ensure_ascii=False)
+                vr += 1
+        rf.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    vm = 0
+    with mistakes._lock:
+        ms = mistakes.load(vault)
+        for x in ms:
+            if str(x.get("date", "")).startswith(day) and not x.get("amended") and (
+                    x.get("idea") in span and x.get("concept") == topic or any((x.get("question") or "").startswith(v[:60]) for v in void_q)):
+                x["amended"], x["my_status"] = reason, "ignore"
+                vm += 1
+        if vm:
+            mistakes.save(vault, ms)
+    return {"ideas": len(span), "voided_results": vr, "voided_mistakes": vm}
+
+
 def skip_card(vault: Path, card_id: str) -> dict:
     """A check the page couldn't give an answer box for: dropped unmarked, never asked again today."""
     with _lock:
