@@ -50,10 +50,17 @@ def _blank() -> dict:
 
 
 def load(vault: Path) -> dict:
-    try:
-        return json.loads(_file(vault).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return migrate(vault)
+    f = _file(vault)
+    for k in range(6):   # another thread may be swapping the file in (Windows briefly denies/blanks it): retry, never migrate over it
+        try:
+            return json.loads(f.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            break
+        except (OSError, ValueError):
+            time.sleep(0.05 * (k + 1))
+    else:
+        raise OSError(f"study state unreadable: {f}")
+    return migrate(vault)
 
 
 def save(vault: Path, st: dict):
@@ -61,7 +68,14 @@ def save(vault: Path, st: dict):
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(".tmp")
     tmp.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(f)
+    for k in range(8):   # the swap can be denied while a reader has the file open
+        try:
+            tmp.replace(f)
+            return
+        except PermissionError:
+            if k == 7:
+                raise
+            time.sleep(0.05 * (k + 1))
 
 
 def migrate(vault: Path) -> dict:
