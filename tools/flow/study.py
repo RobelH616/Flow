@@ -565,7 +565,7 @@ def _endquiz(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, scope, item
             if rec.get("await_check"):   # nothing fresh to ask at all: taught is all there is (the audit lists it)
                 rec.update(await_check=False, nocheck=True, state="learned", learned_on=_day(t))
             continue
-        rec["seen"].append(c["key"])
+        rec.setdefault("seen", []).append(c["key"])
         _asked(s, q["topic"]).append(_stem(c))
         q["n"] += 1
         _tick(s, q["topic"])
@@ -638,9 +638,9 @@ def _continue_idea(vault: Path, st: dict, s: dict, t: dt.datetime, items_for: li
     if cur["phase"] == "pretest":
         cur["phase"] = "explain"
         if rec["state"] == "new" and cur.get("group", 1) <= 1:
-            c = _pretest_card(vault, m, entry, idea, items_for, rec["seen"], _asked(s, topic))
+            c = _pretest_card(vault, m, entry, idea, items_for, rec.setdefault("seen", []), _asked(s, topic))
             if c:
-                rec["seen"].append(c["key"])
+                rec.setdefault("seen", []).append(c["key"])
                 _asked(s, topic).append(_stem(c))
                 _tick(s, topic)
                 return _serve(c, m, "pretest", head, {"iid": idea["id"], "label": "Before you're taught: a guess"})
@@ -717,7 +717,7 @@ def _continue_idea(vault: Path, st: dict, s: dict, t: dt.datetime, items_for: li
         ids = [i["id"] for i in entry["ideas"]]
         skip = (rec.get("depth") == "recognition" and not cur.get("reteach") and idea.get("where") != "common mistakes"
                 and idea["id"] in ids and ids.index(idea["id"]) % 2 == 1)   # cram depth: every second chunk (traps always)
-        c = None if skip else _check_card(vault, m, entry, idea, items_for, rec["seen"], _asked(s, topic))
+        c = None if skip else _check_card(vault, m, entry, idea, items_for, rec.setdefault("seen", []), _asked(s, topic))
         if not c:   # no fresh question: skip rather than repeat one; the end-of-topic quiz asks it
             if rec.get("checked") and rec["state"] not in planner.LEARNED:   # one right already: that's enough
                 rec.update(state="learned", learned_on=_day(t))
@@ -731,7 +731,7 @@ def _continue_idea(vault: Path, st: dict, s: dict, t: dt.datetime, items_for: li
             s["current"] = None
             _sync(vault, st)
             return None
-        rec["seen"].append(c["key"])
+        rec.setdefault("seen", []).append(c["key"])
         _asked(s, topic).append(_stem(c))
         _tick(s, topic)
         return _serve(c, m, "check", head, {"iid": idea["id"], "label": "Check" if not cur.get("reteach") else "Check again",
@@ -1007,8 +1007,9 @@ def reset_from(vault: Path, m: str, topic: str, iid: str, day: str, void_q: list
             if not rec:
                 continue
             rec.update(state="new", taught=None, checked=None, retained=None, mixed=None, ok=0, await_check=False)
-            for k in ("learned_on", "halts", "full", "seen"):
+            for k in ("learned_on", "halts", "full"):
                 rec.pop(k, None)
+            rec["seen"] = []   # the keys a record must always have stay (a missing one crashed the check phase)
         s = _sess(st, planner.now())
         s["requeue"] = [r for r in s.get("requeue", []) if r.get("iid") not in span]
         ts = st["topics"].setdefault(f"{m}|{topic}", {})

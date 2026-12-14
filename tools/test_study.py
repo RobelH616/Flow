@@ -1077,3 +1077,19 @@ def test_reset_from_an_idea_keeps_earlier_progress_voids_bad_marks_and_resumes_t
     explain.generate(v, M, e, ids, True, runner=fake_stream(), search=lambda m, q, n: [PAGE])
     c = study.next_card(v)
     assert c["kind"] == "explain" and c["iid"] == at and c["chunk"] == 1 and not c.get("fallback")
+
+
+def test_reset_idea_without_seen_key_never_crashes_next_card(tmp_path):
+    """Regression (live 500, 2026-12-11 22:30): reset_from dropped `seen`, and the check phase read rec["seen"]."""
+    v = vault(tmp_path)
+    c = _first_explain(v)
+    e = ideas.topic_entry(v, M, c["topic"])
+    study.reset_from(v, M, c["topic"], c["iid"], "2026-12-11")
+    st = study.load(v)
+    assert all("seen" in (st["ideas"].get(x) or {"seen": []}) for x in [i["id"] for i in e["ideas"]])
+    for rec in st["ideas"].values():   # a state saved by the faulty reset: records with no `seen` at all
+        rec.pop("seen", None)
+    st["session"]["current"]["phase"] = "check"
+    study.save(v, st)
+    c = study.next_card(v)   # used to raise KeyError: 'seen' -> 500
+    assert c["kind"] in ("check", "explain", "topic-start", "topic-done", "study-done", "endquiz-done")
