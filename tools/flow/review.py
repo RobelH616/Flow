@@ -61,23 +61,39 @@ def _interleave(groups: list[list[dict]]) -> list[dict]:
 def build(vault: Path, module: str = "*", limit: int = LIMIT) -> list[dict]:
     from . import session
     sync_cleared(vault, session.load(vault))
+    from . import study, taught, triage
     mods = _modules(vault, module)
+    st = study.load(vault)
     groups: list[list[dict]] = []
+    fin: dict[str, set[str]] = {}
+    names: dict[str, set[str]] = {}
+    for m in mods:   # the one rule: only taught ideas; mixing across topics only from finished ones
+        try:
+            fin[m] = taught.finished_topics(vault, st, m)
+            names[m] = {e["topic"] for e in triage.entries(vault, m)}
+        except Exception:
+            fin[m], names[m] = set(), set()
+    has_taught = {(r["module"], r["topic"]) for r in st["ideas"].values() if taught.is_taught(r)}
     for m in mods:
         try:
             q = _deck(vault).queue(m)["cards"]
-            groups.append([{"kind": "card", "module": m, "card": c} for c in q if c.get("status") != "new"][:limit])
+            groups.append([{"kind": "card", "module": m, "card": c} for c in q if c.get("status") != "new"
+                           and not (c.get("concept") in names[m] and c.get("concept") not in fin[m])][:limit])
         except Exception:   # the flashcards must never stop Review from starting
             pass
-        groups.append([{"kind": "idea", "module": m, "idea": d} for d in _ideas(vault).due(m)])
+        groups.append([{"kind": "idea", "module": m, "idea": d} for d in _ideas(vault).due(m)
+                       if taught.is_taught(st["ideas"].get(d["idea"]))])
         groups.append([{"kind": "mistake", "module": m, "mistake": x} for x in mistakes.load(vault)
-                       if x.get("module") == m and x.get("status") != "fixed" and mistakes.retest_due(x)])
+                       if x.get("module") == m and x.get("status") != "fixed" and mistakes.retest_due(x)
+                       and (m, x.get("concept")) in has_taught
+                       and (not x.get("idea") or taught.is_taught(st["ideas"].get(x["idea"])))])
     try:
         ev = events.load(vault)
         mdl = model.build(vault, ev)
         lv = level.all_levels(vault, mdl, ev)
         for m in mods:
-            groups.append([{"kind": "retest", "module": m, "topic": r["topic"]} for r in level.retests(mdl, lv, m, n=3)])
+            groups.append([{"kind": "retest", "module": m, "topic": r["topic"]} for r in level.retests(mdl, lv, m, n=3)
+                           if r["topic"] in fin.get(m, set())])
     except Exception:
         pass
     return _interleave(groups)[:limit]

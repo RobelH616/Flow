@@ -28,7 +28,7 @@ import mistakes  # noqa: E402
 import note_items  # noqa: E402,F401
 from learner import bank, events, model  # noqa: E402
 
-from . import adapt, cards, cram_flow, explain, ideas, mastery, planner, record, review, session  # noqa: E402
+from . import taught, adapt, cards, cram_flow, explain, ideas, mastery, planner, record, review, session  # noqa: E402
 
 STATE = "Progress/flow/study.json"
 MODE_FOR = {"pretest": "testout", "check": "learn", "quiz": "learn", "worksheet": "learn", "relearn": "review", "review": "review", "timed": "cram", "recap": "review",
@@ -404,8 +404,7 @@ def _skim(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, scope) -> dict
 
 
 def _was_taught(rec: dict | None) -> bool:
-    r = rec or {}
-    return bool(r.get("taught") or r.get("state") in ("taught", "learned", "retired"))
+    return taught.is_taught(rec)   # the one rule: a question may only target an idea whose `taught` is set
 
 
 def can_complete(entry: dict, st: dict) -> bool:
@@ -1163,9 +1162,9 @@ def _due(vault: Path, st: dict, s: dict, t: dt.datetime, plan: dict) -> list[dic
             fs = planner.stop_new(vault, mm) or (e - dt.timedelta(hours=48) if e else None)
             if e and fs and fs <= t < e:
                 final[mm] = fs.date().isoformat()
-        taught = {r["topic"] for r in st["ideas"].values() if r.get("taught")}
+        taught_topics = {r["topic"] for r in st["ideas"].values() if r.get("taught")}
         if not st.get("held_migrated"):   # one-off: open mistakes on untaught topics are held
-            st["held_migrated"] = mistakes.hold(vault, taught) or True
+            st["held_migrated"] = mistakes.hold(vault, taught_topics) or True
         if not st.get("cut_repaired"):   # one-off: expected answers saved cut at 160 characters get their whole sentence
             st["cut_repaired"] = mistakes.repair_cut(vault) or True
         complete = {}
@@ -1179,13 +1178,15 @@ def _due(vault: Path, st: dict, s: dict, t: dt.datetime, plan: dict) -> list[dic
             if x.get("module") not in mods or x["id"] in done or x.get("my_status") == "ignore":
                 continue
             if x.get("held"):   # held until its topic is taught, then retested right after the topic
-                if x.get("concept") in taught and topic_complete(x["module"], x["concept"]):
+                if x.get("concept") in taught_topics and topic_complete(x["module"], x["concept"]):
                     mistakes.release(vault, x["id"], planner.study_day(t))
                     x = x | {"held": False, "due": _day(t)}
                 else:
                     continue
-            elif x.get("concept") not in taught and x.get("status") != "fixed":
+            elif x.get("concept") not in taught_topics and x.get("status") != "fixed":
                 continue
+            if x.get("idea") and not taught.is_taught(st["ideas"].get(x["idea"])):
+                continue   # a retest of an idea that was never taught is never served
             fp = x["module"] in final and (x.get("status") != "fixed" or x.get("pre_exam")) and \
                 not any(r["date"] >= final[x["module"]] and r.get("correct") for r in x.get("retests", []))
             if fp or mistakes.retest_due(x, planner.study_day(t)):
@@ -1194,7 +1195,7 @@ def _due(vault: Path, st: dict, s: dict, t: dt.datetime, plan: dict) -> list[dic
     except Exception as e:
         print("flow: mistakes due:", e)
     for iid, r in st["ideas"].items():
-        if r["module"] not in mods or r["state"] != "learned":
+        if r["module"] not in mods or r["state"] != "learned" or not taught.is_taught(r):
             continue
         last = (r.get("relearn") or [r.get("learned_on", today)])[-1]
         if last < today:
@@ -1203,7 +1204,7 @@ def _due(vault: Path, st: dict, s: dict, t: dt.datetime, plan: dict) -> list[dic
     seen = {d.get("iid") for d in out}
     try:
         for d in review._ideas(vault).due():
-            if d["idea"] not in seen and d.get("module") in mods:
+            if d["idea"] not in seen and d.get("module") in mods and taught.is_taught(st["ideas"].get(d["idea"])):
                 out.append({"kind": "idea", "iid": d["idea"], "module": d["module"], "topic": d["topic"], "item": d})
     except Exception:
         pass
@@ -1249,28 +1250,40 @@ def _serve_due(vault: Path, st: dict, s: dict, t: dt.datetime, d: dict, label: s
 
 def _timed_start(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, items: list[dict]) -> dict | None:
     sett = planner.settings(vault)["study"]
-    taught = {r["topic"] for r in st["ideas"].values() if r["module"] == m and r["state"] in ("taught", "learned", "retired")}
-    pool = [i for i in items if set(i.get("concepts", [])) & taught]
+    fin = taught.finished_topics(vault, st, m)   # a mixed quiz draws from finished topics only, and only between topics
+    if _mid_topic(vault, st, s, m, fin):
+        return None
+    pool = taught.bank_items(vault, st, m, items, fin)
+    taught_topics = fin
     if not pool:   # no question bank (IFP): a mixed set from the learned ideas' own checks, across topics
-        return _timed_from_ideas(vault, st, s, t, m)
+        return _timed_from_ideas(vault, st, s, t, m, fin)
     pace = cram_flow.pace(vault, m)
     n = min(sett["timed_n"], max(4, int(sett["timed_max_min"] * 60 // max(1, pace))))
     rows = __import__("results").load(vault)
     hist = bank.history(rows, m)
     mdl = model.build(vault, events.load(vault), planner.study_day(t))
-    pick = bank.pick(pool, mdl, taught, hist, n, rng=RNG)
+    pick = bank.pick(pool, mdl, taught_topics, hist, n, rng=RNG)
     if not pick:
         return None
     topics = {(i.get("concepts") or [""])[0] for i in pick}
-    s["timed"] = {"module": m, "qids": [i["id"] for i in pick], "i": 0, "right": 0, "pace": pace,
+    s["timed"] = {"module": m, "qids": [i["id"] for i in pick], "ok": [i["id"] for i in pick], "i": 0, "right": 0, "pace": pace,
                   "mixed": len(topics) >= 2}   # spans 2+ topics: a mixed quiz (right answers set the `mixed` stage)
     return _timed_next(vault, st, s, t)
 
 
-def _timed_from_ideas(vault: Path, st: dict, s: dict, t: dt.datetime, m: str) -> dict | None:
-    """Ideas already checked, from 2+ topics (most recently checked first, round-robin over topics)."""
+def _mid_topic(vault: Path, st: dict, s: dict, m: str, fin: set[str]) -> bool:
+    """Learning a topic right now (an idea in hand, or the last topic has taught ideas but isn't finished)."""
+    if s.get("current"):
+        return True
+    lt = s.get("last_topic")
+    return bool(lt and lt not in fin and any(r.get("topic") == lt and r["module"] == m and taught.is_taught(r) for r in st["ideas"].values()))
+
+
+def _timed_from_ideas(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, fin: set[str] | None = None) -> dict | None:
+    """Taught and checked ideas of FINISHED topics, from 2+ topics (most recently checked first, round-robin over topics)."""
     sett = planner.settings(vault)["study"]
-    done = [(iid, r) for iid, r in st["ideas"].items() if r["module"] == m and r.get("checked")]
+    fin = taught.finished_topics(vault, st, m) if fin is None else fin
+    done = [(iid, r) for iid, r in st["ideas"].items() if r["module"] == m and r.get("checked") and taught.is_taught(r) and r["topic"] in fin]
     if len({r["topic"] for _, r in done}) < 2:
         return None
     done.sort(key=lambda x: x[1].get("checked", ""), reverse=True)
@@ -1290,6 +1303,9 @@ def _timed_from_ideas(vault: Path, st: dict, s: dict, t: dt.datetime, m: str) ->
 def _timed_next(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict | None:
     tb = s["timed"]
     m = tb["module"]
+    if not tb.get("ideas") and "ok" not in tb:   # a quiz picked before the taught-only rule: never finished
+        s["timed"] = None
+        return None
     if tb.get("ideas"):   # a mixed set from ideas (no bank)
         while tb["i"] < len(tb["ideas"]):
             iid, topic = tb["ideas"][tb["i"]]

@@ -420,11 +420,22 @@ def test_cleared_ideas_enter_the_schedule_and_come_back_due(tmp_path):
     assert not events.from_flow_ideas(v)
 
 
+def _taught(v, topics=("Character Classes and Anchors", "Capture Groups")):
+    """Study state saying every idea of these topics was taught and checked (Review only mixes taught, finished topics)."""
+    from flow import ideas as _ideas, study as _study
+    st = _study.load(v)
+    for t in topics:
+        for i in _ideas.topic_entry(v, M, t)["ideas"]:
+            st["ideas"][i["id"]] = _study._idea_rec(M, t, state="learned", taught="2026-12-10T10:00", checked="2026-12-10T10:05")
+    _study.save(v, st)
+
+
 def test_review_queue_interleaves_and_records_each_kind_once(tmp_path, monkeypatch):
     import datetime as dt
     from flow import idea_srs, review
     v = make_vault(tmp_path)
     _clear_first_topic(v)
+    _taught(v)
     # an open mistake due a retest, in another topic
     mistakes.add(v, "Capture Groups", "What does \1 refer to?", "the first char", "the first group's text", "concept",
                  source="test", module=M)
@@ -460,6 +471,7 @@ def test_due_flashcards_are_reviewed_through_the_deck(tmp_path, monkeypatch):
     import srs
     from flow import review
     v = make_vault(tmp_path)
+    _taught(v)
     d = srs.Deck(v)
     c = next(x for x in d.scan() if x["module"] == M)
     d.review(c, "good", "r1")

@@ -179,7 +179,7 @@ def test_relearn_on_a_later_day_retires_the_idea(tmp_path):
     v = vault(tmp_path)
     st = study.load(v)
     iid = ideas.topic_entry(v, M, A)["ideas"][0]["id"]
-    st["ideas"][iid] = study._idea_rec(M, A, state="learned", learned_on="2026-12-10", depth="recognition")
+    st["ideas"][iid] = study._idea_rec(M, A, state="learned", learned_on="2026-12-10", depth="recognition", taught="2026-12-10T10:00")
     study.save(v, st)
     c = study.next_card(v)
     assert c["kind"] == "check" and c["role"] == "relearn" and c["iid"] == iid   # warm-up: yesterday's idea first
