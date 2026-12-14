@@ -277,3 +277,19 @@ body.flow-on .fl-askbox .msg { color: var(--f-text); }
 @media (prefers-reduced-motion: reduce) { .fl-card.fl-shake { animation: none; } }
 
 .fl-fallback { margin: 8px 0; padding: 6px 10px; border-left: 3px solid var(--f-accent); font-size: 13px; }
+.fl-btn.primary { position: relative; overflow: hidden; }
+.fl-dwell { position: absolute; left: 0; bottom: 0; height: 3px; width: 0; background: var(--f-accent); opacity: .7; }
+.fl-dwell.run { animation: fl-dwell linear forwards; }
+@keyframes fl-dwell { from { width: 0; } to { width: 100%; } }
+.fl-deeper { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--f-line, #444); }
+.fl-dpart { margin: 8px 0; }
+.fl-reveal { border: 1px dashed var(--f-accent); background: none; color: var(--f-accent); border-radius: 6px; padding: 0 8px; cursor: pointer; font: inherit; }
+.fl-reveal.on { border-style: solid; }
+.fl-scratch { margin: 10px 0; }
+.fl-scratchbody canvas { width: 100%; border: 1px solid var(--f-line, #444); border-radius: 8px; background: rgba(255,255,255,.03); }
+.fl-grip { height: 8px; margin: 2px auto 0; width: 60px; border-radius: 4px; background: var(--f-line, #555); cursor: ns-resize; }
+.fl-ws .fl-q { white-space: pre-wrap; margin-bottom: 8px; }
+.fl-ws .fl-sol { margin-top: 10px; padding: 8px 10px; border-left: 3px solid var(--f-accent); }
+.fl-ws .fl-wsans { width: 100%; min-height: 48px; margin: 6px 0; }
+.fl-ws .fl-marks button { margin-right: 6px; }
+.fl-gotit[hidden], .fl-deeper[hidden], .fl-sol[hidden], .fl-marks[hidden] { display: none !important; }

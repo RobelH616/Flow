@@ -241,6 +241,21 @@ def span_idea_id(note: str, sp: dict, label: str) -> str:
     return "i" + hashlib.sha1(f"{note}|{sp['h']}|{label}".encode()).hexdigest()[:10]
 
 
+def fold_host(out: list[dict], sp: dict, pos: dict, sps: list[dict]) -> dict | None:
+    """The idea a leftover span folds into: the nearest earlier idea in the same section (else the nearest later one),
+    so a table row, example line or code fragment is covered by, and shown inside, its neighbour's card. A span in a
+    section with no idea at all (a new term) has no host and becomes an idea."""
+    cur = pos[sp["sid"]]
+    mine = [x for x in out if x.get("section") == sp["section"] and x["spans"]]
+    if not mine:
+        return None
+    first = lambda x: min(pos.get(s, 10_000) for s in x["spans"])
+    before = [x for x in mine if first(x) < cur]
+    if before:
+        return max(before, key=first)
+    return min(mine, key=first)
+
+
 def map_ideas(text: str, ideas: list[dict], note: str, topic: str) -> tuple[list[dict], list[dict]]:
     """(ideas with `spans`, `hash`, `nonexam`, `origin`; the note's spans with `ideas`). Leftover spans become ideas."""
     sps = spans(text)
@@ -292,6 +307,14 @@ def map_ideas(text: str, ideas: list[dict], note: str, topic: str) -> tuple[list
         if prev is not None and (len(sp["text"]) < JOIN_UNDER or lead_in or (same_block and size + len(sp["text"]) <= GROUP_CHARS)):
             prev["spans"].append(sp["sid"])
             sp["ideas"].append(prev["id"])
+            continue
+        host = fold_host(out, sp, pos, sps)   # B1: a leftover span is detail of the nearest idea in its section
+        if host is not None:
+            host["spans"].append(sp["sid"])
+            host.setdefault("folded", 0)
+            host["folded"] += 1
+            host.setdefault("fold_terms", []).append({"terms": re.findall(r"`([^`]+)`", sp["text"])[:4], "words": sorted(words(label_for(sp)))[:4]})
+            sp["ideas"].append(host["id"])
             continue
         label = label_for(sp)
         iid = span_idea_id(note, sp, label)
@@ -414,12 +437,15 @@ def anchor_slides(pages: list[dict], ideas: list[dict]) -> list[dict]:
         pw = words(p["text"])
         low = p["text"].lower()
         best, score, shared = None, 0.0, 0
-        for idea in ideas:
+        cands = [idea for idea in ideas] + [{"id": i["id"], "topic": i["topic"], "label": i["label"], "fold": 1, **ft} for i in ideas for ft in ([{"terms": [], "words": sorted(words(i["label"]))[:6]}] if i.get("folded") else []) + i.get("fold_terms", [])]   # a folded span still anchors its slide, to its host
+        for idea in cands:
             terms = idea_terms(idea)
             if not terms:
                 continue
             hit = {t for t in terms if t in pw or (len(t) > 3 and t in low)}
             s = len(hit) / len(terms)
+            if "fold" in idea and (len(hit) < 3 or s < 0.75):   # a folded fragment's few words must match closely to anchor a page
+                continue
             if s > score or (s == score and len(hit) > shared):
                 best, score, shared = idea, s, len(hit)
         nwords = len(p["text"].split())

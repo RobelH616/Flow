@@ -4794,6 +4794,58 @@ def api_flow_study_advance():
     return jsonify(study.advance(VAULT, str(b.get("card_id", "")), b.get("seconds")))
 
 
+@app.post("/api/flow/study/worksheet-solution")
+def api_flow_ws_solution():
+    from flow import study
+    b = request.get_json(force=True) or {}
+    return jsonify(study.worksheet_solution(VAULT, str(b.get("card_id", "")), str(b.get("typed", ""))))
+
+
+@app.post("/api/flow/study/worksheet-mark")
+def api_flow_ws_mark():
+    from flow import study
+    b = request.get_json(force=True) or {}
+    return jsonify(study.worksheet_mark(VAULT, str(b.get("card_id", "")), str(b.get("mark", "")), str(b.get("mine", ""))))
+
+
+@app.post("/api/flow/study/worksheet-open")
+def api_flow_ws_open():
+    from flow import study
+    b = request.get_json(force=True) or {}
+    return jsonify(study.worksheet_open(VAULT, str(b.get("module", "")), str(b.get("sheet", ""))))
+
+
+@app.get("/api/flow/board")
+def api_flow_board_get():
+    import re as _re
+    key = _re.sub(r"[^\w.-]", "_", request.args.get("key", ""))[:120]
+    f = VAULT / ".hub" / "flow" / "boards" / f"{key}.json"
+    try:
+        return jsonify(json.loads(f.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return jsonify({"strokes": []})
+
+
+@app.post("/api/flow/board/save")
+def api_flow_board_save():
+    import re as _re
+    b = request.get_json(force=True) or {}
+    key = _re.sub(r"[^\w.-]", "_", str(b.get("key", "")))[:120]
+    if not key:
+        return jsonify({"ok": False})
+    f = VAULT / ".hub" / "flow" / "boards" / f"{key}.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"strokes": b.get("strokes") or []}), encoding="utf-8")
+    return jsonify({"ok": True})
+
+
+@app.post("/api/flow/study/undefer")
+def api_flow_study_undefer():
+    from flow import study
+    b = request.get_json(force=True) or {}
+    return jsonify(study.undefer(VAULT, str(b.get("module", "")), str(b.get("topic", "")), str(b.get("iid", ""))))
+
+
 @app.post("/api/flow/study/skip-card")
 def api_flow_study_skip_card():
     from flow import study

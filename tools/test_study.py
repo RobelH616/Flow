@@ -26,7 +26,7 @@ def vault(tmp_path, exam_at="2026-12-17T09:00", stop_new="2026-12-15T21:00", hou
     v = tf.make_vault(tmp_path)
     mod = {"exam": exam_at[:10], "exam_at": exam_at, "stop_new": stop_new} | (extra_mod or {})
     s = {"modules": {M: mod, "Mathematics A": {"enabled": False}, "Imperative and Functional Programming": {"enabled": False}},
-         "hours": hours, "study": {"bedtime": "23:30"} | (study_s or {})}
+         "hours": hours, "study": {"bedtime": "23:30", "teach_pace": "full", "triage": False} | (study_s or {})}
     (v / "Progress").mkdir(exist_ok=True)
     (v / "Progress" / "cram.json").write_text(json.dumps(s), encoding="utf-8")
     return v
@@ -206,7 +206,7 @@ def test_study_routes(tmp_path, monkeypatch):
 def test_short_of_time_still_teaches_one_idea_at_a_time(tmp_path):
     v = vault(tmp_path, hours=0.2, stop_new="2026-12-11T15:00")
     p = planner.today(v)
-    assert p["modules"][M]["group"] >= 2   # the planner still reports how short the time is...
+    assert p["modules"][M]["group"] == 1 and p["modules"][M]["depth"] == "recognition"   # short of time: the quick pass...
     c = _first_explain(v)
     assert c["kind"] == "explain" and not c.get("group")   # ...but Study never squashes ideas onto one card
     assert "members" not in study.load(v)["session"]["current"]

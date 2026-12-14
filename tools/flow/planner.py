@@ -28,11 +28,15 @@ import cram  # noqa: E402
 import mock_design  # noqa: E402
 from learner import bank, events, model  # noqa: E402
 
-from . import cram_flow, ideas  # noqa: E402
+from . import cram_flow, ideas, triage  # noqa: E402
 
 DEFAULTS = {"plan_share": 0.75, "block_min": 25, "review_every": 4, "warmup_min": 10, "break_min": 5,
             "timed_n": 10, "timed_max_min": 15, "band": [0.70, 0.75, 0.85, 0.90], "mock_window_h": 36,
-            "bedtime": "23:30", "sequence_mode": "strict", "ewma_start": 3.0}
+            "bedtime": "23:30", "sequence_mode": "strict", "ewma_start": 3.0,
+            "teach_pace": "fast", "per_module": {}, "triage": True,
+            "fast": {"section_target": 4, "section_max": 5, "section_min": 3, "worked_first": ["step", "example", "code"],
+                     "quiz_types": ["mcq", "cloze", "maths", "boolean", "truthtable", "trace"], "written_in_quiz": False,
+                     "topic_test_max": 12, "dwell_cap_s": 12}}
 MODULE_DEFAULTS = {   # the student's prompt, 2026-12-11; exam times are placeholders until confirmed
     "Mathematics A": {"stop_new": "2026-12-16T21:00", "exam_at": "2026-12-17T09:00"},   # the night before each exam
     "Imperative and Functional Programming": {"stop_new": "2026-12-17T21:00", "exam_at": "2026-12-18T09:00"},
@@ -67,6 +71,16 @@ def settings(vault: Path) -> dict:
         d["exam_confirmed"] = bool(ms.get("exam_at"))
         mods[m] = d
     return {"study": st, "modules": mods, "all": s}
+
+
+def teach_pace(vault: Path, m: str = "") -> str:
+    """"fast" (one idea per card, a quiz per section) or "full" (the idea, its chunks, a check each)."""
+    st = settings(vault)["study"]
+    return str((st.get("per_module") or {}).get(m) or st.get("teach_pace") or "fast")
+
+
+def fast_cfg(vault: Path) -> dict:
+    return DEFAULTS["fast"] | (settings(vault)["study"].get("fast") or {})
 
 
 def exam_dt(vault: Path, m: str) -> dt.datetime | None:
@@ -209,7 +223,7 @@ def module_plan(vault: Path, m: str, t: dt.datetime, mdl: dict | None = None) ->
     sti = st.get("ideas", {})
     srs = _srs(vault)
     mdl = mdl or model.build(vault, events.load(vault), study_day(t))
-    entries = ideas.module_ideas(vault, m)
+    entries = triage.entries(vault, m)   # budgeted: deferred ideas are out of the plan (and listed in Topics)
     items = bank.load(vault, m)
     q = q_exp(vault, m, entries, items)
     ex = exam_dt(vault, m) or (t + dt.timedelta(days=7))
@@ -357,6 +371,8 @@ def _today(vault: Path, t: dt.datetime) -> dict:
         dep = depth(vault, m, d)
         todo = sorted([r for r in mp["rows"] if r["state"] not in LEARNED], key=lambda r: -r["gain"])
         per = mp["ewma"] * (1 if dep == "full" else 0.67)
+        if teach_pace(vault, m) == "fast":   # one idea ~80 s (the idea + example, its share of a quiz)
+            per = settings(vault)["study"].get("fast_idea_s", 80) / 60
         n_fit = int(cap // per) if per else 0
         cover = {r["iid"] for r in todo[:n_fit]}
         topics_all = {}
@@ -368,16 +384,11 @@ def _today(vault: Path, t: dt.datetime) -> dict:
         none = [tp for tp, (n, c) in topics_all.items() if c == 0]
         none_q = sum(mp["q"].get(tp, 0) for tp in none)
         mins_left = round(len(todo) * per)
-        # cover everything: when the ideas left don't fit, go faster (several ideas per card, one check for the
-        # group, each idea checked on its own on a later day) instead of dropping topics
+        # not everything fits: the quick pass (the key chunks) on every idea; never several ideas on one card
         need = cap / max(1, len(todo)) if m in learning else 0
         group = 1
         if st.get("cover_all", True) and m in learning and len(todo) and need < per:
-            if need >= mp["ewma"] * 0.67:   # a little short: the quick pass on every idea is enough
-                dep, per = "recognition", mp["ewma"] * 0.67
-            else:
-                group = min(6, max(2, math.ceil(mp["ewma"] * 0.6 / max(0.05, need))))
-                dep, per = "fast", mp["ewma"] * 0.6 / group
+            dep, per = "recognition", min(per, mp["ewma"] * 0.67)
             n_fit = int(cap // per) if per else 0
             cover = {r["iid"] for r in todo[:n_fit]}
             none = [tp for tp in none if not any(r["iid"] in cover for r in todo if r["topic"] == tp)]
@@ -390,15 +401,12 @@ def _today(vault: Path, t: dt.datetime) -> dict:
             "days": mp["days"], "mock_window": (t >= sn) if sn else (ex - t).total_seconds() / 3600 <= st["mock_window_h"],
             "ready": round(ready(mp)), "projected": round(ready(mp, cover, dep)), "ideas_left": len(todo),
             "minutes_left": mins_left, "capacity": round(cap), "group": group, "need_min": round(need, 2),
+            "fast_ideas": len(todo), "fast_hours": round(len(todo) * per / 60, 1),
             "fits_all": not none, "quick": quick, "not_covered": none,
             "not_covered_q": round(none_q, 1)}
         short = {"Mathematics A": "Maths A", ifp: "IFP"}.get(m, m)
-        if m in learning and group > 1:
-            line = (f"{short}: {len(todo)} ideas in ~{cap / 60:.0f} h, so fast pace: {group} ideas per card, one check, "
-                    f"each idea checked again on a later day.")
-            if none:
-                line += f" Even at that pace ~{len(todo) - len(cover)} ideas won't fit (≈{none_q:.0f} questions): more hours would cover them."
-            out["triage"].append(line)
+        if False:
+            pass
         elif m in learning and not none and dep == "recognition" and mins_left > cap:
             out["triage"].append(f"{short}: every idea fits at quick-pass pace (the key chunks, then a check); "
                                  f"more depth comes back on later days.")

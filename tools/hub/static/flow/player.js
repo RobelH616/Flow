@@ -5,6 +5,7 @@ import { widgetFor } from "./widgets/index.js";
 import * as tts from "./tts.js";
 import { mountStep, steppable } from "./step.js";
 import { scopeOf } from "./keys.js";
+import { mountScratch } from "./widgets/scratch.js";
 
 const post = (path, body) => window.api(path, body);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
@@ -56,7 +57,7 @@ export function createPlayer(root, shell) {
       if (review()) return;
       if (card.module && card.module !== shell.module) shell.useModule(card.module);
     } else if (isReview !== review() || isCram !== cramOn()) return;
-    tts.stop(); P.gotit = null; P.step = null; P.vkey = null; P.skip = null; P.enter = null; clearTimeout(P.poll);
+    tts.stop(); P.gotit = null; P.step = null; P.vkey = null; P.skip = null; P.enter = null; P.scratch = null; clearTimeout(P.poll);
     if (card.kind !== "writing") P.writes = 0;
     if (card.kind !== "wait") P.waits = 0;
     pushHistory();
@@ -72,6 +73,12 @@ export function createPlayer(root, shell) {
     el.dataset.kind = k; el.dataset.type = card.type || "";
     root.replaceChildren(el);
     if (card.dots?.length) { P.dots = card.dots; P.dotTopic = card.topic; P.dotModule = card.module; }
+    if (card.module === "Mathematics A" && ["check", "explain"].includes(k)) setTimeout(async () => {   // a scratch board on every Maths A card, B opens it
+      if (P.card !== card) return;
+      const host = document.createElement("div"); host.className = "fl-scratchhost"; el.appendChild(host);
+      const sc = await mountScratch(host, `sc-${card.card_id}`, { renderMd });
+      if (P.card === card) P.scratch = sc;
+    }, 120);
     if (card.kind === "check" && P.drafts?.[card.iid || card.idea]) setTimeout(() => {   // a parked section's draft comes back
       const ta = el.querySelector("textarea, input[type=text]");
       if (ta && !ta.value) ta.value = P.drafts[card.iid || card.idea];
@@ -101,6 +108,8 @@ export function createPlayer(root, shell) {
     if (k === "break") return drawBreak(el, card);
     if (k === "topic-done") return drawTopicDone(el, card);
     if (k === "endquiz-done") return drawEndQuiz(el, card);
+    if (k === "recall") return drawRecall(el, card);
+    if (k === "worksheet") return drawWorksheet(el, card);
     if (k === "mock") return drawMock(el, card);
     if (k === "study-done") return drawStudyDone(el, card);
     if (k === "cl-done") return drawClDone(el, card);
@@ -575,14 +584,18 @@ export function createPlayer(root, shell) {
   const dense = (t) => (t || "").split(/\s+/).length > 45 || /\$|```/.test(t || "");
   function drawExplain(el, c) {
     const dots = Array.from({ length: c.of }, (_, k) => `<i class="${k < c.chunk - 1 ? "done" : k === c.chunk - 1 ? "doing" : ""}"></i>`).join("");
-    el.innerHTML = kindLine(c.reteach ? "Another way to see it" : KIND_NAME[c.k] || "Learn",
-      `<span class="pill">${esc(c.topic)}</span><span class="fl-chunkno">chunk ${c.chunk}/${c.of}</span>`)
+    const FP = c.fast ? "fl-fast" : "";
+    el.innerHTML = kindLine(c.reteach ? "Another way to see it" : c.fast ? (c.known ? "You know this" : c.section_label || "Learn") : KIND_NAME[c.k] || "Learn",
+      `<span class="pill">${esc(c.topic)}</span>${c.of > 1 || !c.fast ? `<span class="fl-chunkno">chunk ${c.chunk}/${c.of}</span>` : ""}`)
       + `<div class="fl-chunkdots">${dots}</div><div class="fl-vers" hidden></div><div class="fl-body fl-explain"></div><div class="fl-tag"></div>
+      ${c.fast ? `<div class="fl-deeper" hidden></div>` : ""}
       <div class="fl-vwait" hidden><span class="fl-pulse">writing…</span></div>
       ${c.fallback ? `<div class="fl-fallback">AI explanation still generating, showing your note for now. <button class="fl-btn" data-g="explain">Explain this properly <kbd>E</kbd></button> <span class="fl-hint fl-fbstate"></span></div>` : ""}
       <div class="fl-gotit" hidden>Got it? <button class="fl-btn" data-g="y">Yes <kbd>Y</kbd></button><button class="fl-btn" data-g="s">Not yet, simpler <kbd>S</kbd></button></div>
-      <div class="fl-actions"><button class="fl-btn" data-go="back">← Back</button><button class="fl-btn primary">Continue <kbd>Enter</kbd></button>
-      <span class="fl-hint fl-vkeys"><kbd>S</kbd> simpler · <kbd>E</kbd> example · <kbd>W</kbd> why · <kbd>D</kbd> diagram · <kbd>K</kbd> check me · <kbd>T</kbd> read aloud</span></div>`;
+      <div class="fl-actions"><button class="fl-btn" data-go="back">← Back</button><button class="fl-btn primary"><i class="fl-dwell"></i>Continue <kbd>Enter</kbd></button>
+      ${c.fast ? `<span class="fl-hint fl-vkeys">${c.known ? "You know this, " : ""}<kbd>S</kbd> more · <kbd>Shift</kbd>+<kbd>S</kbd> simpler · <kbd>E</kbd> example · <kbd>W</kbd> why · <kbd>T</kbd> read aloud</span>`
+        : `<span class="fl-hint fl-vkeys"><kbd>S</kbd> simpler · <kbd>E</kbd> example · <kbd>W</kbd> why · <kbd>D</kbd> diagram · <kbd>K</kbd> check me · <kbd>T</kbd> read aloud</span>`}</div>`;
+    if (c.fast) el.classList.add("fl-fast");
     if (c.for_you) {   // only on a chunk actually changed for me: a small ✦, the reason (from my record) on hover/focus
       const pill = document.createElement("span");
       pill.className = "fl-tailored on"; pill.tabIndex = 0; pill.textContent = "✦";
@@ -592,7 +605,8 @@ export function createPlayer(root, shell) {
       el.appendChild(pill);
     }
     const body = el.querySelector(".fl-explain");
-    const vers = P.variants[c.card_id] = P.variants[c.card_id] || [{ label: "v1", text: c.text || "", tag: c.tag || "" }];
+    const fastText = c.parts ? c.parts.map((x) => (c.parts.length > 1 ? `**${x.h}**\n\n` : "") + x.text).join("\n\n") : c.text || "";
+    const vers = P.variants[c.card_id] = P.variants[c.card_id] || [{ label: "v1", text: fastText, tag: c.tag || "" }];
     let cur = 0;
     const paint = () => {
       const v = vers[cur];
@@ -604,13 +618,17 @@ export function createPlayer(root, shell) {
       vb.querySelectorAll("[data-v]").forEach((b) => (b.onclick = () => { cur = +b.dataset.v; paint(); }));
       const st = steppable(body);   // code or a derivation: one line per →
       P.step = st ? mountStep(st.pre, { lang: st.lang, lines: st.lines, render: (ol) => window.renderMathInElement?.(ol) }) : null;
-      P.gotit = !P.step && dense(v.text) && !v.seenGot ? v : null;
+      P.gotit = !c.fast && !P.step && dense(v.text) && !v.seenGot ? v : null;   // fast cards: Enter or Y is the one key
       el.querySelector(".fl-gotit").hidden = !P.gotit;
     };
     paint();
     const t0 = performance.now();
     let going = false;
+    const dwellEnd = t0 + (c.fast ? (c.dwell_s || 0) * 1000 : 0);
+    const dw = el.querySelector(".fl-dwell");
+    if (c.fast && c.dwell_s) { dw.style.animationDuration = `${c.dwell_s}s`; dw.classList.add("run"); }
     const go = async () => {   // Continue, Enter, Yes and Y: one function, exactly one step forward
+      if (performance.now() < dwellEnd) return;   // fast pace: time to read first (words / 450 wpm, capped)
       if (P.step && !P.step.done()) { P.step.next(); return; }
       if (going || P.back > 0) return;   // already on its way (no double-advance), or looking back
       going = true;
@@ -655,7 +673,16 @@ export function createPlayer(root, shell) {
       }
     };
     if (c.fallback) el.querySelector('[data-g="explain"]').onclick = explainNow;
+    const showDeeper = () => {   // S on a fast card: the why / trap / how it's examined, in place
+      const box = el.querySelector(".fl-deeper");
+      if (!box || !(c.deeper || []).length) { if (box) { box.hidden = false; box.textContent = "Nothing deeper for this idea yet."; } return; }
+      box.hidden = false;
+      box.innerHTML = c.deeper.map((d) => `<div class="fl-dpart"><b>${esc(KIND_NAME[d.k] || "More")}</b><div class="md"></div><div class="fl-tag"></div></div>`).join("");
+      box.querySelectorAll(".fl-dpart").forEach((n, i) => { renderMd(c.deeper[i].text, n.querySelector(".md")); renderMd(c.deeper[i].tag || "", n.querySelector(".fl-tag")); });
+    };
     P.vkey = (k) => {
+      if (c.fast && k === "s") { showDeeper(); return true; }
+      if (k === "shift-s") k = "s";
       if (k === "e" && c.fallback) { explainNow(); return true; }
       const kind = { s: "simpler", e: "example", w: "why", d: "diagram" }[k];
       if (kind) { ask(kind); return true; }
@@ -669,7 +696,7 @@ export function createPlayer(root, shell) {
     el.querySelector('[data-g="y"]').onclick = () => P.vkey("y");
     el.querySelector('[data-g="s"]').onclick = () => P.vkey("s");
     el.querySelector('[data-go="back"]').onclick = () => fwdBack(-1);
-    el.querySelector(".fl-btn.primary").onclick = go; P.enter = go; P.skip = skip;
+    el.querySelector(".fl-btn.primary").onclick = go; P.enter = go; P.skip = c.fast ? null : skip;   // K does nothing in fast pace
     el.querySelector(".fl-btn.primary").focus();
   }
   function pushHistory() {   // every finished card (feedback, retests, read checks included), as it was last shown
@@ -714,8 +741,55 @@ export function createPlayer(root, shell) {
     el.querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => act(b.dataset.go)));
     P.enter = () => act(c.offer ? "start" : "end");
   }
+  async function drawWorksheet(el, c) {   // a worksheet question as a card: answer by typing, work on the board, then the official solution
+    el.classList.add("fl-ws");
+    el.innerHTML = kindLine(esc(c.label || "Worksheet"), `<span class="pill">${esc(c.topic || "")}</span><span class="fl-hint">${"★".repeat(c.stars || 1)} · no calculator</span>`)
+      + `<div class="fl-body fl-q"></div>
+      ${c.skipped ? `<div class="fl-hint">${c.skipped} question${c.skipped === 1 ? "" : "s"} on lower-weight ideas left out (short on time).</div>` : ""}
+      <textarea class="fl-wsans" aria-label="Your final answer" placeholder="Final answer if there is one (a letter, a number, an expression): or just work it out on the board"></textarea>
+      <div class="fl-scratchhost"></div>
+      <div class="fl-sol" hidden></div>
+      <div class="fl-actions"><button class="fl-btn primary" data-ws="show">Show the solution <kbd>Ctrl+Enter</kbd></button>
+        <span class="fl-marks" hidden>Mark yourself: <button class="fl-btn" data-m="right">Right <kbd>1</kbd></button><button class="fl-btn" data-m="partial">Partly <kbd>2</kbd></button><button class="fl-btn" data-m="wrong">Wrong <kbd>3</kbd></button></span>
+        <a class="fl-hint" href="/file/${encodeURI(c.file || "")}" target="_blank" rel="noopener">the PDF</a></div>`;
+    renderMd(c.text, el.querySelector(".fl-q"));
+    const ta = el.querySelector(".fl-wsans"), sol = el.querySelector(".fl-sol"), marks = el.querySelector(".fl-marks"), btn = el.querySelector('[data-ws="show"]');
+    P.scratch = await mountScratch(el.querySelector(".fl-scratchhost"), c.board_key, { open: true, renderMd });
+    let shown = false, busy = false, match = null;
+    const reveal = async () => {
+      if (shown) return;
+      shown = true; btn.disabled = true;
+      const r = await post("/api/flow/study/worksheet-solution", { card_id: c.card_id, typed: ta.value });
+      sol.hidden = false; match = r.match;
+      renderMd(`**Official solution**\n\n${r.solution || "(the sheet has no solution for this one)"}${r.match === true ? "\n\n✓ Your answer matches." : r.match === false ? "\n\nYour answer doesn't match the first line: compare your working." : ""}`, sol);
+      marks.hidden = false;
+      if (r.match === true) marks.querySelector('[data-m="right"]').classList.add("primary");
+      P.enter = () => mark(match === true ? "right" : "");
+    };
+    const mark = async (m) => {
+      if (!shown || busy || !m) return;
+      busy = true; P.enter = null;
+      marks.querySelectorAll("button").forEach((b) => (b.disabled = true));
+      safeShow(() => post("/api/flow/study/worksheet-mark", { card_id: c.card_id, mark: m, mine: ta.value }));
+    };
+    btn.onclick = reveal; P.enter = null;
+    ta.onkeydown = (e) => { if (e.key === "Enter" && e.ctrlKey) { e.preventDefault(); reveal(); } };
+    marks.querySelectorAll("[data-m]").forEach((b) => (b.onclick = () => mark(b.dataset.m)));
+    P.vkey = (k) => { if (shown && ["1", "2", "3"].includes(k)) { mark(["right", "partial", "wrong"][+k - 1]); return true; } return false; };
+    P.wsKey = true;
+    ta.focus();
+  }
+  function drawRecall(el, c) {   // light retrieval: an ungraded gap, tap to reveal; nothing is recorded
+    const parts = String(c.text || "").split(/(\{\{\d+\}\})/);
+    el.innerHTML = kindLine("Quick recall", `<span class="pill">${esc(c.topic || "")}</span><span class="fl-hint">not marked</span>`)
+      + `<div class="fl-body fl-cloze">${parts.map((x) => { const m = x.match(/^\{\{(\d+)\}\}$/); return m ? `<button class="fl-reveal" data-i="${+m[1] - 1}">tap to reveal</button>` : esc(x); }).join("")}</div>
+      <div class="fl-actions"><button class="fl-btn primary">Continue <kbd>Enter</kbd></button></div>`;
+    el.querySelectorAll(".fl-reveal").forEach((b) => (b.onclick = () => { b.textContent = (c.blanks?.[+b.dataset.i] || [""])[0]; b.classList.add("on"); }));
+    const go = () => { P.enter = null; safeShow(() => post("/api/flow/study/advance", { card_id: "" })); };
+    el.querySelector(".fl-btn.primary").onclick = go; P.enter = go;
+  }
   function drawEndQuiz(el, c) {
-    el.innerHTML = kindLine("End-of-topic quiz", `<span class="pill">${esc(MOD_SHORT(c.module))}</span>`) + `<div class="fl-big">${esc(c.topic)}</div>
+    el.innerHTML = kindLine(c.section ? "Quick quiz done" : "End-of-topic quiz", `<span class="pill">${esc(MOD_SHORT(c.module))}</span>`) + `<div class="fl-big">${esc(c.topic)}</div>
       <div class="fl-body"><b>${esc(c.text)}</b></div>
       <div class="fl-actions"><button class="fl-btn primary">Continue <kbd>Enter</kbd></button></div>`;
     const go = () => { P.enter = null; studyNext(); };
@@ -860,10 +934,12 @@ export function createPlayer(root, shell) {
       if (e.key === "ArrowLeft" && P.history.length && (e.altKey || (scope !== "typing" && !(P.phase === "answer" && P.widget)))) {
         e.preventDefault(); fwdBack(-1); return true;   // ← from explain, feedback and read cards; Alt+← from inside an input
       }
+      if (P.card?.kind === "worksheet" && scope !== "typing" && P.vkey && P.vkey(lk)) return true;
+      if (lk === "b" && scope !== "typing" && !e.ctrlKey && !e.metaKey && P.scratch && P.card?.kind !== "worksheet") { P.scratch.toggle(); return true; }
       if (P.card?.kind === "explain" && scope !== "typing") {
         if (lk === "k" && P.skip) { P.skip(); return true; }
         if (e.key === " ") { e.preventDefault(); P.enter?.(); return true; }
-        if (P.vkey && P.vkey(e.key === "[" || e.key === "]" ? e.key : lk)) return true;
+        if (P.vkey && P.vkey(e.key === "[" || e.key === "]" ? e.key : e.shiftKey && lk === "s" ? "shift-s" : lk)) return true;
       }
       if (P.phase === "answer" && P.widget && P.widget.key(e)) return true;
       if (scope === "check-feedback" && P.fix && (lk === "u" || (lk === "i" && root.querySelector('[data-fix="right"]')))) { P.fix(lk === "u" ? "undo" : "right"); return true; }

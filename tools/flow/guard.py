@@ -44,7 +44,8 @@ def invariants(vault: Path, st: dict | None = None, t: dt.datetime | None = None
     mdl = model.build(vault, events.load(vault), planner.study_day(t))
     for m in mods:
         skipped = {k.split("|", 1)[1] for k, v in (st.get("topics") or {}).items() if k.startswith(m + "|") and v.get("skip")}
-        entries = {e["topic"]: e for e in ideas.module_ideas(vault, m)}
+        from . import triage
+        entries = {e["topic"]: e for e in triage.entries(vault, m)}   # deferred (over-budget) ideas are not owed
         order = course(vault, m, mdl)
         on_path = {n for n, _ in order}
         for n, lec in order:
