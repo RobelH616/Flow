@@ -393,3 +393,37 @@ def test_worksheet_board_strokes_are_saved_per_key():
     js = (STATIC / "player.js").read_text(encoding="utf-8")
     assert 'lk === "b"' in js and "open: true" in js
     assert "B" in (STATIC / "keys.js").read_text(encoding="utf-8")
+
+
+def test_ifp_strand_budget_is_about_21h_with_c_cut_harder_and_one_idea_for_low_c():
+    q = {f"F{k}": 1.0 for k in range(40)} | {f"C{k}": 1.0 for k in range(40)}
+    mk = lambda lec, t: {"topic": t, "lecture": lec, "note": "x.md", "hash": "h", "prereqs": [],
+                         "ideas": [{"id": f"{t}-{k}", "label": f"idea {k} is defined as thing", "where": "explanation", "section": "S"} for k in range(20)]}
+    es = [mk("F01 x", f"F{k}") for k in range(40)] + [mk("C01 y", f"C{k}") for k in range(40)]
+    old = dict(triage.STRAND_TARGET)
+    triage.STRAND_TARGET["Imperative and Functional Programming"] = {"F": 100, "C": 56}
+    try:
+        out = triage.compute(Path("."), "Imperative and Functional Programming", es, q | {"C0": 0.0}, [], {}, set())
+    finally:
+        triage.STRAND_TARGET.update(old)
+    n = {s: sum(len(e["ideas"]) for e in out if e["lecture"][0] == s) for s in "FC"}
+    assert abs(n["F"] - 100) <= 40 and n["C"] < n["F"]   # Haskell gets the larger share
+    low_c = next(e for e in out if e["topic"] == "C0")
+    assert low_c["band"] == "low" and len(low_c["ideas"]) == 1
+
+
+def test_worksheet_core_and_optional_split_and_minutes():
+    from flow import worksheets
+    ents = [{"topic": "Sets", "ideas": [{"id": "a", "label": "a set is a collection of distinct objects", "terms": ["set"], "words": ["collection", "distinct", "objects"]}],
+             "deferred_ideas": [{"id": "b", "label": "union combines two sets", "terms": ["union"], "words": ["combines", "union"]}]}]
+    qs = [{"n": 1, "stars": 1, "text": "What is a set, a collection of distinct objects?", "solution": ""},
+          {"n": 2, "stars": 3, "text": "Explain how union combines A and B", "solution": ""}]
+    import flow.worksheets as w
+    old = w.questions
+    w.questions = lambda vault, sh: qs
+    try:
+        rows = worksheets.classify(Path("."), {}, ents)
+    finally:
+        w.questions = old
+    assert [(r[0]["n"], r[2]) for r in rows] == [(1, True), (2, False)]   # core first, optional last
+    assert worksheets.minutes(rows) == (2.0, 6.0)

@@ -743,7 +743,7 @@ export function createPlayer(root, shell) {
   }
   async function drawWorksheet(el, c) {   // a worksheet question as a card: answer by typing, work on the board, then the official solution
     el.classList.add("fl-ws");
-    el.innerHTML = kindLine(esc(c.label || "Worksheet"), `<span class="pill">${esc(c.topic || "")}</span><span class="fl-hint">${"★".repeat(c.stars || 1)} · no calculator</span>`)
+    el.innerHTML = kindLine(esc(c.label || "Worksheet"), `<span class="pill">${esc(c.topic || "")}</span><span class="fl-hint">${"★".repeat(c.stars || 1)} · ${c.core === false ? "optional · " : ""}no calculator</span>`)
       + `<div class="fl-body fl-q"></div>
       ${c.skipped ? `<div class="fl-hint">${c.skipped} question${c.skipped === 1 ? "" : "s"} on lower-weight ideas left out (short on time).</div>` : ""}
       <textarea class="fl-wsans" aria-label="Your final answer" placeholder="Final answer if there is one (a letter, a number, an expression): or just work it out on the board"></textarea>

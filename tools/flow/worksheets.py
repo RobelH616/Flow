@@ -103,7 +103,7 @@ def sheets(vault: Path, module: str) -> list[dict]:
     return out
 
 
-def map_idea(entries: list[dict], text: str) -> tuple[str, str] | None:
+def map_idea(entries: list[dict], text: str, strict: bool = False) -> tuple[str, str] | None:
     """(topic, idea id) of the idea this question practises most; else the first idea of the lecture's last topic."""
     from . import cards
     best, score = None, 0.0
@@ -114,10 +114,33 @@ def map_idea(entries: list[dict], text: str) -> tuple[str, str] | None:
                 best, score = (e["topic"], i["id"]), s
     if best:
         return best
+    if strict:
+        return None
     for e in reversed(entries):
         if e["ideas"]:
             return e["topic"], e["ideas"][0]["id"]
     return None
+
+
+MIN_BY_STARS = {1: 2.0, 2: 4.0, 3: 6.0}   # minutes a question takes, by its stars
+
+
+def classify(vault: Path, sheet: dict, entries: list[dict]) -> list[tuple[dict, tuple[str, str] | None, bool]]:
+    """[(question, (topic, idea id), core)], core questions first. Core = the question practises an idea that is in the
+    budget (taught in fast pace); the rest are optional: still there, shown as optional."""
+    full = [e | {"ideas": e["ideas"] + e.get("deferred_ideas", [])} for e in entries]
+    kept = {i["id"] for e in entries for i in e["ideas"]}
+    rows = []
+    for q in questions(vault, sheet):
+        mp_ = map_idea(full, q["text"], strict=True)
+        rows.append((q, mp_ or map_idea(full, q["text"]), bool(mp_ and mp_[1] in kept)))
+    return sorted(rows, key=lambda r: not r[2])
+
+
+def minutes(rows) -> tuple[float, float]:
+    """(core minutes, optional minutes) for classified rows."""
+    core = sum(MIN_BY_STARS.get(q["stars"], 3.0) for q, _, c in rows if c)
+    return core, sum(MIN_BY_STARS.get(q["stars"], 3.0) for q, _, c in rows if not c)
 
 
 def instant(typed: str, solution: str) -> bool | None:

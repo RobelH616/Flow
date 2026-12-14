@@ -498,21 +498,16 @@ def _worksheet(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, plan: dic
     if not sh:
         return None
     ents = [e for e in triage.entries(vault, m) if e["lecture"] == sh["lecture"]]
-    band = {e["topic"]: e.get("band", "top") for e in ents}
-    qs = worksheets.questions(vault, sh)
-    rows = []
-    for q in qs:
-        mp_ = worksheets.map_idea(ents, q["text"])
-        rows.append((q, mp_))
-    quick = plan["modules"][m]["depth"] == "recognition" and not s.get("ws") 
-    keep = [(q, mp_) for q, mp_ in rows if not quick or (mp_ and band.get(mp_[0]) == "top")] or rows[:1]
+    rows = worksheets.classify(vault, sh, ents)   # core first, then optional
+    quick = plan["modules"][m]["depth"] == "recognition" and not s.get("ws")   # short on time: core only
+    keep = [(q, mp_, core) for q, mp_, core in rows if core or not quick] or rows[:1]
     rec = st["worksheets"].setdefault(f"{m}|{sh['id']}", {"i": 0, "right": 0, "marks": {}})
     rec["skipped"] = len(rows) - len(keep)
     if rec["i"] >= len(keep):
         rec["done"] = True
         s["ws"] = None
         return None
-    q, mp_ = keep[rec["i"]]
+    q, mp_, core = keep[rec["i"]]
     topic, iid = mp_ if mp_ else (ents[-1]["topic"] if ents else "", "")
     entry = _entry(vault, m, topic)
     card = {"type": "worksheet", "idea": iid, "topic": topic, "key": f"ws:{sh['id']}:{q['n']}", "expected": q["solution"],
@@ -520,9 +515,9 @@ def _worksheet(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, plan: dic
     out = session._serve(card | {"engine": "study", "role": "worksheet"}, m, "learn", {"engine": "study", "role": "worksheet"})
     return _head(vault, m, topic, entry, st) | {
         "kind": "worksheet", "card_id": out["card_id"], "iid": iid, "sheet": sh["name"], "sheet_id": sh["id"], "n": q["n"],
-        "stars": q["stars"], "i": rec["i"] + 1, "of": len(keep), "skipped": rec["skipped"], "text": q["text"],
+        "stars": q["stars"], "i": rec["i"] + 1, "of": len(keep), "skipped": rec["skipped"], "ncore": sum(1 for r in keep if r[2]), "text": q["text"],
         "has_solution": bool(q["solution"]), "board_key": f"ws-{sh['id']}-{q['n']}", "file": sh["file"],
-        "label": f"{sh['name']} · question {q['n']} ({rec['i'] + 1}/{len(keep)})", "module": m, "topic": topic}
+        "core": core, "label": f"{sh['name']} · question {q['n']} ({rec['i'] + 1}/{len(keep)})" + ("" if core else " · optional"), "module": m, "topic": topic}
 
 
 def worksheet_solution(vault: Path, card_id: str, typed: str = "") -> dict:
@@ -578,11 +573,19 @@ def worksheet_open(vault: Path, module: str, sheet_id: str) -> dict:
     return next_card(vault, module)
 
 
+def _ws_minutes(vault: Path, m: str, sh: dict) -> tuple[float, float]:
+    from . import triage, worksheets
+    ents = [e for e in triage.entries(vault, m) if e["lecture"] == sh["lecture"]]
+    return worksheets.minutes(worksheets.classify(vault, sh, ents))
+
+
 def worksheets_view(vault: Path, st: dict, m: str) -> list[dict]:
     out = []
     for sh in _ws_sheets(vault, m):
         w = (st.get("worksheets") or {}).get(f"{m}|{sh['id']}") or {}
+        core_m, opt_m = _ws_minutes(vault, m, sh)
         out.append({"id": sh["id"], "name": sh["name"], "lecture": sh["lecture"], "done": bool(w.get("done")),
+                    "core_min": round(core_m), "optional_min": round(opt_m),
                     "answered": len(w.get("marks") or {}), "right": w.get("right", 0), "ready": _ws_lecture_ready(vault, st, m, sh)})
     return out
 
