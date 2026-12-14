@@ -4794,6 +4794,19 @@ def api_flow_study_advance():
     return jsonify(study.advance(VAULT, str(b.get("card_id", "")), b.get("seconds")))
 
 
+@app.post("/api/flow/study/skip-card")
+def api_flow_study_skip_card():
+    from flow import study
+    b = request.get_json(force=True) or {}
+    return jsonify(study.skip_card(VAULT, str(b.get("card_id", ""))))
+
+
+@app.post("/api/flow/study/explain-now")
+def api_flow_study_explain_now():
+    from flow import study
+    return jsonify(study.explain_now(VAULT))
+
+
 @app.post("/api/flow/study/skip")
 def api_flow_study_skip():
     from flow import study
@@ -4960,6 +4973,7 @@ if __name__ == "__main__":
     try:   # Study's overnight backfill (23:00-07:00, usage-guarded): explanations written ahead of time
         from flow import explain as _fx
         threading.Thread(target=_fx.backfill_loop, args=(VAULT,), daemon=True).start()
+        threading.Thread(target=_fx.sweep_loop, args=(VAULT,), daemon=True).start()   # missing/failed/fallback-only: re-queued
     except Exception as e:
         print("backfill:", e)
     from waitress import serve

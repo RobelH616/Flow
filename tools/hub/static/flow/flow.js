@@ -48,7 +48,7 @@ export async function mountFlow(view) {
     </header>
     <div class="fl-bar" aria-hidden="true"><i class="s-bar" style="width:0"></i></div>
     <section class="fl-stage">
-      <div class="fl-where"><span class="w-topic"></span><span class="fl-dots" role="img" aria-label="Ideas in this topic"></span><span class="fl-scope pill" hidden></span><button class="fl-btn fl-breakbtn" data-act="break" title="Take a 5-minute break (P pauses)">Take a break</button></div>
+      <div class="fl-where"><span class="w-topic"></span><span class="fl-scope pill" hidden></span><button class="fl-btn fl-breakbtn" data-act="break" title="Take a 5-minute break (P pauses)">Take a break</button></div>
       <div class="fl-cardroot" style="width:min(720px,100%);display:flex;justify-content:center"></div>
       <details class="fl-ask"><summary>Ask about this card <kbd>/</kbd></summary><div class="fl-askbox"></div></details>
     </section>
@@ -103,12 +103,7 @@ export async function mountFlow(view) {
     const done = cov.filter((c) => c.state === "done").length;
     $(".w-topic").innerHTML = `<a href="#/flow?module=${encodeURIComponent(card.module || S.module)}&topic=${encodeURIComponent(card.topic || "")}&view=read" title="Read the note">${esc(card.topic || "")}</a>${card.lecture ? ` · <span>${esc(card.lecture)}</span>` : ""}`;
     const SL = { todo: "not taught", taught: "taught", checked: "checked", gap: "gap / skipped" };
-    if (card.dots?.length) {   // the topic's sections: click (or , / .) to jump
-      const box = $(".fl-dots");
-      box.innerHTML = card.dots.map((d, k) => `<button class="fl-dot s-${d.state}${d.current ? " cur" : ""}" data-dot="${esc(d.id)}" data-k="${k}" title="${k + 1}. ${esc(d.label)} (${SL[d.state] || ""})" aria-label="Section ${k + 1}: ${esc(d.label)}, ${SL[d.state] || ""}"></button>`).join("");
-      box.querySelectorAll("[data-dot]").forEach((b) => (b.onclick = () => player.jumpTo(card.module, card.topic, b.dataset.dot)));
-      box.querySelector(".cur")?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    } else $(".fl-dots").innerHTML = cov.map((c) => `<i class="${c.state}" title="${esc((c.state === "done" ? "✓ " : c.state === "doing" ? "… " : "○ ") + c.label)}"></i>`).join("");
+    // no topic-dot row in the plan strip (switch topics in the Topics drawer, G, or [ / ])
     $(".s-cov").textContent = cov.length ? `${done}/${cov.length}` : "–";
     $(".s-bar").style.width = cov.length ? `${(100 * done) / cov.length}%` : "0";
   }
@@ -117,13 +112,13 @@ export async function mountFlow(view) {
     const k = s.kinds || {};
     const parts = [["card", "flashcards"], ["idea", "ideas"], ["mistake", "mistakes"], ["retest", "re-checks"]].filter(([x]) => k[x]).map(([x, n]) => `${k[x]} ${n}`);
     $(".w-topic").innerHTML = `Review · all modules${parts.length ? ` · ${esc(parts.join(", "))}` : ""}`;
-    $(".fl-dots").innerHTML = "";
+   
     $(".s-cov").textContent = s.total ? `${s.total - s.left}/${s.total}` : "–";
     $(".s-bar").style.width = s.total ? `${(100 * (s.total - s.left)) / s.total}%` : "0";
   }
   function drawCram(card) {
     const c = card.cram;
-    $(".fl-dots").innerHTML = "";
+   
     if (!c) { $(".w-topic").textContent = `Cram · ${S.module}`; return; }
     $(".w-topic").innerHTML = `Cram · ${esc(S.module)} · ${c.minutes_left} min left${c.why?.topic ? ` · <span title="Chosen for the marks it can gain: ${Math.round(100 * (c.why.weight || 0))}% of the exam, ${Math.round(100 * (c.why.at_exam || 0))}% expected on the day">why this topic?</span>` : ""}`;
     $(".s-cov").textContent = `${c.right}/${c.done}`;
@@ -131,7 +126,7 @@ export async function mountFlow(view) {
   }
   function drawStudy(card) {
     if (card.coverage) drawCoverage(card);
-    else { $(".w-topic").textContent = card.kind === "break" ? "Break" : "Study"; $(".fl-dots").innerHTML = ""; }
+    else { $(".w-topic").textContent = card.kind === "break" ? "Break" : "Study"; }
     if (card.module) $(".w-topic").insertAdjacentHTML("beforeend", ` · <span>${esc(card.module)}</span>`);
     const chip = $(".fl-scope");   // what you picked; × goes back to Auto
     if (chip) {
@@ -258,7 +253,7 @@ export async function mountFlow(view) {
     $(".fl-mod").value = m === "study" && S.pick === "auto" ? "auto" : S.module;
     $(".w-topic").textContent = "";
     $(".s-bar").style.width = "0"; $(".s-cov").textContent = "–";
-    $(".fl-dots").innerHTML = "";
+   
     player.start();
   }
   $(".fl-mod").onchange = (e) => {

@@ -203,20 +203,13 @@ def test_study_routes(tmp_path, monkeypatch):
     assert c.get("/api/flow/study/overview").get_json()["learned"] == 0
 
 
-def test_cover_everything_groups_ideas_when_time_is_short(tmp_path):
+def test_short_of_time_still_teaches_one_idea_at_a_time(tmp_path):
     v = vault(tmp_path, hours=0.2, stop_new="2026-12-11T15:00")
     p = planner.today(v)
-    assert p["modules"][M]["group"] >= 2 and p["modules"][M]["depth"] == "fast"
-    c = study.next_card(v)
-    assert c["kind"] == "topic-start"
-    c = study.advance(v, "", 20)
-    assert c["kind"] == "explain" and c.get("group", 1) >= 2   # several ideas on one card, no pretest
-    c = study.advance(v, c["card_id"], 20)
-    assert c["kind"] == "check"
-    nxt = session.answer(v, M, c["card_id"], tf.right_answer(c), seconds=6)["next"]
-    st = study.load(v)
-    assert sum(1 for r in st["ideas"].values() if r["state"] == "learned") == 1   # the others need their own check
-    assert nxt["kind"] == "check" and nxt["iid"] != c["iid"]
+    assert p["modules"][M]["group"] >= 2   # the planner still reports how short the time is...
+    c = _first_explain(v)
+    assert c["kind"] == "explain" and not c.get("group")   # ...but Study never squashes ideas onto one card
+    assert "members" not in study.load(v)["session"]["current"]
 
 
 # ---------------------------------------------------------------- Phase B: AI explanations (v4)
@@ -413,26 +406,6 @@ def test_fast_grader_second_vote_only_when_borderline():
 from flow import guard  # noqa: E402
 
 
-def test_fast_pace_checks_every_idea_on_the_card(tmp_path):
-    v = vault(tmp_path, hours=0.2, stop_new="2026-12-11T15:00")
-    c = study.next_card(v)
-    c = study.advance(v, "", 20)
-    assert c["kind"] == "explain" and c.get("group", 1) >= 2
-    members = study.load(v)["session"]["current"]["members"]
-    c = study.advance(v, c["card_id"], 20)
-    seen = []
-    for _ in range(12):
-        if c["kind"] != "check":
-            break
-        seen.append(c["iid"])
-        c = session.answer(v, M, c["card_id"], tf.right_answer(c), seconds=6)["next"]
-    st = study.load(v)
-    for x in members:
-        assert st["ideas"][x]["state"] == "learned" and st["ideas"][x].get("checked"), x   # each one checked
-    assert set(members) <= set(seen)
-    assert not [x for x in guard.invariants(v, write=False) if x["code"] == "DONE_UNCHECKED"]
-
-
 def test_k_skip_never_marks_taught(tmp_path):
     v = vault(tmp_path)
     c = study.next_card(v)
@@ -502,15 +475,63 @@ def test_context_quotes_my_answer_and_fingerprint_is_stable(tmp_path):
     assert any("caret" in r or "negation" in r for r in adapt.reasons(ctx))
 
 
-def test_last_time_chunk_without_ai_and_pill_reason_from_context(tmp_path):
+def test_no_last_time_card_and_pill_reason_is_a_clean_label(tmp_path):
     v = vault(tmp_path)
     e = ideas.topic_entry(v, M, A)
     idea = e["ideas"][1]
-    _miss(v, A, "the start of the line")
+    _miss(v, A, "the start of the line", "caret-inside-means-anchor")
     base = [{"k": "claim", "text": "c", "tag": ""}, {"k": "trap", "text": "t", "tag": ""}]
-    shown, info = adapt.tailor(v, M, e, idea, base)   # generation is off in tests: the free last-time chunk
-    assert any(c.get("tag") == "[from your answers]" and "the start of the line" in c["text"] for c in shown)
-    assert info and "the start of the line" in info["reasons"][0]
+    shown, info = adapt.tailor(v, M, e, idea, base)   # generation is off in tests: no delta, and no "last time" chunk
+    assert shown == base and not hasattr(adapt, "last_time")
+    assert not info or all("last time" not in r and "does not say" not in r for r in info["reasons"])
+    assert adapt.clean_label({"why": "because you thought does not say a proposition must be"}) == ""
+    assert adapt.clean_label({"why": "thought commands have a truth value"}) == "you thought commands have a truth value"
+
+
+def test_previous_mistakes_are_general_only_recent_flow_ones_quoted(tmp_path):
+    v = vault(tmp_path)
+    e = ideas.topic_entry(v, M, A)
+    idea = e["ideas"][1]
+    mistakes.add(v, A, "", "C: 3", "A: 8", "concept", misconception="one-row-per-variable", source="past paper",
+                 today=dt.date(2026, 11, 1))
+    ctx = adapt.learner_context(v, M, A, idea)
+    assert not ctx["known"]["recent"] and ctx["misconceptions"][0]["previous"] and ctx["misconceptions"][0]["said"] == ""
+    assert "C: 3" not in json.dumps(ctx)
+    _miss(v, A, "the start of the line", "caret-inside-means-anchor")
+    ctx = adapt.learner_context(v, M, A, idea)
+    r = ctx["known"]["recent"][0]
+    assert r["mine"] == "the start of the line" and r["q"] == "What does [^a] match?"
+
+
+def test_no_served_card_says_last_time(tmp_path):
+    v = vault(tmp_path)
+    _miss(v, A, "the start of the line")
+    c = study.next_card(v)
+    for _ in range(25):
+        assert "last time you answered" not in json.dumps(c).lower()
+        if c["kind"] in ("topic-start", "explain", "pretrain"):
+            c = study.advance(v, c.get("card_id", ""), 5)
+        elif c["kind"] == "check":
+            c = session.answer(v, M, c["card_id"], tf.right_answer(c), seconds=8)["next"] or study.next_card(v)
+        else:
+            break
+
+
+def test_keymap_has_no_key_with_two_meanings_in_a_scope():
+    import re as _re
+    src = (Path(__file__).parent / "hub" / "static" / "flow" / "keys.js").read_text(encoding="utf-8")
+    src = src[src.index("export const KEYMAP"):]
+    src = src[:src.index("];")]
+    rows = _re.findall(r'\["([^"]+)",\s*"[^"]*",\s*"([^"]+)"\]', src)
+    seen = {}
+    for keys, scope in rows:
+        for k in [x.strip() for x in _re.split(r" / |, ", keys) if x.strip()]:
+            for sc in scope.split("|"):
+                assert (k, sc) not in seen, (k, sc)
+                seen[(k, sc)] = 1
+    anys = {k for k, sc in seen if sc == "any"}
+    assert not [k for k, sc in seen if sc != "any" and k in anys]
+    assert ("N", "gotit") not in seen and ("S", "gotit") in seen
 
 
 def test_delta_grounding_drops_ungrounded_facts_and_tags_learner_words(tmp_path, monkeypatch):
@@ -570,12 +591,17 @@ def test_miss_is_classified_and_a_guess_that_is_right_is_fragile(tmp_path):
     walk(v, c, answer=ans, limit=40, stop=lambda card: card.get("kind") == "explain" and card.get("reteach"))
     ms = [m for m in mistakes.load(v) if m.get("schema") == 2]
     assert ms and ms[0]["class"] in mistakes_classes() and ms[0].get("idea") == state["iid"]
-    # right, but a guess
-    c = study.next_card(v)
-    while c["kind"] != "check":
-        c = study.advance(v, c.get("card_id", ""), 20)
-    r = session.answer(v, M, c["card_id"], tf.right_answer(c), seconds=8, confidence="guess")
-    assert r["feedback"].get("fragile") and any(m["class"] == "fragile" for m in mistakes.load(v))
+    # right, but a guess (a fresh vault: this one has no unasked question left, and none is ever repeated)
+    v2 = vault(tmp_path / "b")
+    c = study.next_card(v2)
+    for _ in range(20):
+        if c["kind"] == "check" and c.get("role") == "check":
+            break
+        c = study.advance(v2, c.get("card_id", "")) if c["kind"] != "check" else \
+            session.answer(v2, M, c["card_id"], tf.right_answer(c), seconds=8)["next"]
+    assert c["kind"] == "check" and c.get("role") == "check"
+    r = session.answer(v2, M, c["card_id"], tf.right_answer(c), seconds=8, confidence="guess")
+    assert r["feedback"].get("fragile") and any(m["class"] == "fragile" for m in mistakes.load(v2))
 
 
 def mistakes_classes():
@@ -924,3 +950,102 @@ def test_generated_per_chunk_gap_fills_are_kept_only_when_on_the_page():
                       {"chunk": 0, "text": "Made up {{1}} sentence.", "blanks": [["x"]], "excerpt": -1}]}
     r = explain.check_idea(raw, [], note, "Propositions", set(note.lower().split()))
     assert len(r["checks"]) == 1 and r["checks"][0]["type"] == "cloze"
+
+
+def test_grader_accepts_paraphrase_rubric_and_live_case():
+    import os
+    import pytest
+    from flow import grade
+    assert "MEANING, not the wording" in grade.SYSTEM and "never require the lecture's exact words" in grade.SYSTEM
+    if os.environ.get("FLOW_LIVE_GRADER") != "1":
+        pytest.skip("live grader call (set FLOW_LIVE_GRADER=1)")
+    card = {"prompt": "What does it mean for a proposition to be well defined?",
+            "expected": "It must be well defined: definitely true or false, with no grey areas.", "key_points": ["definitely true or false"]}
+    g = grade.grade_written(card, "a proposition must be unambiguous, meaning the answer doesn't change depending on the context or who asked it")
+    assert g["score"] >= 1   # right or partial, never wrong
+
+
+def _first_explain(v, limit=12):
+    c = study.next_card(v)
+    for _ in range(limit):
+        if c["kind"] == "explain":
+            return c
+        if c["kind"] in ("topic-start", "pretrain"):
+            c = study.advance(v, c.get("card_id", ""), 5)
+        elif c["kind"] == "check":
+            c = session.answer(v, M, c["card_id"], tf.right_answer(c), seconds=8)["next"] or study.next_card(v)
+        else:
+            break
+    return c
+
+
+def test_fallback_chunk_is_never_final_and_is_swapped_after_recovery(tmp_path, monkeypatch):
+    v = vault(tmp_path)
+    c = _first_explain(v)   # generation is off: the note fallback, marked as such
+    assert c["kind"] == "explain" and c["fallback"]
+    e = ideas.topic_entry(v, M, c["topic"])
+    assert explain.load_idea(v, M, e, c["iid"]) is None   # nothing cached as if it were the explanation
+    monkeypatch.setattr(explain, "RUNNER", fake_stream())
+    monkeypatch.setattr(explain, "SEARCH", lambda m, q, n: [PAGE])
+    explain.generate(v, M, e, [i["id"] for i in e["ideas"]], True, runner=fake_stream(), search=lambda m, q, n: [PAGE])
+    r = study.explain_now(v)   # E: ready now, so the idea starts again on the real chunks
+    assert r["status"] == "ready" and r["card"]["kind"] == "explain" and not r["card"]["fallback"]
+    assert r["card"]["chunk"] == 1 and r["card"]["iid"] == c["iid"]
+
+
+def test_budget_guard_pauses_while_rejected_and_the_sweep_resumes(tmp_path, monkeypatch):
+    import time as _t
+    v = vault(tmp_path)
+    monkeypatch.setattr(explain, "RUNNER", fake_stream())
+    monkeypatch.setattr(explain, "SEARCH", lambda m, q, n: [PAGE])
+    monkeypatch.setattr(explain, "RATE", {"five_hour": {"status": "rejected", "utilization": 1.0, "resetsAt": None, "at": _t.time()}})
+    monkeypatch.setattr(explain, "_calls", [])   # earlier tests' calls don't count against today's budget
+    assert explain.rejected() and not explain._budget_ok(v, 0) and explain.sweep(v) == 0
+    explain.RATE["five_hour"]["status"] = "allowed"
+    monkeypatch.setattr(study.planner, "exam_modules", lambda vv, t: [M], raising=False)
+    assert explain.sweep(v) >= 1 and explain.wait_idle(20)
+    e = ideas.topic_entry(v, M, A)
+    assert not explain.missing(v, M, e)   # every idea of the topic written once usage is back
+
+
+def test_exam_tip_spans_attach_to_an_idea_and_never_form_one():
+    from flow import coverage
+    text = ("## Explanation\n- A proposition is a statement that is either true or false.\n"
+            "- Commands and questions are not propositions.\n\n## How it's examined\n"
+            "- Definition questions: say whether a statement is a proposition and why.\n")
+    ids = ideas.split(text, "Modules/x/Concepts/P.md", "P")
+    out, _ = coverage.map_ideas(text, ids, "Modules/x/Concepts/P.md", "P")
+    assert not [i for i in out if "examined" in (i.get("section") or "").lower() and i.get("origin") == "span"]
+    assert not [i for i in out if i["label"].lower().startswith(("how it", "definition questions"))]
+    assert any(i.get("exam_tips") for i in out)
+
+
+def test_every_served_check_has_an_answer_control(tmp_path):
+    from flow import cards
+    assert not cards.answerable({"type": "cloze", "text": "A proposition is true or false.", "blanks": [["true"]]})
+    assert not cards.answerable({"type": "cloze", "text": "{{1}} and {{3}}", "blanks": [["a"], ["b"]]})
+    assert cards.answerable({"type": "cloze", "text": "it is {{1}} or false", "blanks": [["true"]]})
+    assert not cards.answerable({"type": "mcq", "public": {"stem": "q", "options": ["a"]}})
+    assert not cards.answerable({"type": "essay", "prompt": "q"}) and not cards.answerable({"type": "written", "prompt": " "})
+    widgets = (Path(__file__).parent / "hub" / "static" / "flow" / "widgets" / "index.js").read_text(encoding="utf-8")
+    assert all(f"{w}:" in widgets for w in cards.WIDGETS)   # a widget for every type the server may serve
+    v = vault(tmp_path)
+    c = study.next_card(v)
+    for _ in range(40):
+        if c["kind"] == "check":
+            assert cards.answerable(c | {"public": c.get("public") or {}, "prompt": c.get("prompt") or (c.get("public") or {}).get("stem", "")}), c
+            c = session.answer(v, M, c["card_id"], tf.right_answer(c), seconds=8)["next"] or study.next_card(v)
+        elif c["kind"] in ("topic-start", "explain", "pretrain"):
+            c = study.advance(v, c.get("card_id", ""), 5)
+        else:
+            break
+
+
+def test_plan_strip_has_no_topic_dots_and_study_never_groups_ideas(tmp_path):
+    js = (Path(__file__).parent / "hub" / "static" / "flow" / "flow.js").read_text(encoding="utf-8")
+    assert "fl-dots" not in js and "data-dot=" not in js   # nothing in the strip can serve a card
+    v = vault(tmp_path, hours=0.2)   # far too little time: the planner would group ideas
+    c = _first_explain(v)
+    assert c["kind"] == "explain" and not c.get("group")
+    st = json.loads((v / "Progress" / "flow" / "study.json").read_text(encoding="utf-8"))
+    assert st["session"]["current"].get("group", 1) == 1 and "members" not in st["session"]["current"]

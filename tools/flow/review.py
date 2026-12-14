@@ -105,7 +105,7 @@ def _entry_for(vault: Path, module: str, topic: str) -> dict | None:
         return None
 
 
-def _fresh_check(vault: Path, module: str, topic: str, avoid_stem: str = "", idea_id: str = "") -> dict | None:
+def _fresh_check(vault: Path, module: str, topic: str, avoid_stem: str = "", idea_id: str = "", skip=None) -> dict | None:
     """A question on the topic (or one idea), bank first, never the exact one asked before."""
     items = bank.load(vault, module)
     entry = _entry_for(vault, module, topic)
@@ -120,6 +120,8 @@ def _fresh_check(vault: Path, module: str, topic: str, avoid_stem: str = "", ide
                 if topic in i.get("concepts", []) and i["id"] not in have] + pool
     av = bank.plain(avoid_stem) if avoid_stem else ""
     pool = [c for c in pool if not av or bank.plain((c.get("public") or {}).get("stem") or c.get("prompt", "")) != av]
+    if skip:   # Study: nothing already asked in this topic today
+        pool = [c for c in pool if not skip(c)]
     if not pool:
         return None
     mcqs = [c for c in pool if c["type"] == "mcq"]

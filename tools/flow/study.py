@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import random
+import re
 import statistics
 import sys
 import threading
@@ -172,14 +173,17 @@ def chunks_for(vault: Path, m: str, entry: dict, idea: dict) -> tuple[list[dict]
     """The idea's explanation in chunks: the verified pack's teach lines (one per chunk, its re-teach lines as the
     'full' chunks), else the note itself (the idea, plus matching worked-example / mistake / exam lines)."""
     v4 = explain.load_idea(vault, m, entry, idea["id"])
+    tips = [{"k": "exam", "depth": "fast", "text": "How it's examined: " + re.sub(r"(?i)^\W*how it'?s examined\W*", "", x),
+             "tag": f"[from your note: {Path(entry['note']).stem}]"} for x in (idea.get("exam_tips") or [])[:2]]
     if v4:   # the AI explanation written for a beginner (first 3 chunks = the quick pass)
         out = [c | {"depth": "fast" if k < 3 else "full"} for k, c in enumerate(v4["chunks"])]
-        out += [c | {"depth": "full"} for c in v4["reteach"]]
+        out += tips + [c | {"depth": "full"} for c in v4["reteach"]]
         return out, {"status": "ready"}
     gen = explain.status(vault, m, entry, idea["id"])
-    if gen["status"] == "none":
+    if gen["status"] == "none" and not explain.rejected():
         explain.request(vault, m, entry, 0, idea["id"])
         gen = explain.status(vault, m, entry, idea["id"])
+    gen = dict(gen, fallback=True)   # what follows is NOT the AI explanation: never cached, swapped once it's written
     p = cards.load_pack(vault, m, entry["topic"], entry["hash"]) or {}
     c = (p.get("ideas") or {}).get(idea["id"]) or {}
     if c.get("verified") and c.get("teach"):
@@ -187,14 +191,13 @@ def chunks_for(vault: Path, m: str, entry: dict, idea: dict) -> tuple[list[dict]
         out = [{"k": ks[min(k, 4)], "depth": "fast" if k < 3 else "full", "text": line, "tag": c.get("tag", "")}
                for k, line in enumerate(c["teach"])]
         out += [{"k": "reteach", "depth": "full", "text": line, "tag": c.get("tag", "")} for line in (c.get("reteach") or [])]
-        return out, gen
+        return [x | {"fallback": True} for x in out + tips], gen
     tag = f"[from your note: {Path(entry['note']).stem}]"
     out = [{"k": "claim", "depth": "fast", "text": idea["label"], "tag": tag}]
     try:
         text = (vault / entry["note"]).read_text(encoding="utf-8", errors="replace")
     except OSError:
         text = ""
-    import re
     for head, k in (("Worked examples?", "example"), ("Common mistakes", "trap"), ("How it'?s examined", "exam")):
         mm = re.search(rf"^##\s*{head}\s*$(.*?)(?=^##\s|\Z)", text, re.M | re.S | re.I)
         if not mm:
@@ -203,8 +206,8 @@ def chunks_for(vault: Path, m: str, entry: dict, idea: dict) -> tuple[list[dict]
         best = sorted(paras, key=lambda x: -cards._overlap(idea, x))[:1]
         for b in best:
             if cards._overlap(idea, b) > 0:
-                out.append({"k": k, "depth": "fast" if k != "exam" else "full", "text": b[:600], "tag": tag})
-    return out, gen
+                out.append({"k": k, "depth": "fast" if k != "exam" else "full", "text": b, "tag": tag})
+    return [x | {"fallback": True} for x in out + tips], gen
 
 
 def _pretest_card(vault: Path, m: str, entry: dict, idea: dict, items: list[dict], seen: list[str],
@@ -219,6 +222,24 @@ def _pretest_card(vault: Path, m: str, entry: dict, idea: dict, items: list[dict
         if c["type"] in ("cloze", "maths", "boolean", "truthtable", "trace"):
             return c
     return None
+
+
+def clip(s: str, n: int) -> str:
+    """Shorten for a label at a word boundary, with "…" (never a silent cut mid-word)."""
+    s = str(s or "").strip()
+    if len(s) <= n:
+        return s
+    cut = s[:n].rsplit(" ", 1)[0] if " " in s[:n] else s[:n]
+    return cut.rstrip(" ,;:") + "…"
+
+
+def _fresh(vault: Path, s: dict, m: str, topic: str, **kw) -> dict | None:
+    """review._fresh_check, minus anything already asked in this topic today; what it serves is remembered."""
+    asked = _asked(s, topic)
+    c = review._fresh_check(vault, m, topic, skip=lambda x: _dup(_stem(x), asked), **kw)
+    if c:
+        asked.append(_stem(c))
+    return c
 
 
 def _stem(c: dict) -> str:
@@ -331,7 +352,7 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
     if s.get("recap_due"):
         iid = s.pop("recap_due")
         rec = st["ideas"].get(iid)
-        c = review._fresh_check(vault, rec["module"], rec["topic"], idea_id=iid) if rec and in_scope(rec, scope) else None
+        c = _fresh(vault, s, rec["module"], rec["topic"], idea_id=iid) if rec and in_scope(rec, scope) else None
         if c:
             entry = _entry(vault, rec["module"], rec["topic"])
             _tick(s, rec["topic"])
@@ -443,7 +464,7 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
                     return c
             elif want not in [r["iid"] for r in ranked]:   # already learned: its check
                 pin["idea"] = ""
-                c = review._fresh_check(vault, m, pin["topic"], idea_id=want)
+                c = _fresh(vault, s, m, pin["topic"], idea_id=want)
                 if c:
                     _tick(s, pin["topic"])
                     return _serve(c | {"idea": want}, m, "review", _head(vault, m, pin["topic"], entry, st),
@@ -496,7 +517,7 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
         st["ideas"].setdefault(r["iid"], _idea_rec(m, r["topic"]))
         st["ideas"][r["iid"]]["depth"] = st["ideas"][r["iid"]].get("depth") or mp["depth"]
         s["current"] = {"iid": r["iid"], "module": m, "topic": r["topic"], "phase": "pretest", "chunk": 0,
-                        "full": st["ideas"][r["iid"]].get("full", False), "group": mp.get("group", 1)}
+                        "full": st["ideas"][r["iid"]].get("full", False), "group": 1}   # never several ideas per card
         c = _continue_idea(vault, st, s, t, items_for=items)
         if c:
             return c
@@ -555,6 +576,7 @@ def _endquiz(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, scope, item
     if not q["n"]:
         return None
     wrong = list(dict.fromkeys(q["wrong"]))
+    wrong = [clip(w, 40) for w in wrong]
     return {"kind": "endquiz-done", "engine": "study", "module": q["module"], "topic": q["topic"], "right": q["right"], "n": q["n"],
             "text": f"{q['right']}/{q['n']}" + (f" · re-teaching: {', '.join(wrong[:4])}" if wrong else " · every idea right")}
 
@@ -622,6 +644,9 @@ def _continue_idea(vault: Path, st: dict, s: dict, t: dt.datetime, items_for: li
                 _asked(s, topic).append(_stem(c))
                 _tick(s, topic)
                 return _serve(c, m, "pretest", head, {"iid": idea["id"], "label": "Before you're taught: a guess"})
+    if cur.get("group", 1) > 1:   # old grouped state: back to one idea at a time
+        cur["group"] = 1
+        cur.pop("members", None)
     if cur["phase"] == "explain" and cur.get("group", 1) > 1 and not cur.get("reteach") and not rec.get("full"):
         if "members" not in cur:   # fast pace: this idea and the next untaught ones of the topic, on one card
             ids = [i["id"] for i in entry["ideas"]]
@@ -663,6 +688,10 @@ def _continue_idea(vault: Path, st: dict, s: dict, t: dt.datetime, items_for: li
         if acc is not None and acc > sett["band"][3] and not cur.get("reteach"):
             show = show[:1]   # going well: one chunk, then a check
         show = show or chunks[:1]
+        if cur.get("fallback") and not gen.get("fallback"):   # the AI explanation is ready now: swap it in
+            cur.pop("shown", None); cur.pop("fallback", None); cur["chunk"] = 0
+        if gen.get("fallback"):
+            cur["fallback"] = True
         if "shown" not in cur:   # tailored once per pass through the idea, so chunk numbers stay put
             if cur.get("chunk", 0) == 0:
                 try:
@@ -680,7 +709,7 @@ def _continue_idea(vault: Path, st: dict, s: dict, t: dt.datetime, items_for: li
             return head | {"kind": "explain", "card_id": out["card_id"], "iid": idea["id"], "chunk": i + 1, "of": len(show),
                            "k": ch["k"], "text": ch["text"], "tag": ch["tag"], "gen": gen, "label": idea["label"],
                            "reteach": bool(cur.get("reteach")), "mode": "learn", "tailored": cur.get("tinfo"),
-                           "for_you": bool(ch.get("tailored"))}
+                           "for_you": bool(ch.get("tailored")), "fallback": bool(ch.get("fallback"))}
         rec["state"] = "taught" if rec["state"] in ("new", "pretested") else rec["state"]
         mastery.mark(rec, "taught", t)
         cur["phase"], cur["chunk"] = "check", 0
@@ -774,6 +803,8 @@ def _due(vault: Path, st: dict, s: dict, t: dt.datetime, plan: dict) -> list[dic
         taught = {r["topic"] for r in st["ideas"].values() if r.get("taught")}
         if not st.get("held_migrated"):   # one-off: open mistakes on untaught topics are held
             st["held_migrated"] = mistakes.hold(vault, taught) or True
+        if not st.get("cut_repaired"):   # one-off: expected answers saved cut at 160 characters get their whole sentence
+            st["cut_repaired"] = mistakes.repair_cut(vault) or True
         complete = {}
         def topic_complete(mm, tp):   # every idea of the topic checked (or learned)
             if (mm, tp) not in complete:
@@ -832,7 +863,7 @@ def _serve_due(vault: Path, st: dict, s: dict, t: dt.datetime, d: dict, label: s
     if d["kind"] == "mistake":
         x = d["mistake"]
         s.setdefault("mistakes_done", []).append(x["id"])
-        c = review._fresh_check(vault, m, topic, idea_id=x.get("idea") or None, avoid_stem=x.get("question", ""))
+        c = _fresh(vault, s, m, topic, idea_id=x.get("idea") or "", avoid_stem=x.get("question", ""))
         if not c:
             return None
         _tick(s, topic)
@@ -841,7 +872,7 @@ def _serve_due(vault: Path, st: dict, s: dict, t: dt.datetime, d: dict, label: s
         return _serve(c | {"review_kind": "mistake"}, m, "mistake", _head(vault, m, topic, _entry(vault, m, topic), st),
                       {"iid": x.get("idea", ""), "label": label, "retest_of": x["id"], "why": x.get("summary", ""),
                        "mistake_class": x.get("class", "")})
-    c = review._fresh_check(vault, m, topic, idea_id=d["iid"])
+    c = _fresh(vault, s, m, topic, idea_id=d["iid"])
     if not c:
         if d["kind"] == "relearn":   # nothing to ask: count today's relearn as done
             st["ideas"][d["iid"]].setdefault("relearn", []).append(_day(t))
@@ -900,7 +931,7 @@ def _timed_next(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict | None:
         while tb["i"] < len(tb["ideas"]):
             iid, topic = tb["ideas"][tb["i"]]
             tb["i"] += 1
-            c = review._fresh_check(vault, m, topic, idea_id=iid)
+            c = _fresh(vault, s, m, topic, idea_id=iid)
             if not c:
                 continue
             _tick(s, topic)
@@ -956,6 +987,44 @@ def advance(vault: Path, card_id: str, seconds: float | None = None) -> dict:
             _spend(st, s, t, s["current"]["module"], p.get("idea"), seconds)
         save(vault, st)
     return next_card(vault, "")
+
+
+def skip_card(vault: Path, card_id: str) -> dict:
+    """A check the page couldn't give an answer box for: dropped unmarked, never asked again today."""
+    with _lock:
+        p = session.PENDING.pop(card_id, None)
+        if p and p.get("topic"):
+            st = load(vault)
+            s = _sess(st, planner.now())
+            _asked(s, p["topic"]).append(_stem(p))
+            save(vault, st)
+    return next_card(vault, "")
+
+
+def explain_now(vault: Path) -> dict:
+    """E on a note-fallback card: write this topic's explanation now (P0, this idea first). When it's ready the idea
+    starts again on the real chunks. {status, card?}"""
+    with _lock:
+        st = load(vault)
+        cur = (st.get("session") or {}).get("current") or {}
+    if not cur:
+        return {"status": "none"}
+    entry = ideas.topic_entry(vault, cur["module"], cur["topic"])
+    if not entry:
+        return {"status": "none"}
+    if explain.load_idea(vault, cur["module"], entry, cur["iid"]):
+        with _lock:
+            st = load(vault)
+            c2 = (_sess(st, planner.now()).get("current") or {})
+            if c2.get("iid") == cur["iid"] and c2.get("fallback"):
+                c2.pop("shown", None); c2.pop("fallback", None); c2["chunk"] = 0; c2["phase"] = "explain"
+                for k in [k for k, p in session.PENDING.items() if p.get("role") == "explain" and p.get("idea") == cur["iid"]]:
+                    session.PENDING.pop(k, None)   # the fallback card on screen: replaced, not re-served
+            save(vault, st)
+        return {"status": "ready", "card": next_card(vault, "")}
+    if explain.rejected():
+        return {"status": "paused", "error": "AI usage limit reached: it will be written as soon as usage is back."}
+    return {"status": explain.request(vault, cur["module"], entry, 0, cur["iid"])}
 
 
 def skip(vault: Path, card_id: str) -> dict:
@@ -1194,7 +1263,7 @@ def _apply(vault: Path, p: dict, correct: bool, seconds, asked: bool, fb: dict) 
                     q["right"] = q.get("right", 0) + 1
                 else:
                     e_ = _entry(vault, m, rec["topic"])
-                    q.setdefault("wrong", []).append(((_idea(e_, iid) or {}).get("label") or rec["topic"])[:40] if e_ else rec["topic"])
+                    q.setdefault("wrong", []).append(((_idea(e_, iid) or {}).get("label") or rec["topic"]) if e_ else rec["topic"])
                     _missed(vault, st, s, rec, iid, m, fb, False)
             elif role == "readcheck":   # the check after an idea's last span in Read mode
                 if correct:
@@ -1245,7 +1314,7 @@ def _apply(vault: Path, p: dict, correct: bool, seconds, asked: bool, fb: dict) 
             out["mistake_class"] = x.get("class", "")
             out["retest"] = role == "mistake"
             if not correct and mistakes.wants_reflection(x):
-                out["reflect"] = {"id": mid, "mine": (x.get("mine") or "")[:200]}
+                out["reflect"] = {"id": mid, "mine": (x.get("mine") or "")}
     if correct and p.get("confidence") == "guess" and role not in ("pretest",) and p.get("topic"):
         try:   # right, but a guess: a light retest later (no Gaps line)
             e = planner.exam_dt(vault, m)

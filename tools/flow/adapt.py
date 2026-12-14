@@ -2,14 +2,14 @@
 on top of it a small just-in-time *delta* is written from my record.
 
   learner_context(vault, module, topic, idea)  what the record says (≤ ~450 tokens): my pretest, recent wrong answers
-                                               (quoted verbatim from mistakes.json), open misconceptions, weak
+                                               (verbatim only: Flow mistakes < 7 days old, with their question), previous
+                                               misconceptions (described generally), weak
                                                prerequisites, pace, struggling
   fingerprint(ctx)                             sha1 of the material fields only (a plain right answer doesn't change it)
   adapt_plan(chunks, ctx)                      free shaping: pretest right and fast -> skip claim + example (the check
                                                still comes); struggling -> full depth
-  last_time(ctx)                               a no-AI chunk: "Last time you answered X; expected Y" [from your answers]
   request_delta(...)                           Haiku, effort low: <=2 chunks that refute my misconception before the
-                                               trap, quoting my answer; cached per idea + fingerprint (3 days)
+                                               trap; cached per idea + fingerprint (3 days). No "last time" card.
 
 Reasons shown on the "Tailored to you" pill come from the context, never from the model.
 """
@@ -38,7 +38,10 @@ DELTA_SYSTEM = (
     "wrong answers and misconceptions) and the idea. Output NDJSON ONLY, one line per chunk:\n"
     "{\"kind\":\"delta\",\"slot\":\"before_trap|after_claim|bridge\",\"for\":\"what it targets\",\"k\":\"trap|bridge|example\","
     "\"type\":\"course_fact|learner|example\",\"text\":\"<=60 words\",\"excerpt\":n,\"quote\":\"8-25 words copied exactly\"}\n"
-    "Rules: refute each open misconception BEFORE teaching it, quoting what they wrote (\"You wrote -3; but ...\"); "
+    "Rules: refute each open misconception BEFORE teaching it, inside a normal explanation chunk in plain words. Quote "
+    "what they wrote ONLY from CONTEXT.known.recent, always together with its question (\"Asked <q>, you wrote -3; but "
+    "...\"); a misconception marked previous is described generally (\"A common slip: thinking ...\"), never quoted and "
+    "never as an answer fragment; "
     "write a one-chunk bridge for a weak prerequisite; never re-teach what CONTEXT shows they already have; use the "
     "lecture's notation; course facts must come from the excerpts (excerpt + quote), type learner = their own words "
     "only. CONTEXT.follow_up says why they got it wrong: misconception -> the first chunk refutes their answer "
@@ -65,14 +68,20 @@ def learner_context(vault: Path, module: str, topic: str, idea: dict, st: dict |
     # this idea's own mistakes first (by word overlap with the question), then the topic's
     open_m.sort(key=lambda m: -__import__("flow.cards", fromlist=["_overlap"])._overlap(idea, m.get("question", "")))
     open_m = [m for m in open_m if m.get("class") not in ("slip", "fragile")]
-    recent = [{"q": _words(m.get("question", ""), 30), "mine": _words(m.get("mine", ""), 30), "expected": _words(m.get("expected", ""), 30),
-               "id": m.get("id", ""), "why": m.get("class", "")} for m in open_m[:3]]
+    # verbatim only for a Flow mistake from the last 7 days that has its full question; everything else (old, held,
+    # imported) is a previous misconception, described in general and never quoted
+    week = (dt.date.today() - dt.timedelta(days=7)).isoformat()
+    fresh = [m for m in open_m if str(m.get("source", "")).lower().startswith("flow") and m.get("date", "") >= week
+             and len((m.get("question") or "").strip()) >= 12 and real_answer(m.get("mine", "")) and not m.get("held")]
+    recent = [{"q": m["question"].strip(), "mine": (m.get("mine") or "").strip(), "expected": (m.get("expected") or "").strip(),
+               "id": m.get("id", ""), "why": m.get("class", "")} for m in fresh[:3]]
     mcs = []
     for m in open_m:
         slug = m.get("misconception") or ""
         if slug and slug not in [x["slug"] for x in mcs]:
-            mcs.append({"slug": slug, "said": _words(m.get("mine", ""), 30), "label": _words(m.get("why", "") or m.get("summary", ""), 20),
-                        "status": "relapse" if m.get("relapse") else "open"})
+            mine_ok = m in fresh
+            mcs.append({"slug": slug, "said": (m.get("mine") or "").strip() if mine_ok else "", "label": clean_label(m),
+                        "status": "relapse" if m.get("relapse") else "open", "previous": not mine_ok})
     prereqs = []
     try:
         entry = ideas.topic_entry(vault, module, topic) or {}
@@ -127,14 +136,23 @@ def real_answer(mine: str) -> bool:
     return bool(m) and m not in ("no answer", "i dont know", "dont know", "idk", "not sure", "skipped", "skip")
 
 
+def clean_label(m: dict) -> str:
+    """A misconception as "you thought X" / "you mixed up X and Y", from the recorded misconception only (never raw
+    grader feedback); "" if there is no clean one."""
+    why = re.sub(r"\s+", " ", str(m.get("why") or "")).strip().rstrip(".")
+    mm = re.match(r"^(?:(?:the )?(?:student|learner|you)\s+)?(thought|believed|assumed|mixed up|confused)\s+(.{6,90})$", why, re.I)
+    if mm and not re.search(r"\b(does not|doesn't|answer|marks?|expected|the key point)\b", mm.group(2), re.I):
+        verb = "mixed up" if mm.group(1).lower() in ("mixed up", "confused") else "thought"
+        return f"you {verb} {mm.group(2)}"
+    slug = str(m.get("misconception") or "")
+    if re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+){2,7}", slug) and re.search(r"-(is|are|means?|has|have|equals?|vs|same|always|never)-", f"-{slug}-"):
+        return "you thought " + slug.replace("-", " ").replace(" vs ", " and ") if "-vs-" not in slug else \
+            "you mixed up " + slug.replace("-vs-", " and ").replace("-", " ")
+    return ""
+
+
 def reasons(ctx: dict) -> list[str]:
-    out = []
-    for m in ctx["misconceptions"]:
-        lab = re.sub(r"^(the )?(student|learner|you)\s+(thinks?|believes?|assumes?|said|wrote)\s+(that\s+)?", "", m["label"] or "", flags=re.I)
-        out.append(f"you thought {lab[:1].lower() + lab[1:]}" if lab else f"of a past mistake ({m['slug'].replace('-', ' ')})")
-    if ctx["known"]["recent"] and not ctx["misconceptions"]:
-        mine = ctx["known"]["recent"][0]["mine"]
-        out.append(f"you answered “{_words(mine, 10)}” last time" if real_answer(mine) else "you didn't have this one last time")
+    out = [m["label"] for m in ctx["misconceptions"] if m.get("label")]
     for p in ctx["prereqs"]:
         out.append(f"{p['topic']} is shaky ({round(p['now'] * 100)}%)")
     if ctx["struggling"]:
@@ -153,14 +171,6 @@ def adapt_plan(chunks: list[dict], ctx: dict) -> dict:
     return {"skip": skip, "full": bool(ctx["struggling"])}
 
 
-def last_time(ctx: dict) -> dict | None:
-    r = (ctx["known"]["recent"] or [None])[0]
-    if not r or not real_answer(r.get("mine", "")):
-        return None
-    return {"k": "trap", "text": f"**Last time** you answered: “{r['mine']}”. The lecture's answer: {r['expected']}",
-            "tag": "[from your answers]", "verified": False, "tailored": True}
-
-
 # ---------------------------------------------------------------- the delta (Haiku)
 def delta_file(vault: Path, module: str, entry: dict, iid: str, fp: str) -> Path:
     return explain.topic_dir(vault, module, entry["topic"]) / f"{iid}.delta-{fp}.json"
@@ -171,6 +181,8 @@ def load_delta(vault: Path, module: str, entry: dict, iid: str, fp: str) -> dict
     d = explain._read(f)
     if not d or d.get("hash") != entry["hash"]:
         return None
+    if any("last time you answered" in (c.get("text") or "").lower() for c in d.get("chunks") or []):
+        return None   # an old question-less "last time" chunk: made again
     if time.time() - f.stat().st_mtime > TTL_DAYS * 86400:
         return None
     return d
@@ -205,8 +217,9 @@ def make_delta(vault: Path, module: str, entry: dict, idea: dict, ctx: dict, run
         if o.get("kind") != "delta" or not (o.get("text") or "").strip():
             continue
         typ = o.get("type", "course_fact")
-        if typ == "learner":
-            c = {"k": o.get("k", "trap"), "text": o["text"].strip(), "tag": "[from your answers]", "verified": False}
+        if typ == "learner":   # their own words only when CONTEXT had a recent Flow answer with its question
+            c = {"k": o.get("k", "trap"), "text": o["text"].strip(), "tag": "[from your answers]" if ctx["known"]["recent"] else "",
+                 "verified": False}
         else:
             c = explain.ground({"k": "example" if typ == "example" else o.get("k", "trap"), "text": o["text"],
                                 "excerpt": o.get("excerpt"), "quote": o.get("quote")}, hits, note, stem)
@@ -264,7 +277,7 @@ def tailor(vault: Path, module: str, entry: dict, idea: dict, chunks: list[dict]
     d = load_delta(vault, module, entry, idea["id"], ctx["fp"])
     if d is None:
         request_delta(vault, module, entry, idea, ctx)
-    add = (d or {}).get("chunks") or ([last_time(ctx)] if last_time(ctx) else [])
+    add = (d or {}).get("chunks") or []
     for c in add:
         slot = c.get("slot", "before_trap")
         if slot == "bridge":
@@ -275,5 +288,5 @@ def tailor(vault: Path, module: str, entry: dict, idea: dict, chunks: list[dict]
             at = next((k for k, x in enumerate(shown) if x.get("k") == "trap"), len(shown) if len(shown) < 2 else 1)
             shown.insert(at, c)
     info = {"reasons": reasons(ctx), "skipped": plan["skip"], "full": plan["full"], "fp": ctx["fp"],
-            "delta": "ready" if d else "last-time" if add else "none"}
-    return shown, (info if info["reasons"] else None)
+            "delta": "ready" if d else "none"}
+    return shown, (info if info["reasons"] or add else None)

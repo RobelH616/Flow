@@ -30,9 +30,12 @@ SCHEMA = {"type": "object", "required": ["score", "abstain", "evidence", "missin
 
 SYSTEM = (
     "You mark ONE short written answer from a university student against the expected answer, which comes from "
-    "their lecture notes and is the standard. Rubric: 2 = every key point is there and nothing said is false "
-    "(wording may differ); 1 = the main idea is right but a key point is missing or vague; 0 = the key point is "
-    "missing, or something false is said. A false statement caps the score at 0 even if other parts are right. "
+    "their lecture notes and is the standard. Mark the MEANING, not the wording: an answer in the student's own words "
+    "that says the same thing is right (e.g. 'unambiguous, the answer doesn't change with context or who asks' = "
+    "'well defined, definitely true or false, no grey areas'); never require the lecture's exact words, its "
+    "examples, or every illustration. Rubric: 2 = the key idea is there in any wording and nothing said is false; "
+    "1 = the core idea is right but a key point is missing or vague (name that point in missing); 0 = the key idea "
+    "is missing or wrong, or something actually false is said (a paraphrase or a looser wording is not false). "
     "evidence: quote the exact words from the student's answer that earned or lost the marks. missing: the key "
     "points left out or got wrong, in a few words. misconception: if they said something false, a short kebab-case "
     "slug naming the wrong idea (e.g. 'caret-always-anchors'), else ''. feedback: one or two short sentences to "

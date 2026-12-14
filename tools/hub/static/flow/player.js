@@ -187,6 +187,10 @@ export function createPlayer(root, shell) {
       renderMd, module: shell.module, submit, changed: () => {}, draft: P.drafts[c.card_id] || "",
       saveDraft: (v) => (P.drafts[c.card_id] = v),
     });
+    if (!el.querySelector(".fl-w").querySelector("input, textarea, select, button, [contenteditable], canvas, .monaco-editor, [tabindex]")) {
+      console.warn("flow: a", c.type, "card with no answer control: skipped");   // never an unanswerable card
+      if (c.engine === "study") return safeShow(() => post("/api/flow/study/skip-card", { card_id: c.card_id }));
+    }
     el.querySelector('[data-go="submit"]').onclick = submit;
     P.enter = submit;
     P.widget.focus();
@@ -490,7 +494,7 @@ export function createPlayer(root, shell) {
   async function trayWait(cardId, c) {
     const d = document.createElement("details");
     d.className = "fl-mark fl-wait";
-    d.innerHTML = `<summary>Marking: ${esc(c.prompt.slice(0, 70))}…</summary>`;
+    d.innerHTML = `<summary>Marking: ${esc(c.prompt.length > 70 ? c.prompt.slice(0, 70).replace(/\s+\S*$/, "") + "…" : c.prompt)}</summary>`;
     tray.prepend(d);
     for (let k = 0; k < 90; k++) {
       await sleep(k < 10 ? 1500 : 3000);
@@ -500,7 +504,7 @@ export function createPlayer(root, shell) {
       if (r.status === "error") { d.className = "fl-mark fl-bad"; d.querySelector("summary").textContent = "Couldn't mark it: it'll be asked again."; return; }
       if (r.status === "unknown") { d.remove(); return; }
       d.className = "fl-mark " + (r.correct ? "fl-good" : "fl-bad");
-      d.querySelector("summary").textContent = `${r.correct ? "✓" : r.score === 1 ? "◐" : "✗"} ${c.prompt.slice(0, 80)}`;
+      d.querySelector("summary").textContent = `${r.correct ? "✓" : r.score === 1 ? "◐" : "✗"} ${c.prompt.length > 80 ? c.prompt.slice(0, 80).replace(/\s+\S*$/, "") + "…" : c.prompt}`;
       const body = document.createElement("div");
       d.appendChild(body);
       renderMd(feedbackMd(r), body);
@@ -575,16 +579,17 @@ export function createPlayer(root, shell) {
       `<span class="pill">${esc(c.topic)}</span><span class="fl-chunkno">chunk ${c.chunk}/${c.of}</span>`)
       + `<div class="fl-chunkdots">${dots}</div><div class="fl-vers" hidden></div><div class="fl-body fl-explain"></div><div class="fl-tag"></div>
       <div class="fl-vwait" hidden><span class="fl-pulse">writing…</span></div>
-      ${c.gen?.status === "making" ? `<div class="fl-hint fl-writing">A fuller explanation is being written: this one is from your note.</div>` : ""}
-      <div class="fl-gotit" hidden>Got it? <button class="fl-btn" data-g="y">Yes <kbd>Y</kbd></button><button class="fl-btn" data-g="n">Not yet, simpler <kbd>N</kbd></button></div>
+      ${c.fallback ? `<div class="fl-fallback">AI explanation still generating, showing your note for now. <button class="fl-btn" data-g="explain">Explain this properly <kbd>E</kbd></button> <span class="fl-hint fl-fbstate"></span></div>` : ""}
+      <div class="fl-gotit" hidden>Got it? <button class="fl-btn" data-g="y">Yes <kbd>Y</kbd></button><button class="fl-btn" data-g="s">Not yet, simpler <kbd>S</kbd></button></div>
       <div class="fl-actions"><button class="fl-btn" data-go="back">← Back</button><button class="fl-btn primary">Continue <kbd>Enter</kbd></button>
       <span class="fl-hint fl-vkeys"><kbd>S</kbd> simpler · <kbd>E</kbd> example · <kbd>W</kbd> why · <kbd>D</kbd> diagram · <kbd>K</kbd> check me · <kbd>T</kbd> read aloud</span></div>`;
-    if (c.tailored?.reasons?.length) {   // why it's tailored comes from my record, never from the model
+    if (c.for_you) {   // only on a chunk actually changed for me: a small ✦, the reason (from my record) on hover/focus
       const pill = document.createElement("span");
-      pill.className = "fl-tailored" + (c.for_you ? " on" : "");
-      pill.textContent = `Tailored to you · because ${c.tailored.reasons[0]}`;
-      pill.title = c.tailored.reasons.join(" · ") + (c.tailored.skipped?.length ? ` · (${c.tailored.skipped.length} basic chunk(s) skipped)` : "");
-      el.querySelector(".fl-chunkdots").after(pill);
+      pill.className = "fl-tailored on"; pill.tabIndex = 0; pill.textContent = "✦";
+      const why = (c.tailored?.reasons || [])[0];
+      pill.title = why ? `Tailored to you: because ${why}` : "Tailored to you";
+      pill.setAttribute("aria-label", pill.title);
+      el.appendChild(pill);
     }
     const body = el.querySelector(".fl-explain");
     const vers = P.variants[c.card_id] = P.variants[c.card_id] || [{ label: "v1", text: c.text || "", tag: c.tag || "" }];
@@ -604,10 +609,16 @@ export function createPlayer(root, shell) {
     };
     paint();
     const t0 = performance.now();
-    const go = async () => {
+    let going = false;
+    const go = async () => {   // Continue, Enter, Yes and Y: one function, exactly one step forward
       if (P.step && !P.step.done()) { P.step.next(); return; }
+      if (going || P.back > 0) return;   // already on its way (no double-advance), or looking back
+      going = true;
+      if (P.gotit) P.gotit.seenGot = true;
+      el.querySelectorAll(".fl-gotit button, .fl-actions .fl-btn").forEach((x) => { x.disabled = true; });
+      const pb = el.querySelector(".fl-actions .fl-btn.primary"); if (pb) pb.textContent = "…";
       P.enter = null; tts.stop();
-      safeShow(() => post("/api/flow/study/advance", { card_id: c.card_id, seconds: Math.round((performance.now() - t0) / 1000) }));
+      safeShow(() => post("/api/flow/study/advance", { card_id: c.card_id, seconds: Math.round((performance.now() - t0) / 1000) }));   // fails -> a Retry (Enter) card
     };
     const skip = async () => { P.enter = null; safeShow(() => post("/api/flow/study/skip", { card_id: c.card_id })); };
     const counts = {};
@@ -630,18 +641,33 @@ export function createPlayer(root, shell) {
       vers.push({ label, text: r.chunks.map((x) => x.text).join("\n\n"), tag: r.chunks.map((x) => x.tag).filter((x, i, a) => a.indexOf(x) === i).join(" ") });
       cur = vers.length - 1; paint();
     };
+    const explainNow = async () => {   // note fallback: write the real explanation now (P0) and swap it in
+      const box = el.querySelector(".fl-fbstate"), btn = el.querySelector('[data-g="explain"]');
+      if (!box || btn.disabled) return;
+      btn.disabled = true; box.textContent = "writing…";
+      for (let tries = 0; P.card === c && tries < 100; tries++) {
+        let r;
+        try { r = await post("/api/flow/study/explain-now", {}); } catch (e) { r = { status: "error" }; }
+        if (P.card !== c) return;
+        if (r.status === "ready" && r.card) return show(r.card);
+        if (r.status === "paused" || r.status === "off" || r.status === "error") { box.textContent = r.error || "Couldn't start it just now."; btn.disabled = false; return; }
+        await sleep(tries < 5 ? 2000 : 4000);
+      }
+    };
+    if (c.fallback) el.querySelector('[data-g="explain"]').onclick = explainNow;
     P.vkey = (k) => {
+      if (k === "e" && c.fallback) { explainNow(); return true; }
       const kind = { s: "simpler", e: "example", w: "why", d: "diagram" }[k];
       if (kind) { ask(kind); return true; }
       if (k === "[") { if (cur > 0) { cur--; paint(); } return true; }
       if (k === "]") { if (cur < vers.length - 1) { cur++; paint(); } return true; }
       if (k === "t") { tts.speaking() ? tts.stop() : tts.speak(body, go); return true; }
-      if (k === "y" && P.gotit) { P.gotit.seenGot = true; P.gotit = null; el.querySelector(".fl-gotit").hidden = true; go(); return true; }
-      if (k === "n" && P.gotit) { P.gotit.seenGot = true; P.gotit = null; el.querySelector(".fl-gotit").hidden = true; ask("simpler"); return true; }
+      if (k === "y" && P.gotit) { go(); return true; }
+      if (k === "s" && P.gotit) { P.gotit.seenGot = true; P.gotit = null; el.querySelector(".fl-gotit").hidden = true; ask("simpler"); return true; }
       return false;
     };
     el.querySelector('[data-g="y"]').onclick = () => P.vkey("y");
-    el.querySelector('[data-g="n"]').onclick = () => P.vkey("n");
+    el.querySelector('[data-g="s"]').onclick = () => P.vkey("s");
     el.querySelector('[data-go="back"]').onclick = () => fwdBack(-1);
     el.querySelector(".fl-btn.primary").onclick = go; P.enter = go; P.skip = skip;
     el.querySelector(".fl-btn.primary").focus();

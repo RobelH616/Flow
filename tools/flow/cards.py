@@ -356,10 +356,36 @@ def checks_for(vault: Path, module: str, entry: dict, idea: dict, bank_items: li
         nc = None
     if nc:
         out.append(nc)
+    out = [k for k in out if answerable(k)]   # a card the page can't give an answer box for is never served
     for k in out:
         extra = f"|{k.get('text', '')}" if k.get("from") == "explain" else ""
         k["key"] = k.get("qid") or hashlib.sha1(f"{k['type']}|{k.get('prompt', '')}{extra}".encode()).hexdigest()[:10]
     return out
+
+
+WIDGETS = {"mcq", "written", "cloze", "maths", "boolean", "truthtable", "sql", "parsons", "trace", "code", "output",
+           "terminal", "whiteboard"}   # hub/static/flow/widgets/index.js
+
+
+def answerable(c: dict) -> bool:
+    """Does this check card render a working answer control? (a widget exists for its type, and the parts that
+    widget needs are there: blanks for every gap, options for an MCQ, lines for put-in-order, a question to answer)"""
+    import re as _re
+    t = c.get("type")
+    if t not in WIDGETS:
+        return False
+    if t == "cloze":
+        n = len(c.get("blanks") or [])
+        found = {int(x) for x in _re.findall(r"\{\{(\d+)\}\}", c.get("text") or "")}
+        return n >= 1 and found == set(range(1, n + 1))
+    if t == "mcq":
+        opts = (c.get("public") or {}).get("options") or c.get("options") or []
+        return len(opts) >= 2
+    if t == "parsons":
+        return len(c.get("lines") or c.get("order") or []) >= 2
+    if t == "truthtable":
+        return bool(c.get("expression") or c.get("rows"))
+    return bool((c.get("prompt") or (c.get("public") or {}).get("stem") or "").strip())
 
 
 def typed_card(t: dict, idea: dict, tag: str) -> dict:

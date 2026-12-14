@@ -326,6 +326,24 @@ def hold(vault: Path, taught: set[str]) -> int:
     return n
 
 
+def repair_cut(vault: Path) -> int:
+    """Mistakes saved with an expected answer cut at the 160-character idea label: the note's whole sentence instead."""
+    from flow import cards
+    n = 0
+    with _lock:
+        items = load(vault)
+        for m in items:
+            e = m.get("expected") or ""
+            if 150 <= len(e) <= 161 and not e.rstrip().endswith((".", "!", "?", ")", "”", '"')):
+                note = concept_note(vault, m.get("concept", ""))
+                full = cards.full_text(e, note.read_text(encoding="utf-8", errors="replace")) if note else e
+                if full != e and not full.endswith("…"):
+                    m["expected"], n = full, n + 1
+        if n:
+            save(vault, items)
+    return n
+
+
 def release(vault: Path, mid: str, today: dt.date) -> None:
     """The held mistake's topic has been taught: an ordinary retest from today on."""
     with _lock:

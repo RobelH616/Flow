@@ -162,7 +162,8 @@ def check_idea(raw: dict, hits: list[dict], note_text: str, note_stem: str, src_
         filled = text
         for i, alts in enumerate(blanks, 1):
             filled = filled.replace("{{%d}}" % i, alts[0] if alts else "")
-        if not (1 <= len(blanks) <= 2) or "{{" in filled or any(not b for b in blanks):
+        if not (1 <= len(blanks) <= 2) or "{{" in filled or any(not b for b in blanks) \
+                or any("{{%d}}" % i not in text for i in range(1, len(blanks) + 1)):   # every gap must be in the sentence
             continue
         hit = hits[n - 1] if 1 <= n <= len(hits) else None
         if hit and cards.bank.quote_found(filled, hit["text"]):
@@ -473,7 +474,15 @@ def usage_ok_for_backfill() -> bool:
     return True
 
 
+def rejected() -> bool:
+    """The usage guard says no right now (a recent rate-limit event with status rejected)."""
+    return any(r.get("status") == "rejected" and time.time() - r.get("at", 0) < 6 * 3600
+               and not (r.get("resetsAt") and float(r["resetsAt"]) < time.time()) for r in RATE.values())
+
+
 def _budget_ok(vault: Path, prio: float) -> bool:
+    if rejected():
+        return False
     lim = _limits(vault)
     now = time.time()
     if prio >= 3:   # overnight backfill
@@ -537,6 +546,61 @@ def backfill(vault: Path, days: int = 10) -> int:
     if n:
         _log(vault, f"P3 backfill: {n} topic(s) queued")
     return n
+
+
+def sweep(vault: Path) -> int:
+    """Every idea whose explanation is missing (never written, failed, skipped by the budget, or only the note
+    fallback so far) is queued again: the current topic first (P0), then the upcoming ones in plan order (P1, P2).
+    Nothing while usage is refused. Returns topics queued."""
+    global VAULT_FOR_LOG
+    VAULT_FOR_LOG = vault
+    if off() or rejected():
+        return 0
+    from . import ideas, planner
+    order: list[tuple[str, str]] = []
+    try:
+        st = json.loads((vault / "Progress" / "flow" / "study.json").read_text(encoding="utf-8"))
+        cur = (st.get("session") or {}).get("current") or {}
+        pin = (st.get("session") or {}).get("pin") or {}
+        for x in (cur, pin):
+            if x.get("module") and x.get("topic"):
+                order.append((x["module"], x["topic"]))
+    except (OSError, ValueError):
+        pass
+    t = planner.now()
+    for m in planner.exam_modules(vault, t):
+        for e in ideas.module_ideas(vault, m):
+            order.append((m, e["topic"]))
+    n, seen = 0, set()
+    for k, (m, topic) in enumerate(dict.fromkeys(order)):
+        e = ideas.topic_entry(vault, m, topic)
+        if not e or (m, topic) in seen:
+            continue
+        seen.add((m, topic))
+        if missing(vault, m, e):
+            if request(vault, m, e, 0 if k == 0 else 1 if n < 3 else 2) in ("queued", "making"):
+                n += 1
+    if n:
+        _log(vault, f"sweep: {n} topic(s) with missing explanations queued")
+    return n
+
+
+def sweep_loop(vault: Path, every: int = 600):
+    """Started with the hub: a sweep at start, every 10 min, and straight away when usage comes back after a refusal."""
+    was, last = False, 0.0
+    while True:
+        try:
+            now_rej = rejected()
+            if (was and not now_rej) or time.time() - last >= every:
+                if was and not now_rej:
+                    _log(vault, "usage back: resuming the explanation queue")
+                if not now_rej:
+                    sweep(vault)
+                    last = time.time()
+            was = now_rej
+        except Exception as e:
+            print("flow: sweep:", e)
+        time.sleep(30)
 
 
 def backfill_loop(vault: Path):

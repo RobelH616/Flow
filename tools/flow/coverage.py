@@ -263,6 +263,14 @@ def map_ideas(text: str, ideas: list[dict], note: str, topic: str) -> tuple[list
     for sp in sps:
         if sp["kind"] not in AUTO or sp["ideas"]:
             continue
+        if sp["kind"] == "examined" or re.search(r"examined|exam tip", sp.get("section") or "", re.I):
+            if out:   # "How it's examined" / exam tips: a part of the idea they're about, never an idea alone
+                w = words(sp["text"])
+                host = max(out, key=lambda x: (len(w & words(x["label"])), -abs(pos.get((x["spans"] or ["?"])[0], 0) - pos[sp["sid"]])))
+                host["spans"].append(sp["sid"])
+                host.setdefault("exam_tips", []).append(sp["text"].strip())
+                sp["ideas"].append(host["id"])
+            continue
         prev = next((x for x in reversed(out) if x.get("origin") == "span" and x.get("section") == sp["section"]
                      and x["spans"] and pos.get(x["spans"][-1], -9) == pos[sp["sid"]] - 1), None)
         last = sps[pos[prev["spans"][-1]]] if prev else None

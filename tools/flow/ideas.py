@@ -22,7 +22,7 @@ import note_items  # noqa: E402
 from learner import model, path as learn_path  # noqa: E402
 
 MIN_IDEAS = 2
-CACHE_V = 2   # 2: ideas carry their note spans; leftover spans are ideas too (coverage map, §8c)
+CACHE_V = 3   # 3: exam-tip spans attach to an idea (exam_tips), never an idea alone; 2: 2: ideas carry their note spans; leftover spans are ideas too (coverage map, §8c)
 
 
 def norm(label: str) -> str:
