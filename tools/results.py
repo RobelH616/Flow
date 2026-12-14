@@ -44,7 +44,7 @@ def load(vault: Path = VAULT) -> list[dict]:
     return [r for r in rows if r.get("amended") not in VOID]   # voided marks (a bad card, not the student) never count
 
 
-VOID = {"reset-fallback"}
+VOID = {"reset-fallback", "untaught"}
 
 
 def attempt_sidecar(vault: Path, paper: str) -> dict:

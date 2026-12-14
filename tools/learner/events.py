@@ -79,7 +79,7 @@ def _jsonl(f: Path) -> list[dict]:
         try:
             if line.strip():
                 r = json.loads(line)
-                if r.get("amended") != "reset-fallback":   # a voided mark is no evidence
+                if r.get("amended") not in ("reset-fallback", "untaught"):   # a voided mark is no evidence
                     out.append(r)
         except ValueError:
             pass     # a half-written line must never break the model
