@@ -285,13 +285,14 @@ def module_plan(vault: Path, m: str, t: dt.datetime, mdl: dict | None = None) ->
             if left:
                 open_upto = k
                 break
+    started = {e["lecture"] for e in entries if any((sti.get(i["id"]) or {}).get("state", "new") != "new" for i in e["ideas"])}
     rows = []
     for e in entries:
         tm = mdl["topics"].get(e["topic"]) or {}
         unlocks = len(tm.get("unlocks") or [])
         n = max(1, len(e["ideas"]))
         p_ex = 1 - (1 - 1 / n) ** max(0.0, q.get(e["topic"], 0.0))
-        prereq_ok = all(learned.get(p, True) for p in e.get("prereqs", []) if p in names)
+        prereq_ok = e["lecture"] in started or all(learned.get(p, True) for p in e.get("prereqs", []) if p in names)   # a lecture you are in goes on topic by topic
         seq_ok = not (seq and strict) or seq_i(e["lecture"]) <= open_upto
         for i in e["ideas"]:
             s = sti.get(i["id"]) or {}

@@ -727,6 +727,24 @@ def worksheets_view(vault: Path, st: dict, m: str) -> list[dict]:
 RESUME_GAP_MIN = 20
 
 
+def _lecture_order(vault: Path, m: str, last: str, ranked: list[dict]) -> list[dict]:
+    """After a topic, the next one is the next topic of the same lecture in its note order (if it is open to study),
+    not whichever scores best; only when the lecture has none left does the score decide."""
+    if not last or not ranked:
+        return ranked
+    ents = [e for e in planner.module_plan(vault, m, dt.datetime.now())["entries"]]
+    cur = next((e for e in ents if e["topic"] == last), None)
+    if not cur:
+        return ranked
+    names = [e["topic"] for e in ents if e["lecture"] == cur["lecture"]]
+    open_ = {r["topic"] for r in ranked}
+    after = names[names.index(last) + 1:] if last in names else []
+    nxt = next((t_ for t_ in after if t_ in open_), None) or next((t_ for t_ in names if t_ in open_ and t_ != last), None)
+    if not nxt:
+        return ranked
+    return [r for r in ranked if r["topic"] == nxt] + [r for r in ranked if r["topic"] != nxt]
+
+
 def next_card(vault: Path, module: str = "auto", resume: bool = False, topic: str = "", idea: str = "", unpin: bool = False) -> dict:
     t = planner.now()
     with _lock:
@@ -909,6 +927,7 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
             return c
     # 11. the best idea on the frontier (a topic pinned from the Topics drawer goes first)
     ranked = planner.rank_ideas(vault, m, t)
+    ranked = _lecture_order(vault, m, s.get("last_topic", ""), ranked)   # carry on down the lecture, never jump about
     pin = s.get("pin")
     if pinned:   # a pinned topic: only its own ideas
         entry = _entry(vault, m, pin["topic"])
@@ -996,7 +1015,7 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
             if r_.get("topic") == pin["topic"] and r_.get("await_check") and not r_.get("checked"):
                 r_.update(await_check=False, nocheck=True, state="learned", learned_on=_day(t))
         s["pin"] = None
-        nxt = next((r for r in planner.rank_ideas(vault, m, t) if r["topic"] != pin["topic"]), None)
+        nxt = next((r for r in _lecture_order(vault, m, pin["topic"], planner.rank_ideas(vault, m, t)) if r["topic"] != pin["topic"]), None)
         return {"kind": "topic-done", "engine": "study", "module": m, "topic": pin["topic"], "next_topic": (nxt or {}).get("topic", "")}
     return {"kind": "study-done", "engine": "study", "module": m, "why": "Nothing on the frontier right now."}
 
