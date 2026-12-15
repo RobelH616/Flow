@@ -107,6 +107,7 @@ function renderMd(md, el) {
     maths.push({ tex: d1 ?? d2 ?? i1 ?? i2, display: d1 !== undefined || d2 !== undefined });
     return `MATHPH${maths.length - 1}X`;
   });
+  md = bareTex(md, maths);
   md = subSup(md);
   md = md.replace(/CODEPH(\d+)X/g, (_, i) => code[+i]);
   let html = marked.parse(md);
@@ -121,6 +122,36 @@ function renderMd(md, el) {
   drawDiagrams(el);
 }
 
+// Bare LaTeX with no $ around it ("\\neg x \\wedge y"): a run of maths tokens holding a known command becomes inline
+// KaTeX. Prose words (2+ letters) end the run, so only the formula is taken; unknown commands (paths) are left.
+const TEX_CMDS = new Set(("neg lnot wedge land vee lor to rightarrow Rightarrow leftarrow Leftarrow leftrightarrow Leftrightarrow iff implies " +
+  "forall exists nexists in notin ni subseteq subset supseteq supset cup cap bigcup bigcap emptyset varnothing setminus times cdot " +
+  "leq le geq ge neq ne equiv approx sim cong oplus otimes overline bar hat frac sqrt sum prod mathbb mathcal mathrm text top bot " +
+  "models vdash mid nmid ldots dots cdots infty alpha beta gamma delta epsilon theta lambda mu sigma pi phi psi omega Sigma Pi " +
+  "circ langle rangle lfloor rfloor lceil rceil pmod bmod mod uparrow downarrow mapsto oplus binom choose pm div ast star").split(" "));
+const TEX_TOK = /\\{1,2}[A-Za-z]+|\{[^{}\n]*\}|[A-Za-z]+|\d+(?:\.\d+)?|[()\[\]=+\-/<>|,'^_¬∧∨→↔⇒⇔∈∉⊆∪∩]|[ \t]+|[\s\S]/g;
+function bareTex(md, maths) {
+  if (!/\\[A-Za-z]/.test(md)) return md;
+  const toks = md.match(TEX_TOK) || [];
+  const isCmd = (t) => /^\\{1,2}[A-Za-z]+$/.test(t) && TEX_CMDS.has(t.replace(/^\\+/, ""));
+  const mathy = (t) => isCmd(t) || /^(\{[^{}\n]*\}|[A-Za-z]|\d+(?:\.\d+)?|[()\[\]=+\-/<>|,'^_¬∧∨→↔⇒⇔∈∉⊆∪∩]|[ \t]+)$/.test(t);
+  let out = "", i = 0;
+  while (i < toks.length) {
+    if (!isCmd(toks[i])) { out += toks[i++]; continue; }
+    let a = i, b = i + 1;
+    while (a > 0 && mathy(toks[a - 1])) a--;
+    while (b < toks.length && mathy(toks[b])) b++;
+    while (a < i && /^([ \t]+|,|a|I)$/.test(toks[a])) a++;   // edges: spaces, commas, the words "a" / "I"
+    while (b > i + 1 && /^([ \t]+|,|\.|a|I)$/.test(toks[b - 1])) b--;
+    out = out.slice(0, out.length - toks.slice(a, i).join("").length);
+    const tex = toks.slice(a, b).join("").replace(/\\\\([A-Za-z])/g, "\\$1");
+    maths.push({ tex, display: false });
+    out += `MATHPH${maths.length - 1}X`;
+    i = b;
+  }
+  return out;
+}
+
 // Plain-text maths from the question bank (µ_{A ∪ B^C}, ⋂_{i=1}^{3} A_i, B^C, x^2): real sub/superscripts, so the
 // underscores don't show (or turn into italics). Only after a lone letter/symbol, never inside words (snake_case),
 // HTML tags, URLs, code or $maths$ (already lifted out).
@@ -130,6 +161,23 @@ function subSup(md) {
     (_, op, _b, inner, ch) => { const x = inner !== undefined ? one(esc(inner)) : esc(ch); return op === "_" ? `<sub>${x}</sub>` : `<sup>${x}</sup>`; }));
   return md.split(/(<[^>]+>|https?:\/\/\S+)/).map((part, i) => (i % 2 ? part : one(part))).join("");
 }
+
+// A sentence with {{1}}, {{2}} gaps: rendered as markdown + maths, then each gap replaced by make(index) (an input or a
+// reveal button). Paragraph wrappers are made inline so the gaps sit in the flow of the text.
+function blanksOutOfMaths(text) {   // "$\\neg x {{1}} \\neg y$" -> "$\\neg x$ {{1}} $\\neg y$": a gap can't live inside KaTeX
+  return String(text || "").replace(/\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$/g, (m, d, i) => {
+    const inner = d ?? i;
+    if (!/\{\{\d+\}\}/.test(inner)) return m;
+    const q = d !== undefined ? "$$" : "$";
+    return inner.split(/(\{\{\d+\}\})/).map((p) => (/^\{\{\d+\}\}$/.test(p) ? p : p.trim() ? `${q}${p.trim()}${q}` : "")).join(" ");
+  });
+}
+function renderBlanks(text, el, make) {
+  renderMd(blanksOutOfMaths(text).replace(/\{\{(\d+)\}\}/g, (_, n) => `BLANKPH${n}X`), el);
+  el.innerHTML = el.innerHTML.replace(/BLANKPH(\d+)X/g, (_, n) => make(+n - 1));
+  el.querySelectorAll("p").forEach((p) => (p.style.display = "inline"));
+}
+window.renderBlanks = renderBlanks;
 
 // Source tags (tools/source_tags.py): where each point of an answer comes from. The hub has already checked every
 // course tag against the page index, so "course ✓" = quote-checked this conversation, "course" = a real page.

@@ -64,7 +64,10 @@ def written(vault: Path, module: str, card: dict, answer: str, g: dict, mode: st
                       seconds=seconds, recall=recall, check=check)
     m = None
     if g["score"] < g["of"] and add_mistake:
-        m = mistakes.add(vault, card["topic"], card["prompt"], answer or "(no answer)", card["expected"],
+        if not card.get("expected"):   # cloze / order cards keep their key elsewhere: write it out for the log
+            from . import answers as _ans
+            card["expected"] = _ans.expected_text(card)
+        m = mistakes.add(vault, card["topic"], card.get("prompt") or "Fill in the gap.", answer or "(no answer)", card["expected"],
                          "incomplete" if g["score"] > 0 else ("recall" if not (answer or "").strip() else "concept"),
                          why=g.get("missing", ""), source=f"Flow ({mode})", module=module, confidence=confidence,
                          misconception=g.get("misconception", ""))

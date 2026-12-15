@@ -296,3 +296,6 @@ body.flow-on .fl-askbox .msg { color: var(--f-text); }
 .fl-unmarked .fl-cmp { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 8px 0; }
 .fl-unmarked .fl-mine, .fl-unmarked .fl-exp { white-space: pre-wrap; padding: 6px 8px; border: 1px solid var(--f-line, #444); border-radius: 6px; }
 .fl-banner { padding: 6px 10px; border-radius: 6px; background: rgba(240, 180, 60, .15); margin-bottom: 8px; }
+.fl-blank.ok { border-bottom-color: #3a9a5b; }
+.fl-blank.bad { border-bottom-color: #c94a4a; text-decoration: line-through; }
+.fl-cloze p { margin: 0; }
