@@ -311,3 +311,5 @@ body.flow-on .fl-askbox .msg { color: var(--f-text); }
 .fl-slabel[data-md] p { display: block; }
 .fl-snote { max-height: 50vh; overflow-y: auto; }
 .fl-slabel { max-height: 30vh; overflow-y: auto; }
+
+.fl-ctxsum, .fl-ctxname, .fl-earlier { max-height: 11em; overflow-y: auto; }

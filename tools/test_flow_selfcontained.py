@@ -106,3 +106,55 @@ def test_every_panel_routes_note_text_through_renderMd():
     assert 'data-md=' in (d / "topics.js").read_text(encoding="utf-8") and "renderMd" in (d / "topics.js").read_text(encoding="utf-8")
     assert ">${esc(i.label" not in (d / "topics.js").read_text(encoding="utf-8")
     assert "renderMd" in (d / "find.js").read_text(encoding="utf-8")
+
+
+NOTE = """# Set Operations
+
+## Example
+Let universe $U = \\{1, 2, 3, 4, 5, 6, 7, 8, 9, 10\\}$, $A = \\{1, 4, 7, 10\\}$, $B = \\{1, 2, 3, 4, 5\\}$, $C = \\{2, 4, 6, 8\\}$.
+- $A^c = U \\setminus A = \\{2, 3, 5, 6, 8, 9\\}$
+- $C \\setminus A = \\{2, 6, 8\\}$
+- $B \\cap (C \\setminus A) = \\{1, 2, 3, 4, 5\\} \\cap \\{2, 6, 8\\} = \\{2\\}$
+
+## Common mistakes
+x
+"""
+EX = {"id": "ie", "topic": "Set Operations", "where": "example", "terms": [],
+      "label": "Worked example: Let universe $U = \\{1, 2, 3, 4, 5, 6, 7, 8, 9, 10\\}$, $A = \\{1, 4, 7, 10\\}$, $B = \\{"}
+
+
+def test_worked_example_card_shows_givens_and_asks_a_computable_step():
+    from flow import cards, answers
+    c = cards.note_check(EX, NOTE)
+    assert c["type"] == "maths" and "Explain in one or two sentences" not in c["prompt"] and "Worked example" not in c["prompt"]
+    assert "$A^c$" in c["prompt"]
+    c = sc.make_self_contained(c, EX, Path("."), "M", None, NOTE)
+    assert "$C = \\{2, 4, 6, 8\\}$" in c["ctx"]["earlier"] and "\\setminus" not in c["ctx"]["earlier"]   # givens only: no answer shown
+    assert "$B \\cap (C \\setminus A)" in c["ctx"]["full"] and "…" not in c["ctx"]["full"]   # the whole example for the reveal
+    for ans in ("{2,3,5,6,8,9}", "{9, 8, 6, 5, 3, 2}", "\\{2, 3, 5, 6, 8, 9\\}"):
+        g = answers.maths(c, ans)
+        assert g and g["score"] == 2, (ans, g)
+    assert answers.maths(c, "{2,3,5,6,8}")["score"] == 0
+
+
+def test_no_worked_example_prompt_or_name_anywhere():
+    import json, re
+    from flow import cards, ideas as ideas_mod
+    vault = Path(__file__).resolve().parent.parent
+    bad_prompts, bad_names, n = [], [], 0
+    for m in ("Mathematics A", "Imperative and Functional Programming"):
+        for e in ideas_mod.module_ideas(vault, m):
+            note = (vault / e["note"]).read_text(encoding="utf-8", errors="replace")
+            for i in e["ideas"] + e.get("deferred_ideas", []):
+                n += 1
+                nm = sc.idea_name(i)
+                if nm.startswith("Worked example") or len(re.findall(r"(?<!\\)\$", nm)) % 2:
+                    bad_names.append(nm)
+                c = cards.note_check(i, note)
+                if c and re.match(r"Explain in one or two sentences:\s*Worked example", c["prompt"]):
+                    bad_prompts.append(c["prompt"])
+        for f in (vault / ".hub" / "flow" / "cards" / m).glob("*.json"):
+            for c in json.loads(f.read_text(encoding="utf-8")).get("ideas", {}).values():
+                bad_prompts += [k["prompt"] for k in c.get("checks", []) if k["prompt"].startswith("Explain in one or two sentences: Worked example")]
+    print(n, "ideas scanned")
+    assert not bad_prompts and not bad_names, (bad_prompts[:3], bad_names[:3])

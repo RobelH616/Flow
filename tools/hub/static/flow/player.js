@@ -131,7 +131,7 @@ export function createPlayer(root, shell) {
       box.appendChild(d); return d;
     };
     if (c.kind === "recall") add("fl-ctxname", `**${x.concept}:** ${x.summary}`);
-    else if (fresh && x.summary) add("fl-ctxsum", `${x.concept}: ${x.summary}`);
+    else if (fresh && x.summary && x.summary !== x.earlier) add("fl-ctxsum", `${x.concept}: ${x.summary}`);
     if (x.earlier) add("fl-earlier", `<span class="fl-hint">Refers to</span> ${x.earlier}`);
     const f = x.figure;
     if (f && f.png) {
@@ -548,7 +548,7 @@ export function createPlayer(root, shell) {
       ? `<div class="fl-exp">\n\n**Expected:** ${fb.expected}\n\n</div><button class="fl-btn fl-expmore" data-expmore>Show full answer <kbd>Space</kbd></button>`
       : `**Expected:** ${fb.expected}`);
     const cx = P.card?.ctx;   // the whole statement, with its source tag, so the answer stands alone too
-    if (cx?.summary && P.card.kind === "check") parts.push(`**${cx.concept}:** ${cx.summary}${P.card.tag ? ` _${P.card.tag}_` : ""}`);
+    if ((cx?.full || cx?.summary) && P.card.kind === "check") parts.push(`**${cx.concept}:** ${cx.full || cx.summary}${P.card.tag ? ` _${P.card.tag}_` : ""}`);
     if (fb.explain) parts.push(fb.explain);
     if (fb.relapse) parts.push("⚠ This mistake had been fixed and has come back.");
     const why = { misconception: "a wrong idea: next time it's tackled head-on", missing: "not learned yet: it's re-taught in a few cards",

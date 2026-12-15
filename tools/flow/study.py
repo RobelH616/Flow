@@ -533,7 +533,7 @@ def _ctx(vault: Path, entry: dict, idea: dict) -> dict:
         nt = (vault / entry["note"]).read_text(encoding="utf-8", errors="replace")
     except OSError:
         nt = ""
-    return {"concept": selfcontained.concept_of(idea), "summary": selfcontained.summary_of(idea, nt)}
+    return {"concept": selfcontained.concept_of(idea), "summary": selfcontained.summary_of(idea, nt, reveal=True)}
 
 
 def _recall_card(vault: Path, st: dict, s: dict, iid: str, m: str) -> dict | None:
@@ -2043,9 +2043,9 @@ def topics_view(vault: Path, module: str = "*") -> dict:
             lectures.setdefault(lec or "(no lecture)", {"lecture": lec or "(no lecture)", "topics": []})["topics"].append({
                 "topic": n, "pos": pos, "note": e.get("note", ""), "status": status, "flag": flagged.get((m, n), ""),
                 "ideas": c, "why": why, "skip": st_t.get("skip"),
-                "idea_list": [{"id": i["id"], "label": clip(i["label"], 140), "state": (sti.get(i["id"]) or {}).get("state", "new")} for i in e["ideas"]],
+                "idea_list": [{"id": i["id"], "label": clip(__import__("flow.selfcontained", fromlist=["x"]).idea_name(i), 140), "state": (sti.get(i["id"]) or {}).get("state", "new")} for i in e["ideas"]],
                 "band": e.get("band", ""),
-                "deferred": [{"id": i["id"], "label": clip(i["label"], 140), "why": "deferred, low weight"} for i in e.get("deferred_ideas", [])],
+                "deferred": [{"id": i["id"], "label": clip(__import__("flow.selfcontained", fromlist=["x"]).idea_name(i), 140), "why": "deferred, low weight"} for i in e.get("deferred_ideas", [])],
                 "stages": ms, "gaps": gaps[:20], "pct": (ms or {}).get("pct"),
                 "links": {"study": f"#/flow?{q}&view=study", "read": f"#/flow?{q}&view=read"}})
         out["modules"].append({"module": m, "exam": planner.exam_dt(vault, m).isoformat(timespec="minutes") if planner.exam_dt(vault, m) else "",

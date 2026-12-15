@@ -53,9 +53,47 @@ def _names(prompt: str, concept: str) -> bool:
     return bool(ws) and sum(w[:5] in low for w in ws) * 2 >= len(ws)
 
 
-def summary_of(idea: dict, note_text: str = "") -> str:
+def example_parts(idea: dict, note_text: str) -> dict | None:
+    """A worked-example idea, from the note itself: its givens, each computed step (lhs, answer, whole line) and the
+    whole example as markdown. Never cut, never AI."""
+    if idea.get("where") != "example" and not str(idea.get("label", "")).startswith("Worked example"):
+        return None
+    key = re.sub(r"\s+", " ", re.sub(r"[`*#]", "", re.sub(r"^Worked example:\s*", "", idea.get("label", "")))).strip()[:40].lower()
+    lines = note_text.splitlines()
+    at = next((k for k, l in enumerate(lines) if key and re.sub(r"\s+", " ", re.sub(r"[`*#]", "", l)).strip().lower().startswith(key)), -1)
+    if at < 0:
+        return None
+    block = [lines[at]]
+    for l in lines[at + 1:]:
+        if not l.strip() or l.startswith("#"):
+            break
+        block.append(l)
+    givens = [l.strip() for l in block if not re.match(r"\s*([-*+]|\d+[.)])\s", l)]
+    steps = []
+    for l in block:
+        m = re.match(r"\s*(?:[-*+]|\d+[.)])\s+(.*)", l)
+        if not m:
+            continue
+        body = m.group(1).strip().strip("$").strip()
+        parts, depth, cur = [], 0, ""
+        for ch in body:
+            depth += (ch == "{") - (ch == "}")
+            if ch == "=" and depth == 0:
+                parts.append(cur.strip()); cur = ""
+            else:
+                cur += ch
+        parts.append(cur.strip())
+        if len(parts) >= 2 and parts[0] and parts[-1]:
+            steps.append({"ask": parts[0], "answer": parts[-1], "line": l.strip()})
+    return {"givens": " ".join(givens), "steps": steps, "full": "\n".join(givens + [""] + [l.strip() for l in block if l.strip() not in givens])}
+
+
+def summary_of(idea: dict, note_text: str = "", reveal: bool = False) -> str:
     """The idea's one-sentence summary, in full from the note (never cut with an ellipsis)."""
     from . import cards
+    ex = example_parts(idea, note_text) if note_text else None
+    if ex:   # a worked example: the givens (a question hides the steps), or all of it on a card that only teaches
+        return ex["full"] if reveal else ex["givens"]
     s = _plain(cards.full_text(idea["label"], note_text) if note_text else idea["label"])
     s = re.sub(r"^[^:]{1,40}:\s*", "", s) if re.match(r"^(?:why it works|example|note|key idea|the idea|in short)\s*:", s, re.I) else s
     return s
@@ -107,7 +145,10 @@ def make_self_contained(card: dict, idea: dict, vault: Path, module: str, entry:
     concept = concept_of(idea)
     summ = summary_of(idea, note_text)
     p = prompt_of(card)
-    ctx = {"concept": concept, "summary": summ}
+    ctx = dict(card.get("ctx") or {}) | {"concept": concept, "summary": summ}
+    ex = example_parts(idea, note_text) if note_text else None
+    if ex:
+        ctx["full"] = ex["full"]
     bad = problems(p if card.get("type") != "cloze" else (p or "Fill the gaps"), concept) if card.get("type") != "cloze" else []
     if card.get("type") == "cloze":   # the sentence itself is the question: it only needs naming
         card["prompt"] = f"{concept}: fill the gap{'s' if len(card.get('blanks') or []) > 1 else ''}."
@@ -118,7 +159,7 @@ def make_self_contained(card: dict, idea: dict, vault: Path, module: str, entry:
         vis = bool(VISUAL.search(p))
         if vis:
             ctx["figure"] = figure_for(vault, module, idea, entry, pack_src)
-        if EXAMPLE.search(p) or not vis:
+        if (EXAMPLE.search(p) or not vis) and not ctx.get("earlier"):
             ctx["earlier"] = earlier_text(idea, note_text)
         if "fragment" in bad and not vis and len(_WORDS.findall(summ)) < 3:
             bad.append("unfixable")
@@ -171,3 +212,14 @@ def audit(vault: Path, modules=("Mathematics A", "Imperative and Functional Prog
                     if len(res["examples"]) < 8:
                         res["examples"].append((before, prompt_of(after), after["ctx"].get("earlier") or after["ctx"].get("figure")))
     return res
+
+
+def idea_name(idea: dict) -> str:
+    """What an idea is called on screen. The stored label (its id depends on it) may be a worked example's first 140
+    characters, cut mid-maths: show the topic's name instead, and never end inside $...$."""
+    lab = str(idea.get("label", ""))
+    if idea.get("where") == "example" or lab.startswith("Worked example"):
+        return f"{idea.get('topic', '')}: computing with the example"
+    if len(re.findall(r"(?<!\\)\$", lab)) % 2:
+        lab = lab[:[m.start() for m in re.finditer(r"(?<!\\)\$", lab)][-1]].rstrip(" ,;:") + "…"
+    return lab

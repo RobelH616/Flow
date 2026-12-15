@@ -128,6 +128,22 @@ def note_check(idea: dict, note_text: str) -> dict | None:
             ask = f"In a sentence or two: what is {head}, and what does it do?"
         return {"type": "written", "prompt": ask,
                 "expected": body, "key_points": [body], "from": "note", "idea": idea["id"], "topic": idea["topic"]}
+    if idea["where"] == "example":   # a worked example: ask for one of its computed steps, givens shown above, never its opening words
+        from . import selfcontained as sc
+        ex = sc.example_parts(idea, note_text)
+        st = (ex or {}).get("steps") or []
+        if ex and st:
+            a = st[0]
+            ans = re.sub(r"\\([{}])", r"\1", a["answer"].replace("\\left", "").replace("\\right", ""))
+            return {"type": "maths", "prompt": f"{idea['topic']}: using the worked example (givens above), what is ${a['ask']}$?",
+                    "expected": ans, "key_points": [a["line"]], "from": "note", "idea": idea["id"], "topic": idea["topic"],
+                    "ctx": {"earlier": ex["givens"]}}
+        if ex:   # no computed step to ask: show the whole example above the question
+            return {"type": "written", "prompt": f"{idea['topic']}: in one or two sentences, what does the worked example (shown above) show?",
+                    "expected": ex["full"], "key_points": [ex["full"]], "from": "note", "idea": idea["id"], "topic": idea["topic"],
+                    "ctx": {"earlier": ex["full"]}}
+        return {"type": "written", "prompt": f"Explain {idea['topic']} in one sentence.", "expected": label, "key_points": [label],
+                "from": "note", "idea": idea["id"], "topic": idea["topic"]}
     if idea["where"] == "common mistakes":
         return {"type": "written", "prompt": f"{idea['topic']}: what is a common mistake to avoid here, and why is it wrong?"
                 if not idea.get("terms") else f"What goes wrong with {', '.join(idea['terms'][:2])} in {idea['topic']}?",
