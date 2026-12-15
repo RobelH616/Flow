@@ -403,7 +403,7 @@ def _skim(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, scope) -> dict
         "kind": "explain", "card_id": out["card_id"], "iid": idea["id"], "chunk": 1, "of": 1, "k": "claim", "text": text, "tag": tag,
         "parts": parts, "deeper": [], "fast": True, "skim": True, "known": False, "dwell_s": round(min(3.0, len(text.split()) / 450 * 60), 1),
         "gen": {"status": "ready"}, "label": idea["label"], "reteach": False, "mode": "learn", "tailored": None, "for_you": False,
-        "fallback": False, "section_label": f"Skim {done + 1}/{len(entry['deferred_ideas'])} · lower weight, claim only"}
+        "fallback": False, "ctx": _ctx(vault, entry, idea), "section_label": f"Skim {done + 1}/{len(entry['deferred_ideas'])} · lower weight, claim only"}
 
 
 def _textkey(label: str) -> str:
@@ -468,7 +468,7 @@ def _quiz_check(vault: Path, m: str, entry: dict, idea: dict, items: list[dict],
         if c["key"] in seen or c["type"] not in types or _dup(_stem(c), asked):
             continue
         if c.get("from") == "explain":
-            c = c | {"prompt": "Fill the gap."}   # in a quiz it is a plain question, not "from what you just read"
+            c = c | {"prompt": f"{(c.get('ctx') or {}).get('concept') or idea['topic']}: fill the gap."}   # in a quiz it is a plain question, not "from what you just read"
         return c
     return None
 
@@ -521,6 +521,16 @@ def _sectionquiz(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, items: 
             "section": True, "text": f"{q['right']}/{q['n']}" + (f" · re-teaching: {', '.join(wrong[:4])}" if wrong else " · every idea right")}
 
 
+def _ctx(vault: Path, entry: dict, idea: dict) -> dict:
+    """The idea's name and its rule in plain English, for cards that would otherwise lean on an earlier card."""
+    from . import selfcontained
+    try:
+        nt = (vault / entry["note"]).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        nt = ""
+    return {"concept": selfcontained.concept_of(idea), "summary": selfcontained.summary_of(idea, nt)}
+
+
 def _recall_card(vault: Path, st: dict, s: dict, iid: str, m: str) -> dict | None:
     """Light retrieval: an ungraded tap-to-reveal gap on an idea just shown (never recorded, never a mistake)."""
     rec = st["ideas"].get(iid) or {}
@@ -533,7 +543,7 @@ def _recall_card(vault: Path, st: dict, s: dict, iid: str, m: str) -> dict | Non
     s["recalled"].append(iid)
     return _head(vault, m, entry["topic"], entry, st) | {
         "kind": "recall", "engine": "study", "iid": iid, "text": ck["text"], "blanks": ck["blanks"], "tag": ck.get("tag", ""),
-        "label": idea["label"]}
+        "label": idea["label"], "ctx": _ctx(vault, entry, idea)}
 
 
 # ---------------------------------------------------------------- worksheets, as cards

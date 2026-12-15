@@ -4715,7 +4715,7 @@ def api_flow_source():
 def api_flow_slide_png():
     from flow import reader
     a = request.args
-    f = reader.slide_png(VAULT, a.get("path", ""), int(a.get("page", "1") or 1), int(a.get("w", "900") or 900))
+    f = reader.slide_png(VAULT, a.get("path", ""), int(a.get("page", "1") or 1), int(a.get("w", "900") or 900), a.get("crop") == "1")
     if not f:
         abort(404)
     return send_from_directory(f.parent, f.name, max_age=86400)

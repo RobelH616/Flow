@@ -388,6 +388,12 @@ def checks_for(vault: Path, module: str, entry: dict, idea: dict, bank_items: li
     if nc:
         out.append(nc)
     out = [k for k in out if answerable(k)]   # a card the page can't give an answer box for is never served
+    try:   # every card names its idea, shows what it refers to, or becomes "Explain X in one sentence"
+        from . import selfcontained
+        ntext = (vault / entry["note"]).read_text(encoding="utf-8", errors="replace")
+        out = [selfcontained.make_self_contained(k, idea, vault, module, entry, ntext, (c or {}).get("source")) for k in out]
+    except Exception:
+        pass
     for k in out:
         extra = f"|{k.get('text', '')}" if k.get("from") == "explain" else ""
         k["key"] = k.get("qid") or hashlib.sha1(f"{k['type']}|{k.get('prompt', '')}{extra}".encode()).hexdigest()[:10]

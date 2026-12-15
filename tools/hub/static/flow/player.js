@@ -92,7 +92,7 @@ export function createPlayer(root, shell) {
     }, 0);
     if (k === "offer-testout") return drawTestout(el, card);
     if (k === "teach") return drawTeach(el, card);
-    if (k === "check") return drawCheck(el, card);
+    if (k === "check") { const r = drawCheck(el, card); addCtx(el, card); return r; }
     if (k === "cleared") return drawCleared(el, card);
     if (k === "boss-failed") return drawBossFailed(el, card);
     if (k === "review-done") return drawReviewDone(el, card);
@@ -104,17 +104,37 @@ export function createPlayer(root, shell) {
     if (k === "writing") return drawWriting(el, card);
     if (k === "resume") return drawResume(el, card);
     if (k === "pretrain") return drawPretrain(el, card);
-    if (k === "explain") return drawExplain(el, card);
+    if (k === "explain") { const r = drawExplain(el, card); addCtx(el, card); return r; }
     if (k === "break") return drawBreak(el, card);
     if (k === "topic-done") return drawTopicDone(el, card);
     if (k === "endquiz-done") return drawEndQuiz(el, card);
-    if (k === "recall") return drawRecall(el, card);
+    if (k === "recall") { const r = drawRecall(el, card); addCtx(el, card); return r; }
     if (k === "worksheet") return drawWorksheet(el, card);
     if (k === "mock") return drawMock(el, card);
     if (k === "study-done") return drawStudyDone(el, card);
     if (k === "cl-done") return drawClDone(el, card);
     if (k === "read") return drawRead(el, card);
     el.innerHTML = `<div class="fl-body">${esc(card.text || card.error || "Nothing to show.")}</div>`;
+  }
+
+  // A card must make sense alone: its idea's name, what "the diagram / the example above" refers to, and a grey one-line summary
+  // when the previous card was about something else.
+  function addCtx(el, c) {
+    const x = c.ctx; if (!x) return;
+    const id = c.iid || c.idea || "";
+    const fresh = P.prevIdea !== id; P.prevIdea = id;
+    const box = document.createElement("div"); box.className = "fl-ctx";
+    let h = "";
+    if (c.kind === "recall") h += `<div class="fl-ctxname"><b>${esc(x.concept)}</b>: ${esc(x.summary)}</div>`;
+    else if (fresh && x.summary) h += `<div class="fl-ctxsum">${esc(x.concept)}: ${esc(x.summary)}</div>`;
+    if (x.earlier) h += `<div class="fl-earlier"><span class="fl-hint">Refers to</span> ${esc(x.earlier)}</div>`;
+    const f = x.figure;
+    if (f && f.png) h += `<details class="fl-fig" open><summary>${esc(f.label)}</summary><img src="${f.png}" alt="${esc(f.label)}" loading="lazy"></details>`;
+    else if (f) h += `<div class="fl-earlier">${esc(f.label)}</div>`;
+    if (!h) return;
+    box.innerHTML = h;
+    box.querySelectorAll(".fl-fig img").forEach((i) => (i.onclick = () => i.classList.toggle("zoom")));
+    const k = el.querySelector(".fl-kind"); if (k) k.after(box);
   }
 
   function kindLine(label, extra = "") {
@@ -517,6 +537,8 @@ export function createPlayer(root, shell) {
     if (fb.expected && !fb.correct) parts.push(fb.expected.length > 320   // long: 4 lines, then "Show full answer" (Space)
       ? `<div class="fl-exp">\n\n**Expected:** ${fb.expected}\n\n</div><button class="fl-btn fl-expmore" data-expmore>Show full answer <kbd>Space</kbd></button>`
       : `**Expected:** ${fb.expected}`);
+    const cx = P.card?.ctx;   // the whole statement, with its source tag, so the answer stands alone too
+    if (cx?.summary && P.card.kind === "check") parts.push(`**${cx.concept}:** ${cx.summary}${P.card.tag ? ` _${P.card.tag}_` : ""}`);
     if (fb.explain) parts.push(fb.explain);
     if (fb.relapse) parts.push("⚠ This mistake had been fixed and has come back.");
     const why = { misconception: "a wrong idea: next time it's tackled head-on", missing: "not learned yet: it's re-taught in a few cards",

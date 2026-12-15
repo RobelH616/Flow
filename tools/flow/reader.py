@@ -151,12 +151,25 @@ def _cov(vault: Path, module: str) -> dict:
     return d
 
 
-def slide_png(vault: Path, path: str, page: int, w: int = 900) -> Path | None:
+def _figure_box(pg):
+    """Union of the page's image and path objects, when they cover 8-70% of the page (a figure, not text or a background)."""
+    import pypdfium2.raw as raw
+    W, H = pg.get_width(), pg.get_height()
+    bs = [o.get_pos() for o in pg.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE, raw.FPDF_PAGEOBJ_PATH])
+          if (o.get_pos()[2] - o.get_pos()[0]) * (o.get_pos()[3] - o.get_pos()[1]) < 0.9 * W * H]
+    if not bs:
+        return None
+    box = (min(x[0] for x in bs), min(x[1] for x in bs), max(x[2] for x in bs), max(x[3] for x in bs))
+    frac = (box[2] - box[0]) * (box[3] - box[1]) / (W * H)
+    return box if 0.08 <= frac <= 0.7 else None
+
+
+def slide_png(vault: Path, path: str, page: int, w: int = 900, crop: bool = False) -> Path | None:
     """A page of a lecturer's PDF as a PNG (pypdfium2), cached in .hub/flow/slides/<sha1(path)>/<page>-<w>.png."""
     if not _slide_ok(vault, path):
         return None
     w = max(200, min(1600, int(w)))
-    out = vault / ".hub" / "flow" / "slides" / hashlib.sha1(path.encode()).hexdigest()[:16] / f"{page}-{w}.png"
+    out = vault / ".hub" / "flow" / "slides" / hashlib.sha1(path.encode()).hexdigest()[:16] / f"{page}-{w}{'c' if crop else ''}.png"
     if out.exists():
         return out
     try:
@@ -171,6 +184,16 @@ def slide_png(vault: Path, path: str, page: int, w: int = 900) -> Path | None:
         pg = pdf[page - 1]
         scale = w / pg.get_width()
         img = pg.render(scale=scale).to_pil()
+        if crop:   # the figure's bounding box (images/vector paths), if there is one; else the whole page
+            try:
+                box = _figure_box(pg)
+                if box:
+                    l, b, r, t = box
+                    H, pad = pg.get_height(), 8
+                    img = img.crop((max(0, int(l * scale) - pad), max(0, int((H - t) * scale) - pad),
+                                    min(img.width, int(r * scale) + pad), min(img.height, int((H - b) * scale) + pad)))
+            except Exception:
+                pass
         out.parent.mkdir(parents=True, exist_ok=True)
         img.save(out, "PNG", optimize=True)
     finally:
