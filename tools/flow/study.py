@@ -241,12 +241,17 @@ def _pretest_card(vault: Path, m: str, entry: dict, idea: dict, items: list[dict
 
 
 def clip(s: str, n: int) -> str:
-    """Shorten for a label at a word boundary, with "…" (never a silent cut mid-word)."""
+    """Shorten for a label at a word boundary OUTSIDE any $...$ span, with "…" (never mid-word, never inside maths)."""
     s = str(s or "").strip()
     if len(s) <= n:
         return s
-    cut = s[:n].rsplit(" ", 1)[0] if " " in s[:n] else s[:n]
-    return cut.rstrip(" ,;:") + "…"
+    head = s[:n]
+    if len(s) > n and not s[n].isspace():
+        head = head.rsplit(" ", 1)[0] if " " in head else head
+    opens = [m.start() for m in re.finditer(r"(?<!\\)\$", head)]
+    if len(opens) % 2:   # the cut falls inside $...$: stop before that span began
+        head = head[:opens[-1]]
+    return head.rstrip(" ,;:") + "…"
 
 
 def _fresh(vault: Path, s: dict, m: str, topic: str, **kw) -> dict | None:
@@ -2038,9 +2043,9 @@ def topics_view(vault: Path, module: str = "*") -> dict:
             lectures.setdefault(lec or "(no lecture)", {"lecture": lec or "(no lecture)", "topics": []})["topics"].append({
                 "topic": n, "pos": pos, "note": e.get("note", ""), "status": status, "flag": flagged.get((m, n), ""),
                 "ideas": c, "why": why, "skip": st_t.get("skip"),
-                "idea_list": [{"id": i["id"], "label": i["label"][:140], "state": (sti.get(i["id"]) or {}).get("state", "new")} for i in e["ideas"]],
+                "idea_list": [{"id": i["id"], "label": clip(i["label"], 140), "state": (sti.get(i["id"]) or {}).get("state", "new")} for i in e["ideas"]],
                 "band": e.get("band", ""),
-                "deferred": [{"id": i["id"], "label": i["label"][:140], "why": "deferred, low weight"} for i in e.get("deferred_ideas", [])],
+                "deferred": [{"id": i["id"], "label": clip(i["label"], 140), "why": "deferred, low weight"} for i in e.get("deferred_ideas", [])],
                 "stages": ms, "gaps": gaps[:20], "pct": (ms or {}).get("pct"),
                 "links": {"study": f"#/flow?{q}&view=study", "read": f"#/flow?{q}&view=read"}})
         out["modules"].append({"module": m, "exam": planner.exam_dt(vault, m).isoformat(timespec="minutes") if planner.exam_dt(vault, m) else "",

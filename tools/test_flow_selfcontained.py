@@ -69,3 +69,40 @@ def test_context_text_is_rendered_as_maths_with_spaces(tmp_path):
         assert "$" not in vis and not re.search(r"\\[A-Za-z{}]", vis), (src, vis)
     assert "{a}" in out[4] and "element a with" in out[4].replace("​", "") or "element" in out[4]
     assert re.search(r"element\s+a\s+with", out[4]), out[4]
+
+
+LONG = ("Let universe $U = \\{1, 2, ..., 10\\}$, $A = \\{1, 2, 3, 4\\}$ and $B = \\{3, 4, 5, 6\\}$. Then $A \\cup B = \\{1, 2, 3, 4, 5, 6\\}$, "
+        "$A \\cap B = \\{3, 4\\}$ and $A^c = U \\setminus A = \\{5, 6, 7, 8, 9, 10\\}$, so $3 \\in A$ and $\\{3\\} \\subseteq B$.")
+
+
+def test_clip_never_cuts_inside_maths():
+    from flow import study, cards
+    for n in range(20, len(LONG), 7):
+        out = study.clip(LONG, n)
+        body = out.rstrip("…")
+        assert len(__import__("re").findall(r"(?<!\\)\$", body)) % 2 == 0, (n, out)
+        if len(LONG) > n:
+            assert out.endswith("…")
+    cut = cards.full_text(LONG[:160], "")   # a label cut at 160 with no note to find: ends before the open $, with "…"
+    assert len(__import__("re").findall(r"(?<!\\)\$", cut.rstrip("…"))) % 2 == 0
+
+
+def test_source_topics_feedback_panels_render_whole_passage(tmp_path):
+    """Each slot the panels fill (Source label + note spans, Topics idea label, feedback Expected/Statement, find result):
+    rendered whole, nothing like '$' or '\\setminus' left, {1, 2} shown, spaces kept."""
+    import re
+    from test_flow_fixes_1212 import _render
+    slots = [LONG, f"**Expected:** {LONG}", f"**Set Operations:** {LONG} _[course: sets.pdf p.3]_", "$\\{1, 2\\}$ is a set"]
+    out = _render(tmp_path, [{"text": t} for t in slots])
+    for src, vis in zip(slots, out):
+        assert "$" not in vis and not re.search(r"\\[A-Za-z{}]", vis), (src[:60], vis)
+    assert "{1, 2, ..., 10}" in out[0].replace("​", "") or "1,2,...,10" in re.sub(r"\s", "", out[0])
+    assert re.search(r"universe\s+U", out[0]) and "{1, 2}" in re.sub(r"\s+", " ", out[3]).replace("​", "") or "{1,2}" in re.sub(r"\s", "", out[3])
+
+
+def test_every_panel_routes_note_text_through_renderMd():
+    d = Path(__file__).parent / "hub" / "static" / "flow"
+    assert "data-md" in (d / "source.js").read_text(encoding="utf-8").split("fl-slabel")[1][:120]
+    assert 'data-md=' in (d / "topics.js").read_text(encoding="utf-8") and "renderMd" in (d / "topics.js").read_text(encoding="utf-8")
+    assert ">${esc(i.label" not in (d / "topics.js").read_text(encoding="utf-8")
+    assert "renderMd" in (d / "find.js").read_text(encoding="utf-8")

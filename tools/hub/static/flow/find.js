@@ -12,7 +12,8 @@ export function createFind({ actions = {} } = {}) {
   let items = [], sel = 0, timer = 0, seq = 0, back = null;
   const draw = () => {
     res.innerHTML = items.map((x, i) => `<a role="option" class="${i === sel ? "on" : ""}" ${x.href ? `href="${esc(x.href)}"` : "href=\"#\""} data-i="${i}">
-      <span class="fl-chip">${esc(x.kind)}</span> ${esc(x.title)} <span class="fl-hint">${esc(x.sub || "")}</span></a>`).join("") || `<div class="fl-hint">Nothing yet.</div>`;
+      <span class="fl-chip">${esc(x.kind)}</span> <span data-md="${esc(x.title)}"></span> <span class="fl-hint">${esc(x.sub || "")}</span></a>`).join("") || `<div class="fl-hint">Nothing yet.</div>`;
+    res.querySelectorAll("[data-md]").forEach((x) => window.renderMd(x.dataset.md, x));
     res.querySelectorAll("a").forEach((a) => (a.onclick = (e) => { const x = items[+a.dataset.i]; if (x.run) { e.preventDefault(); close(); x.run(); } else close(); }));
   };
   async function search() {

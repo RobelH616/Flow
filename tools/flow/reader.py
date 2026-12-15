@@ -121,7 +121,8 @@ def source(vault: Path, module: str, iid: str = "", file: str = "", page: int = 
                   if iid in s["ideas"]]
         slides += [_slide(r["path"], r["page"], 1.0) for r in idea.get("slide_refs", [])]
         v4 = explain.load_idea(vault, module, e, iid) or {}
-        return {"label": idea["label"], "topic": e["topic"], "idea": iid, "mapped": True,
+        from . import cards
+        return {"label": cards.full_text(idea["label"], text), "topic": e["topic"], "idea": iid, "mapped": True,
                 "note": {"path": e["note"], "spans": rows}, "slides": slides[:6],
                 "chunks": [{"text": c["text"], "tags": c.get("tag", "")} for c in v4.get("chunks", [])]}
     return {"error": "idea not found"}

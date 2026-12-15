@@ -813,7 +813,7 @@ export function createPlayer(root, shell) {
   }
   async function drawWorksheet(el, c) {   // a worksheet question as a card: answer by typing, work on the board, then the official solution
     el.classList.add("fl-ws");
-    el.innerHTML = kindLine(esc(c.label || "Worksheet"), `<span class="pill">${esc(c.topic || "")}</span><span class="fl-hint">${"★".repeat(c.stars || 1)} · ${c.core === false ? "optional · " : ""}no calculator</span>`)
+    el.innerHTML = kindLine(esc(plainTex(c.label || "Worksheet")), `<span class="pill">${esc(c.topic || "")}</span><span class="fl-hint">${"★".repeat(c.stars || 1)} · ${c.core === false ? "optional · " : ""}no calculator</span>`)
       + `<div class="fl-body fl-q"></div>
       ${c.skipped ? `<div class="fl-hint">${c.skipped} question${c.skipped === 1 ? "" : "s"} on lower-weight ideas left out (short on time).</div>` : ""}
       <textarea class="fl-wsans" aria-label="Your final answer" placeholder="Final answer if there is one (a letter, a number, an expression): or just work it out on the board"></textarea>
@@ -860,7 +860,7 @@ export function createPlayer(root, shell) {
   }
   function drawEndQuiz(el, c) {
     el.innerHTML = kindLine(c.section ? "Quick quiz done" : "End-of-topic quiz", `<span class="pill">${esc(MOD_SHORT(c.module))}</span>`) + `<div class="fl-big">${esc(c.topic)}</div>
-      <div class="fl-body"><b>${esc(c.text)}</b></div>
+      <div class="fl-body"><b>${esc(plainTex(c.text))}</b></div>
       <div class="fl-actions"><button class="fl-btn primary">Continue <kbd>Enter</kbd></button></div>`;
     const go = () => { P.enter = null; studyNext(); };
     el.querySelector(".fl-btn").onclick = go; P.enter = go;

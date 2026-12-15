@@ -62,7 +62,7 @@ def _overlap(idea: dict, text: str) -> float:
 def full_text(label: str, note_text: str) -> str:
     """An idea's label is cut at 160 characters (its id depends on it): the note's whole sentence, for showing and
     marking. Falls back to the label with an ellipsis, never a silent cut mid-word."""
-    if len(label) < 155 or not note_text:
+    if len(label) < 155:
         return label
     from note_items import MARKER
     best = ""
@@ -72,7 +72,10 @@ def full_text(label: str, note_text: str) -> str:
         if c.startswith(label) and len(c) > len(label) and (not best or len(c) < len(best)):
             best = c
     if not best:
-        return label.rstrip() + "…"
+        opens = [m.start() for m in re.finditer(r"(?<!\\)\$", label)]
+        if len(opens) % 2:   # the 160-char cut fell inside $...$: end before that span, never mid-command
+            label = label[:opens[-1]]
+        return label.rstrip(" ,;:") + "…"
     end = re.search(r"(?<=[.!?])\s", best[len(label):])
     return best[:len(label) + end.start()] if end else best
 
