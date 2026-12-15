@@ -910,6 +910,11 @@ export function createPlayer(root, shell) {
     el.querySelector('[data-go="plan"]').onclick = plan;
     if (c.next_topic) el.querySelector('[data-go="next"]').onclick = nxt;
     P.enter = c.next_topic ? nxt : plan;
+    if (c.next_topic) {   // go on by itself: nothing to click or scroll to
+      window.toast?.(`${c.topic}: done. On to ${c.next_topic}`, 2500);
+      const card = c;
+      setTimeout(() => { if (P.card === card || P.enter === nxt) nxt(); }, 900);
+    }
   }
   function drawMock(el, c) {
     el.innerHTML = kindLine("Mock exam", `<span class="pill">${esc(MOD_SHORT(c.module))}</span>`) + `<div class="fl-big">Time for a full mock</div>
