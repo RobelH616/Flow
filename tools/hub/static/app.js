@@ -107,6 +107,7 @@ function renderMd(md, el) {
     maths.push({ tex: d1 ?? d2 ?? i1 ?? i2, display: d1 !== undefined || d2 !== undefined });
     return `MATHPH${maths.length - 1}X`;
   });
+  md = subSup(md);
   md = md.replace(/CODEPH(\d+)X/g, (_, i) => code[+i]);
   let html = marked.parse(md);
   html = html.replace(/MATHPH(\d+)X/g, (_, i) => {
@@ -118,6 +119,16 @@ function renderMd(md, el) {
   el.classList.add("md");
   linkTimestamps(el);
   drawDiagrams(el);
+}
+
+// Plain-text maths from the question bank (µ_{A ∪ B^C}, ⋂_{i=1}^{3} A_i, B^C, x^2): real sub/superscripts, so the
+// underscores don't show (or turn into italics). Only after a lone letter/symbol, never inside words (snake_case),
+// HTML tags, URLs, code or $maths$ (already lifted out).
+const SUBSUP_RE = /((?<![\w\\/.=%-])[A-Za-z0-9µμΣΠ⋂⋃∑∏∩∪]|\))((?:[_^](?:\{[^{}]*\}|[A-Za-z0-9](?![\w])))+)/g;
+function subSup(md) {
+  const one = (t) => t.replace(SUBSUP_RE, (m, base, tail) => base + tail.replace(/([_^])(\{([^{}]*)\}|([A-Za-z0-9]))/g,
+    (_, op, _b, inner, ch) => { const x = inner !== undefined ? one(esc(inner)) : esc(ch); return op === "_" ? `<sub>${x}</sub>` : `<sup>${x}</sup>`; }));
+  return md.split(/(<[^>]+>|https?:\/\/\S+)/).map((part, i) => (i % 2 ? part : one(part))).join("");
 }
 
 // Source tags (tools/source_tags.py): where each point of an answer comes from. The hub has already checked every
