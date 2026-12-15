@@ -117,7 +117,13 @@ def note_check(idea: dict, note_text: str) -> dict | None:
     m = re.match(r"\*\*([^*]+)\*\*:?\s*(.+)", label)
     if m:   # "**Bracket Expressions `[...]`**: matches one character from ..." -> ask what the bold term does
         head, body = m.group(1).strip(), m.group(2).strip()
-        return {"type": "written", "prompt": f"In a sentence or two: what is {head}, and what does it do?",
+        if _is_label(head):   # "**Why it works:**", "**Example:**": a card label, not the concept: name the real one
+            concept = _concept(idea)
+            ask = (f"Why does {concept} work?" if head.lower().startswith("why")
+                   else f"In a sentence or two: what does your note say about {concept} ({head.strip(' :').lower()})?")
+        else:
+            ask = f"In a sentence or two: what is {head}, and what does it do?"
+        return {"type": "written", "prompt": ask,
                 "expected": body, "key_points": [body], "from": "note", "idea": idea["id"], "topic": idea["topic"]}
     if idea["where"] == "common mistakes":
         return {"type": "written", "prompt": f"{idea['topic']}: what is a common mistake to avoid here, and why is it wrong?"
@@ -129,10 +135,35 @@ def note_check(idea: dict, note_text: str) -> dict | None:
     return None
 
 
+LABELS = {"why it works", "why", "example", "examples", "worked example", "note", "notes", "watch out", "key idea",
+          "in the exam", "intuition", "common mistake", "common mistakes", "tip", "the idea", "definition", "in short",
+          "how it works", "remember", "warning", "trap", "summary", "explanation", "how it's examined", "another way"}
+
+
+def _is_label(head: str) -> bool:
+    """A card/section label ("Why it works:", "Example") or a line fragment, not a concept name."""
+    h = re.sub(r"[`*_]", "", head).strip()
+    return (h.endswith(":") or h.lower().strip(" :.") in LABELS or not re.search(r"[A-Za-z]", h)
+            or len(h.split()) > 8)
+
+
+def _concept(idea: dict) -> str:
+    """The real concept: the idea's own term, else the note's title (the topic)."""
+    for t in idea.get("terms") or []:
+        if t and not _is_label(t):
+            return t
+    return idea["topic"]
+
+
 def _cue(idea: dict) -> str:
+    """What to explain, named in full (never a cut fragment with "…")."""
     if idea.get("terms"):
         return f"{', '.join(idea['terms'][:2])} ({idea['topic']})"
-    return f"this point about {idea['topic']}: {' '.join(idea['label'].split()[:5])} …"
+    lab = re.sub(r"\*\*|`", "", idea["label"]).strip()
+    m = re.match(r"(.{3,80}?)\s+(?:is|are|means|gives|returns|=)\s", lab)
+    if m and not _is_label(m.group(1)):
+        return f"{m.group(1).strip()} ({idea['topic']})"
+    return f"the main point of {idea['topic']} in your note"
 
 
 # ---------------------------------------------------------------- 2. generated packs

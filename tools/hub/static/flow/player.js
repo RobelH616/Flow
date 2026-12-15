@@ -476,7 +476,7 @@ export function createPlayer(root, shell) {
     const act = document.createElement("div");
     act.className = "fl-actions";
     const canFix = c.engine === "study" || P.engine === "study" || studyOn();
-    act.innerHTML = `<button class="fl-btn primary">Next <kbd>Enter</kbd></button>` + (canFix && c.card_id ? `
+    act.innerHTML = `<button class="fl-btn primary">${fb.blanks ? "Continue" : "Next"} <kbd>Enter</kbd></button>` + (canFix && c.card_id ? `
       <button class="fl-btn" data-fix="undo" title="Take this answer back (a misclick)">Undo <kbd>U</kbd></button>` +
       (!fb.correct && !fb.overridden ? `<button class="fl-btn" data-fix="right" title="The marker got it wrong">I was right <kbd>I</kbd></button>` : "") : "");
     card.appendChild(act);
@@ -512,6 +512,8 @@ export function createPlayer(root, shell) {
     if (fb.feedback) parts.push(fb.feedback);
     if (!fb.correct && fb.diagnosis && !/^[a-z0-9-]+$/.test(fb.diagnosis)) parts.push(`**What went wrong:** ${fb.diagnosis}`);
     else if (!fb.correct && fb.diagnosis) parts.push(`**Misconception:** ${fb.diagnosis.replace(/-/g, " ")}`);
+    const wrongBlanks = (fb.blanks || []).filter((b) => !b.ok);
+    if (wrongBlanks.length) parts.push(wrongBlanks.map((b) => `- **Blank ${b.n}:** you wrote ${b.given ? `“${b.given.replace(/[*_`]/g, "\\$&")}”` : "nothing"} → **${b.key}**`).join("\n"));
     if (fb.expected && !fb.correct) parts.push(fb.expected.length > 320   // long: 4 lines, then "Show full answer" (Space)
       ? `<div class="fl-exp">\n\n**Expected:** ${fb.expected}\n\n</div><button class="fl-btn fl-expmore" data-expmore>Show full answer <kbd>Space</kbd></button>`
       : `**Expected:** ${fb.expected}`);
@@ -534,7 +536,7 @@ export function createPlayer(root, shell) {
   async function trayWait(cardId, c) {
     const d = document.createElement("details");
     d.className = "fl-mark fl-wait";
-    d.innerHTML = `<summary>Marking: ${esc(c.prompt.length > 70 ? c.prompt.slice(0, 70).replace(/\s+\S*$/, "") + "…" : c.prompt)}</summary>`;
+    d.innerHTML = `<summary>Marking: ${esc(c.prompt)}</summary>`;
     tray.prepend(d);
     for (let k = 0; k < 90; k++) {
       await sleep(k < 10 ? 1500 : 3000);
@@ -544,7 +546,7 @@ export function createPlayer(root, shell) {
       if (r.status === "error") { d.className = "fl-mark fl-bad"; d.querySelector("summary").textContent = "Couldn't mark it: it'll be asked again."; return; }
       if (r.status === "unknown") { d.remove(); return; }
       d.className = "fl-mark " + (r.correct ? "fl-good" : "fl-bad");
-      d.querySelector("summary").textContent = `${r.correct ? "✓" : r.score === 1 ? "◐" : "✗"} ${c.prompt.length > 80 ? c.prompt.slice(0, 80).replace(/\s+\S*$/, "") + "…" : c.prompt}`;
+      d.querySelector("summary").textContent = `${r.correct ? "✓" : r.score === 1 ? "◐" : "✗"} ${c.prompt}`;
       const body = document.createElement("div");
       d.appendChild(body);
       renderMd(feedbackMd(r), body);
@@ -816,11 +818,11 @@ export function createPlayer(root, shell) {
     ta.focus();
   }
   function drawRecall(el, c) {   // light retrieval: an ungraded gap, tap to reveal; nothing is recorded
-    const parts = String(c.text || "").split(/(\{\{\d+\}\})/);
     el.innerHTML = kindLine("Quick recall", `<span class="pill">${esc(c.topic || "")}</span><span class="fl-hint">not marked</span>`)
-      + `<div class="fl-body fl-cloze">${parts.map((x) => { const m = x.match(/^\{\{(\d+)\}\}$/); return m ? `<button class="fl-reveal" data-i="${+m[1] - 1}">tap to reveal</button>` : esc(x); }).join("")}</div>
+      + `<div class="fl-body fl-cloze"></div>
       <div class="fl-actions"><button class="fl-btn primary">Continue <kbd>Enter</kbd></button></div>`;
-    el.querySelectorAll(".fl-reveal").forEach((b) => (b.onclick = () => { b.textContent = (c.blanks?.[+b.dataset.i] || [""])[0]; b.classList.add("on"); }));
+    window.renderBlanks(c.text, el.querySelector(".fl-cloze"), (i) => `<button class="fl-reveal" data-i="${i}">tap to reveal</button>`);
+    el.querySelectorAll(".fl-reveal").forEach((b) => (b.onclick = () => { renderMd((c.blanks?.[+b.dataset.i] || [""])[0], b); b.querySelectorAll("p").forEach((p) => (p.style.display = "inline")); b.classList.add("on"); }));
     const go = () => { P.enter = null; safeShow(() => post("/api/flow/study/advance", { card_id: "" })); };
     el.querySelector(".fl-btn.primary").onclick = go; P.enter = go;
   }

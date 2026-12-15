@@ -380,9 +380,12 @@ def _skim(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, scope) -> dict
         return None
     if _quiz_runs(vault, entry) and not ts.get("quiz_done"):
         return None
-    idea = next((i for i in entry["deferred_ideas"] if not _was_taught(st["ideas"].get(i["id"]))), None)
+    seen = _seen(st, s)
+    idea = next((i for i in entry["deferred_ideas"] if not _was_taught(st["ideas"].get(i["id"]))
+                 and i["id"] not in seen["ids"] and _textkey(i["label"]) not in seen["text"]), None)
     if not idea:
         return None
+    _mark_seen(s, idea)   # shown once per sitting, even if its Enter never arrives (expired card, a restart)
     v4 = explain.load_idea(vault, m, entry, idea["id"])   # the AI claim if it already exists; never requested for a skim
     tag = f"[from your note: {Path(entry['note']).stem}]"
     if v4 and v4.get("chunks"):
@@ -401,6 +404,26 @@ def _skim(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, scope) -> dict
         "parts": parts, "deeper": [], "fast": True, "skim": True, "known": False, "dwell_s": round(min(3.0, len(text.split()) / 450 * 60), 1),
         "gen": {"status": "ready"}, "label": idea["label"], "reteach": False, "mode": "learn", "tailored": None, "for_you": False,
         "fallback": False, "section_label": f"Skim {done + 1}/{len(entry['deferred_ideas'])} · lower weight, claim only"}
+
+
+def _textkey(label: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(label or "").lower()).strip()[:120]
+
+
+def _seen(st: dict, s: dict) -> dict:
+    """Ideas already shown or taught in this sitting (today): by id, and by wording (two ids, same sentence)."""
+    day = s.get("day", "")
+    ids = set(s.get("shown_ideas") or [])
+    for iid, r in st["ideas"].items():
+        if str(r.get("taught") or "")[:10] == day or str(r.get("last_taught") or "")[:10] == day:
+            ids.add(iid)
+    text = set(s.get("shown_text") or [])
+    return {"ids": ids, "text": text}
+
+
+def _mark_seen(s: dict, idea: dict):
+    s.setdefault("shown_ideas", []).append(idea["id"])
+    s.setdefault("shown_text", []).append(_textkey(idea["label"]))
 
 
 def _was_taught(rec: dict | None) -> bool:
@@ -505,8 +528,9 @@ def _recall_card(vault: Path, st: dict, s: dict, iid: str, m: str) -> dict | Non
     idea = _idea(entry, iid) if entry else None
     ex = (explain.load_idea(vault, m, entry, iid) or {}) if entry else {}
     ck = next(iter(ex.get("checks") or []), None)
-    if not (idea and ck):
+    if not (idea and ck) or iid in s.setdefault("recalled", []):   # one recap per idea per sitting
         return None
+    s["recalled"].append(iid)
     return _head(vault, m, entry["topic"], entry, st) | {
         "kind": "recall", "engine": "study", "iid": iid, "text": ck["text"], "blanks": ck["blanks"], "tag": ck.get("tag", ""),
         "label": idea["label"]}
@@ -1580,6 +1604,9 @@ def answer(vault: Path, card_id: str, p: dict, given, seconds=None, confidence: 
         session.PENDING.pop(card_id, None)
         return {"feedback": fb, "next": next_card(vault, "")}
 
+    if p.get("type") == "cloze" and not p.get("expected"):   # the key (server-side only) for the log and the feedback
+        p["expected"] = session.answers.expected_text(p)
+
     def work():
         try:
             g = session._mark(p, given, fast=True)
@@ -1603,7 +1630,9 @@ def answer(vault: Path, card_id: str, p: dict, given, seconds=None, confidence: 
         rec = record.written(vault, m, p, given, g, mode, asked, confidence, seconds, p.get("retest_of", ""),
                              log_row=role not in ("relearn", "review"), add_mistake=add_mistake,
                              retest_session=bool(p.get("retest_session")))
-        fb = {"status": "done", "correct": correct, "score": g["score"], "of": g["of"], "expected": p.get("expected", ""),
+        fb = {"status": "done", "correct": correct, "score": g["score"], "of": g["of"],
+              "expected": p.get("expected", "") or (session.answers.expected_text(p) if p.get("type") == "cloze" else ""),
+              "blanks": g.get("blanks"),
               "feedback": g["feedback"], "missing": g["missing"], "diagnosis": g.get("misconception", ""),
               "mistake": (rec["mistake"] or {}).get("id", "")}
         if role in ("relearn", "review"):

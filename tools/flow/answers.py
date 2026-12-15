@@ -39,14 +39,42 @@ def norm(s: str) -> str:
 
 
 # ---------------------------------------------------------------- cloze
+SYNONYMS = [{"valid", "tautology", "a tautology", "tautological"},
+            {"unsatisfiable", "contradiction", "a contradiction", "inconsistent", "contradictory"},
+            {"satisfiable", "consistent"}, {"contingent", "contingency", "a contingency"}]
+
+
+def _typo1(a: str, b: str) -> bool:
+    """One letter different (substituted, added or dropped), for words of 5+ letters: 'avaluable' = 'evaluable'."""
+    if min(len(a), len(b)) < 5 or abs(len(a) - len(b)) > 1 or a == b:
+        return a == b
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b)) == 1
+    s, t = (a, b) if len(a) < len(b) else (b, a)
+    return any(t[:i] + t[i + 1:] == s for i in range(len(t)))
+
+
+def blank_ok(given: str, alts: list[str]) -> bool:
+    g = norm(given)
+    keys = {norm(a) for a in alts}
+    for grp in SYNONYMS:
+        if keys & grp:
+            keys |= grp
+    return g in keys or any(_typo1(g, k) for k in keys)
+
+
 def cloze(card: dict, answer) -> dict:
     given = answer if isinstance(answer, list) else str(answer or "").split("\n")
     keys = card["blanks"]
-    ok = [i < len(given) and norm(given[i]) in {norm(a) for a in alts} for i, alts in enumerate(keys)]
+    ok = [i < len(given) and blank_ok(given[i], alts) for i, alts in enumerate(keys)]
     n = sum(ok)
     wrong = [f"blank {i + 1}: {keys[i][0]}" for i, o in enumerate(ok) if not o]
     score = 2 if n == len(keys) else 1 if n else 0
-    return _g(score, f"{n}/{len(keys)} blanks right.", "; ".join(wrong))
+    g = _g(score, f"{n}/{len(keys)} blanks right.", "; ".join(wrong))
+    # the key goes back only now, after marking: every blank, yours beside it
+    g["blanks"] = [{"n": i + 1, "given": given[i] if i < len(given) else "", "key": alts[0], "ok": o}
+                   for i, (alts, o) in enumerate(zip(keys, ok))]
+    return g
 
 
 def cloze_expected(card: dict) -> str:
