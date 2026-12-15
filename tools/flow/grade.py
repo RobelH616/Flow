@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-from . import spend
+from . import spend, usage_guard
 
 CLAUDE = shutil.which("claude") or "claude"
 QUICK = os.environ.get("FLOW_GRADE_MODEL", "haiku")
@@ -50,7 +50,11 @@ BLANK = re.compile(r"^\s*(|\?+|idk|i don'?t know|dunno|no idea|not sure|pass|ski
 def claude_json(system: str, prompt: str, schema: dict, model: str, timeout: int = 120, effort: str = "") -> dict:
     if os.environ.get("PYTEST_CURRENT_TEST"):
         raise RuntimeError("not run in tests")
-    if spend.capped():
+    if usage_guard.VAULT:   # the one gate in front of every Claude call (marking is always a card you are on)
+        ok, why = usage_guard.allow(usage_guard.VAULT, "fg", 0)
+        if not ok:
+            raise RuntimeError(why)
+    elif spend.capped():
         raise RuntimeError("Daily AI budget reached")
     cmd = [CLAUDE, "-p", "--model", model] + (["--effort", effort] if effort else []) + ["--output-format", "json", "--json-schema", json.dumps(schema),
            "--system-prompt", system, "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
@@ -59,6 +63,8 @@ def claude_json(system: str, prompt: str, schema: dict, model: str, timeout: int
                        timeout=timeout, cwd=tempfile.gettempdir())   # outside the vault: no CLAUDE.md, no skills
     out = json.loads(r.stdout)
     spend.add(out.get("total_cost_usd"), "mark")
+    if usage_guard.VAULT:
+        usage_guard.record(usage_guard.VAULT, "mark", model or "", out.get("total_cost_usd"), "fg")
     if out.get("is_error"):
         raise RuntimeError((out.get("result") or "Claude error")[:300])
     data = out.get("structured_output")
@@ -77,7 +83,11 @@ def grade_drawing(card: dict, png: str, model: str | None = None) -> dict:
     """Mark a whiteboard answer: one call that may only Read files in the drawing's own folder."""
     if os.environ.get("PYTEST_CURRENT_TEST"):
         raise RuntimeError("not run in tests")
-    if spend.capped():
+    if usage_guard.VAULT:   # the one gate in front of every Claude call (marking is always a card you are on)
+        ok, why = usage_guard.allow(usage_guard.VAULT, "fg", 0)
+        if not ok:
+            raise RuntimeError(why)
+    elif spend.capped():
         raise RuntimeError("Daily AI budget reached")
     folder = os.path.dirname(png)
     cmd = [CLAUDE, "-p", "--model", model or DECIDER, "--output-format", "json", "--json-schema", json.dumps(SCHEMA),
@@ -88,6 +98,8 @@ def grade_drawing(card: dict, png: str, model: str | None = None) -> dict:
                        timeout=180, cwd=folder)
     out = json.loads(r.stdout)
     spend.add(out.get("total_cost_usd"), "mark")
+    if usage_guard.VAULT:
+        usage_guard.record(usage_guard.VAULT, "mark", model or "", out.get("total_cost_usd"), "fg")
     if out.get("is_error"):
         raise RuntimeError((out.get("result") or "Claude error")[:300])
     best = out.get("structured_output") or json.loads(re.search(r"\{.*\}", out.get("result", ""), re.S).group(0))

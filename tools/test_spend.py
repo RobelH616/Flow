@@ -40,7 +40,7 @@ def test_idle_10_min_or_hidden_starts_no_claude_job(tmp_path, monkeypatch):
 def test_generation_only_targets_current_and_next_topic(tmp_path, monkeypatch):
     v = vault(tmp_path)
     asked = []
-    monkeypatch.setattr(explain, "request", lambda vv, m, e, prio, first="": asked.append((m, e["topic"], prio)) or "queued")
+    monkeypatch.setattr(explain, "request", lambda vv, m, e, prio, first="", **kw: asked.append((m, e["topic"], prio)) or "queued")
     c = study.next_card(v)
     for _ in range(30):
         if c["kind"] in ("topic-start", "explain"):
@@ -55,7 +55,7 @@ def test_generation_only_targets_current_and_next_topic(tmp_path, monkeypatch):
         assert topic in order
     cur = asked[0][1]
     assert {t for _, t, _ in asked} <= set(order[order.index(cur):order.index(cur) + 2]) | {t for _, t, p in asked if p == 0}
-    assert not explain._budget_ok(v, 2) and not explain._budget_ok(v, 3)   # no P2 prefetch, no overnight backfill
+    assert not explain._budget_ok(v, 2)   # no P2 prefetch (background P3 is the usage guard's call: test_flow_usage_guard)
 
 
 def test_a_one_cent_cap_stops_prefetch_after_one_job(tmp_path, monkeypatch):

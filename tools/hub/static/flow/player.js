@@ -147,6 +147,16 @@ export function createPlayer(root, shell) {
   const plainTex = (t) => String(t ?? "").replace(/\$\$?([^$]+?)\$\$?/g, "$1").replace(/\\([{}])/g, "$1")
     .replace(/\\([A-Za-z]+)/g, (_, w) => TEXSYM[w] ?? w).replace(/\$/g, "").replace(/[{}](?=\w)/g, (m) => m);
 
+  // One short line saying why the explanation isn't here yet; never "still generating" for ever.
+  function fallbackWhy(c) {
+    const g = c.gen || {};
+    if (g.status === "making") return "Writing the explanation now: your note meanwhile, it swaps in by itself.";
+    if (g.status === "queued") return "Explanation queued: your note meanwhile, it swaps in by itself.";
+    if (g.status === "paused") return `${g.why || "Paused: usage guard"}. Showing your note.`;
+    if (g.status === "off") return "AI explanations are off on this hub. Showing your note.";
+    return "No explanation written yet. Showing your note.";
+  }
+
   function kindLine(label, extra = "") {
     return `<div class="fl-kind">${label}${extra}</div>`;
   }
@@ -660,7 +670,7 @@ export function createPlayer(root, shell) {
       + `<div class="fl-chunkdots">${dots}</div><div class="fl-vers" hidden></div><div class="fl-body fl-explain"></div><div class="fl-tag"></div>
       ${c.fast ? `<div class="fl-deeper" hidden></div>` : ""}
       <div class="fl-vwait" hidden><span class="fl-pulse">writing…</span></div>
-      ${c.fallback && c.ai?.capped ? `<div class="fl-fallback">Daily AI budget reached: mark yourself / showing your notes</div>` : c.fallback ? `<div class="fl-fallback">AI explanation still generating, showing your note for now. <button class="fl-btn" data-g="explain">Explain this properly <kbd>E</kbd></button> <span class="fl-hint fl-fbstate"></span></div>` : ""}
+      ${c.fallback && c.ai?.capped ? `<div class="fl-fallback">Paused: daily AI cap reached. Showing your note.</div>` : c.fallback ? `<div class="fl-fallback"><span class="fl-fbwhy">${esc(fallbackWhy(c))}</span> <button class="fl-btn" data-g="explain">Explain this properly <kbd>E</kbd></button> <span class="fl-hint fl-fbstate"></span></div>` : ""}
       <div class="fl-gotit" hidden>Got it? <button class="fl-btn" data-g="y">Yes <kbd>Y</kbd></button><button class="fl-btn" data-g="s">Not yet, simpler <kbd>S</kbd></button></div>
       <div class="fl-actions"><button class="fl-btn" data-go="back">← Back</button><button class="fl-btn primary"><i class="fl-dwell"></i>Continue <kbd>Enter</kbd></button>
       ${c.fast ? `<span class="fl-hint fl-vkeys">${c.known ? "You know this, " : ""}<kbd>S</kbd> more · <kbd>Shift</kbd>+<kbd>S</kbd> simpler · <kbd>E</kbd> example · <kbd>W</kbd> why · <kbd>T</kbd> read aloud</span>`
@@ -743,6 +753,32 @@ export function createPlayer(root, shell) {
       }
     };
     if (c.fallback && !c.ai?.capped) el.querySelector('[data-g="explain"]').onclick = explainNow;
+    if (c.fallback && !c.ai?.capped && !["off", "paused"].includes(c.gen?.status)) {   // the explanation arrives while you're here: swap it in
+      (async () => {
+        for (let tries = 0; P.card === c && tries < 150; tries++) {
+          await sleep(tries < 5 ? 2500 : 5000);
+          if (P.card !== c) return;
+          let r;
+          try { r = await post("/api/flow/study/explain-now", { peek: true }); } catch (e) { continue; }
+          if (P.card !== c) return;
+          const why = el.querySelector(".fl-fbwhy");
+          if (r.status === "ready") {
+            const y = window.scrollY, box = document.querySelector(".fl-card") || el;
+            const top = box.scrollTop;
+            const go = await post("/api/flow/study/explain-now", {});
+            if (P.card !== c) return;
+            if (go.status === "ready" && go.card) {
+              await show(go.card);
+              window.scrollTo(0, y); box.scrollTop = top;
+              window.toast?.("Explanation ready", 2500);
+            }
+            return;
+          }
+          if (r.status === "paused" && why) { why.textContent = `${r.why || "Paused: usage guard"}. Showing your note.`; return; }
+          if (why && (r.status === "making" || r.status === "queued")) why.textContent = fallbackWhy({ gen: r });
+        }
+      })();
+    }
     const showDeeper = () => {   // S on a fast card: the why / trap / how it's examined, in place
       const box = el.querySelector(".fl-deeper");
       if (!box || !(c.deeper || []).length) { if (box) { box.hidden = false; box.textContent = "Nothing deeper for this idea yet."; } return; }

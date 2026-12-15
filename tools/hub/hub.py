@@ -4890,7 +4890,20 @@ def api_flow_study_skip_card():
 @app.post("/api/flow/study/explain-now")
 def api_flow_study_explain_now():
     from flow import study
-    return jsonify(study.explain_now(VAULT))
+    return jsonify(study.explain_now(VAULT, peek=bool((request.get_json(silent=True) or {}).get("peek"))))
+
+
+@app.get("/api/flow/ai/usage")
+def api_flow_ai_usage():
+    from flow import usage_guard
+    return jsonify(usage_guard.status(VAULT))
+
+
+@app.post("/api/flow/ai/pause")
+def api_flow_ai_pause():
+    from flow import usage_guard
+    usage_guard.set_paused(VAULT, bool((request.get_json(silent=True) or {}).get("paused")))
+    return jsonify(usage_guard.status(VAULT))
 
 
 @app.post("/api/flow/study/skip")
@@ -5059,6 +5072,9 @@ if __name__ == "__main__":
     try:   # Flow's AI spend is counted against cram.json study.ai_daily_cap_usd. No backfill / sweep loops (2026-12-12:
         from flow import spend as _sp   # they spent the weekly usage overnight): explanations are made only while studying
         _sp.VAULT = VAULT
+        from flow import usage_guard as _ug, explain as _fx2   # every Claude call goes through the guard; background is slow + capped
+        _ug.VAULT = VAULT
+        threading.Thread(target=_fx2.bg_loop, args=(VAULT,), daemon=True).start()
     except Exception as e:
         print("spend:", e)
     from waitress import serve

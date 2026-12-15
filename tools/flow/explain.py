@@ -29,7 +29,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import cards, grade, spend
+from . import cards, grade, spend, usage_guard
 
 VERSION = 4
 MODEL = os.environ.get("FLOW_EXPLAIN_MODEL", "sonnet")
@@ -234,13 +234,24 @@ def _context(vault: Path, module: str, entry: dict, search=None) -> tuple[list[d
     return hits, note
 
 
+_ctx = threading.local()   # per worker thread: role (fg|bg), prio, model, awake
+
+
 def stream_claude(system: str, prompt: str, timeout: int = 600, model: str = "", effort: str = ""):
     """Yield text deltas from `claude -p` as they arrive; the last item is the result dict (cost, usage)."""
     if os.environ.get("PYTEST_CURRENT_TEST"):
         raise RuntimeError("not run in tests")
-    if spend.capped():
+    role = getattr(_ctx, "role", "fg")
+    vault = usage_guard.VAULT
+    if vault:   # the one gate in front of every Claude call
+        ok, why = usage_guard.allow(vault, role, getattr(_ctx, "prio", 0), awake=getattr(_ctx, "awake", True))
+        if not ok:
+            usage_guard.log(vault, f"skipped {role} call: {why}")
+            raise RuntimeError(why)
+    elif spend.capped():
         raise RuntimeError("Daily AI budget reached")
-    cmd = [grade.CLAUDE, "-p", "--model", model or MODEL, "--effort", effort or EFFORT, "--output-format", "stream-json", "--verbose",
+    model = model or getattr(_ctx, "model", "") or MODEL
+    cmd = [grade.CLAUDE, "-p", "--model", model, "--effort", effort or EFFORT, "--output-format", "stream-json", "--verbose",
            "--include-partial-messages", "--system-prompt", system, "--tools", "", "--strict-mcp-config",
            "--disable-slash-commands", "--no-session-persistence"]
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
@@ -260,8 +271,11 @@ def stream_claude(system: str, prompt: str, timeout: int = 600, model: str = "",
                 if d.get("type") == "text_delta":
                     yield d.get("text", "")
             elif ev.get("type") == "result":
+                if vault:
+                    usage_guard.record(vault, getattr(_ctx, "kind", "explain"), model, ev.get("total_cost_usd"), role)
                 yield ev
-            elif "rate_limit" in str(ev.get("type", "")):   # your plan's usage: the overnight backfill backs off on it
+            elif "rate_limit" in str(ev.get("type", "")):   # your plan's usage: the guard switches background off on a warning
+                usage_guard.observe(ev, vault)
                 _rate(ev)
     finally:
         killer.cancel()
@@ -333,7 +347,7 @@ _lock = threading.RLock()
 _active: dict[str, float] = {}   # "module|topic|part" -> started
 _calls: list[float] = []
 _workers: list[threading.Thread] = []
-WORKERS = 2
+WORKERS = 1   # one Claude job at a time, in the order you'll meet the ideas
 FIRST = 2   # a topic's first call writes only its first 2 ideas (fast); the rest + key words run alongside it
 RUNNER = None   # tests: a fake stream
 SEARCH = None
@@ -372,22 +386,33 @@ def _busy(tkey: str) -> bool:
     return any(k.startswith(tkey + "|") for k in _active) or any(item[4] == tkey for item in _q)
 
 
-def request(vault: Path, module: str, entry: dict, prio: int, first: str = "") -> str:
+WHY: dict[str, str] = {}   # topic key -> why generation was skipped (shown on the card, never "still generating" for ever)
+
+
+def request(vault: Path, module: str, entry: dict, prio: int, first: str = "", limit: int = 0, ids: list[str] | None = None) -> str:
     """Queue the topic's missing explanations ('ready' | 'making' | 'queued' | 'off')."""
     todo = missing(vault, module, entry)
     if not todo:
         return "ready"
     if off():
         return "off"
-    if spend.capped(vault) or (prio >= 1 and not spend.prefetch_ok(vault)) or prio >= 2:
-        return "paused"
     tkey = f"{module}|{entry['topic']}"
+    ok, why = usage_guard.allow(vault, "fg", prio)
+    if not ok or prio >= 2:
+        WHY[tkey] = why or "Paused: usage guard"
+        usage_guard.log(vault, f"skipped P{int(prio)} {tkey}: {WHY[tkey]}")
+        return "paused"
+    WHY.pop(tkey, None)
+    if ids:
+        todo = [i for i in ids if i in todo]
+    if first in todo:
+        todo.remove(first)
+        todo.insert(0, first)
+    if limit:
+        todo = todo[:limit]
     with _lock:
         if any(k.startswith(tkey + "|") for k in _active):
             return "making"
-        if first in todo:
-            todo.remove(first)
-            todo.insert(0, first)
         queued = [k for k, item in enumerate(_q) if item[4] == tkey]
         if queued:
             for k in queued:
@@ -397,6 +422,7 @@ def request(vault: Path, module: str, entry: dict, prio: int, first: str = "") -
             return "queued"
         need_topic = load_topic(vault, module, entry) is None
         parts = [todo[:FIRST], todo[FIRST:]] if len(todo) > FIRST else [todo]
+        parts = [x for x in parts if x]
         for n, ids in enumerate(parts):
             for k in range(0, len(ids), PART):
                 chunk = ids[k:k + PART]
@@ -417,6 +443,8 @@ def status(vault: Path, module: str, entry: dict, iid: str) -> dict:
             return {"status": "making", "since": round(time.time() - min(act), 1)}
         if any(item[4] == tkey for item in _q):
             return {"status": "queued"}
+    if WHY.get(tkey):
+        return {"status": "paused", "why": WHY[tkey]}
     return {"status": "off" if off() else "none"}
 
 
@@ -499,18 +527,14 @@ def kick():
 def _budget_ok(vault: Path, prio: float) -> bool:
     if rejected() or spend.capped(vault):
         return False
-    if prio >= 2:   # no next-but-one topics, no overnight backfill (spend only on what's about to be used)
+    if 2 <= prio < 3:   # no next-but-one topics (spend only on what's about to be used)
         return False
-    if prio >= 1 and (warned() or not spend.prefetch_ok(vault)):
+    if prio >= 1 and prio < 3 and (warned() or not spend.prefetch_ok(vault)):
         return False
     lim = _limits(vault)
     now = time.time()
-    if prio >= 3:   # overnight backfill
-        day = sum(1 for c in _calls if now - c < 86400)
-        hour = sum(1 for c in _calls if now - c < 3600)
-        known = any(r.get("utilization") is not None and time.time() - r.get("at", 0) < 6 * 3600 for r in RATE.values())
-        cap = lim["gen_per_hour"] / 2 if known else lim["gen_per_hour"] / 4   # usage unknown: go gently
-        return night() and usage_ok_for_backfill() and day < lim["gen_per_day"] and hour < cap
+    if prio >= 3:   # background: the usage guard decides (caps, night pause, warnings, battery, 1 job / 3 min)
+        return usage_guard.allow(vault, "bg")[0]
     hour = sum(1 for c in _calls if now - c < 3600)
     day = sum(1 for c in _calls if now - c < 86400)
     if day >= lim["gen_per_day"]:
@@ -529,15 +553,20 @@ def _run():
                 return
             item = heapq.heappop(_q)
             prio, _, vault, jkey, tkey, module, entry, ids, with_topic = item
-            if not spend.present():   # nobody at a card for 10 min, or the tab is hidden: wait (kick() resumes)
+            bg = prio >= 3
+            if bg == spend.present():   # a card job waits for you to be studying; a background job waits for you NOT to be
                 heapq.heappush(_q, item)
                 return
             if not _budget_ok(vault, prio):
-                _log(vault, f"budget: skipped P{int(prio)} {tkey}")
+                _log(vault, f"budget: skipped P{int(prio)} {tkey}: {usage_guard.allow(vault, 'bg' if bg else 'fg', prio)[1] or 'budget'}")
+                WHY[tkey] = usage_guard.allow(vault, "bg" if bg else "fg", prio)[1] or "Paused: usage guard"
                 continue
+            if bg:
+                usage_guard.start_bg(vault)
             _active[jkey] = time.time()
             _calls.append(time.time())
             del _calls[:-1000]
+        _ctx.role, _ctx.prio, _ctx.model = ("bg" if bg else "fg"), prio, _BGMODEL.pop(jkey, "")
         try:
             st = generate(vault, module, entry, ids, with_topic=with_topic, runner=RUNNER, search=SEARCH)
             spend.add(st.get("cost"), "explain", vault)
@@ -546,9 +575,68 @@ def _run():
                         f"cache read {st['cache_read']}, in {st['input']}, out {st['output']}")
         except Exception as e:   # Study falls back to the note; the next request retries
             _log(vault, f"P{int(prio)} {tkey}: failed: {str(e)[:200]}")
+            WHY[tkey] = str(e)[:120] if str(e).startswith(("Paused", "Waiting")) else "Couldn't write it just now; will retry"
         finally:
             with _lock:
                 _active.pop(jkey, None)
+
+
+_BGMODEL: dict[str, str] = {}
+
+
+def plan_order(vault: Path) -> list[tuple[str, dict]]:
+    """Upcoming topics in plan order: Mathematics A, then IFP Haskell (F lectures), then IFP C."""
+    from . import ideas
+    out = []
+    for m in ("Mathematics A", "Imperative and Functional Programming"):
+        es = list(ideas.module_ideas(vault, m))
+        if m.startswith("Imperative"):
+            es.sort(key=lambda e: 0 if str(e.get("lecture", "")).lstrip().upper().startswith("F") else 1)
+        out += [(m, e) for e in es]
+    return out
+
+
+def request_bg(vault: Path) -> str:
+    """Queue ONE background job: the next few missing ideas of the first topic in plan order that still has any."""
+    for m, e in plan_order(vault):
+        todo = missing(vault, m, e)
+        tkey = f"{m}|{e['topic']}"
+        if not todo or _busy(tkey):
+            continue
+        ids = todo[:5]
+        low = e.get("band") == "low" or all(i.get("nonexam") for i in e["ideas"] if i["id"] in ids)
+        with _lock:
+            jkey = f"{tkey}|bg{next(_seq)}"
+            _BGMODEL[jkey] = "haiku" if low else "sonnet"
+            heapq.heappush(_q, (3, next(_seq), vault, jkey, tkey, m, e, ids, load_topic(vault, m, e) is None))
+            _start()
+        return tkey
+    return ""
+
+
+def bg_loop(vault: Path, every: int = 30):
+    """Started with the hub. Nothing runs while you're studying; one job at most every 3 min when you're not, and only
+    while the usage guard allows it. Every skip reason goes to explain.log (once per change)."""
+    global VAULT_FOR_LOG
+    VAULT_FOR_LOG = vault
+    usage_guard.VAULT = vault
+    last = ""
+    while True:
+        try:
+            awake = usage_guard.tick(vault, every)
+            if not off() and not spend.present() and not _q and not _active:
+                ok, why = usage_guard.allow(vault, "bg", awake=awake)
+                if ok:
+                    t = request_bg(vault)
+                    why = f"queued background job for {t}" if t else "nothing left to write"
+                    if t:
+                        usage_guard.log(vault, why)
+                if (why or "") != last and not ok:
+                    usage_guard.log(vault, f"background idle: {why}")
+                last = why if not ok else ""
+        except Exception as e:
+            print("flow: bg:", e)
+        time.sleep(every)
 
 
 def backfill(vault: Path, days: int = 10) -> int:

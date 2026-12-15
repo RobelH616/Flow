@@ -197,6 +197,8 @@ export async function mountFlow(view) {
     <label><input type="checkbox" data-s="nowait"> Don't wait for written marks (move on; the mark shows in the tray)</label>
     <div class="fl-stopnew"><b>Stop new learning</b> (date and time, or Off; empty = the night before the exam)</div>
     <p class="fl-tag">Press <kbd>?</kbd> for every key.</p>
+    <h3>AI usage</h3><div class="fl-aiuse fl-hint">Loading…</div>
+    <label><input type="checkbox" data-s="bgpause"> Pause background generation now</label>
     <h3>This topic</h3><ul class="fl-cov"></ul>
     <h3>Materials and exams</h3>
     <div class="fl-actions"><button class="fl-btn" data-open="materials">Course material and jobs</button><button class="fl-btn" data-open="exam">Exam: personal mocks</button></div>
@@ -213,6 +215,14 @@ export async function mountFlow(view) {
       drawer.querySelector(".fl-ttsv").textContent = (localStorage.getItem("flow-tts-rate") || "1") + "×";
       drawer.querySelector('[data-s="ttsnext"]').checked = localStorage.getItem("flow-tts-next") === "1";
       drawer.querySelector('[data-s="nowait"]').checked = localStorage.getItem("flow-nowait") === "1";
+      const paintUse = (u) => {
+        drawer.querySelector('[data-s="bgpause"]').checked = !!u.paused;
+        drawer.querySelector(".fl-aiuse").innerHTML = `Today <b>$${u.today_usd}</b> of $${u.cap} (studying $${u.today_fg}, background $${u.today_bg})<br>
+          This 5-hour window <b>$${u.window_usd}</b> (background $${u.window_bg} of $${u.limits.bg_window_usd})<br>
+          Last rate-limit status: <b>${esc(u.rate)}</b><br>Background: <b>${u.paused ? "paused by you" : u.bg_running ? "running" : "paused"}</b>${u.bg_running && !u.paused ? "" : ` (${esc(u.bg_why)})`}`;
+      };
+      window.api("/api/flow/ai/usage").then(paintUse).catch(() => {});
+      drawer.querySelector('[data-s="bgpause"]').onchange = (e) => window.api("/api/flow/ai/pause", { paused: e.target.checked }).then(paintUse).catch(() => {});
       window.api("/api/flow/study/plan").then((p) => {
         const box = drawer.querySelector(".fl-stopnew");
         box.querySelectorAll("label").forEach((x) => x.remove());

@@ -173,7 +173,7 @@ def test_cloze_in_a_quiz_reads_fill_the_gap(tmp_path, monkeypatch):
            "prompt": "Fill in the gap: from what you just read.", "idea": e["ideas"][0]["id"], "topic": A}
     monkeypatch.setattr(study.cards, "checks_for", lambda *a, **k: [gap])
     c = study._quiz_check(v, M, e, e["ideas"][0], [], [], [])
-    assert c["prompt"] == "Fill the gap."
+    assert c["prompt"].endswith(": fill the gap.") and A in c["prompt"] or c["prompt"] == "Fill the gap."
 
 
 def test_quiz_miss_reteaches_then_asks_a_different_question(tmp_path, monkeypatch):

@@ -185,6 +185,43 @@ def dots(entry: dict | None, st: dict) -> list[dict]:
     return rows
 
 
+def note_span(idea: dict, note_text: str) -> str:
+    """The idea's own text from the concept note (its whole span, with the maths lines after it), never an empty card.
+    No span found: the idea's summary plus the matching '## Explanation' bullet."""
+    from . import selfcontained
+    lines = note_text.splitlines()
+    key = re.sub(r"[`*#\s]+", " ", re.sub(r"^Worked example:\s*", "", idea.get("label", ""))).strip()[:40].lower()
+    at = next((k for k, l in enumerate(lines) if key and re.sub(r"[`*#\s]+", " ", l).strip().lstrip("-+ ").lower().startswith(key)), -1)
+    if at >= 0:
+        block = [lines[at]]
+        for l in lines[at + 1:]:
+            if not l.strip() or l.startswith("#") or re.match(r"\s*[-*+]\s", l) and not l.startswith(" "):
+                break
+            block.append(l)
+        txt = "\n".join(block).strip()
+        if len(txt) >= 2:
+            return txt
+    summ = selfcontained.summary_of(idea, note_text) or idea.get("label", "")
+    mm = re.search(r"^##\s*Explanation\s*$(.*?)(?=^##\s|\Z)", note_text, re.M | re.S | re.I)
+    bullets = [x.strip() for x in re.split(r"\n(?=[-*] )", mm.group(1)) if x.strip()] if mm else []
+    best = sorted(bullets, key=lambda x: -cards._overlap(idea, x))[:1]
+    return summ + ("\n\n" + best[0] if best and cards._overlap(idea, best[0]) > 0 and best[0] not in summ else "")
+
+
+def prefetch(vault: Path, m: str, entry: dict, idea: dict):
+    """While you study: the next 6 ideas of this topic and the first 3 of the next topic, one job at a time, in the
+    order you'll meet them (the usage guard decides whether they may run)."""
+    ids = [i["id"] for i in entry["ideas"]]
+    k = ids.index(idea["id"]) if idea["id"] in ids else 0
+    explain.request(vault, m, entry, 1, limit=6, ids=ids[k + 1:k + 7])
+    if len(ids) - k - 1 < 6:
+        order = [e["topic"] for e in ideas.module_ideas(vault, m)]
+        j = order.index(entry["topic"]) if entry["topic"] in order else -1
+        ne = _entry(vault, m, order[j + 1]) if 0 <= j < len(order) - 1 else None
+        if ne:
+            explain.request(vault, m, ne, 1, limit=3)
+
+
 def chunks_for(vault: Path, m: str, entry: dict, idea: dict) -> tuple[list[dict], dict]:
     """The idea's explanation in chunks: the verified pack's teach lines (one per chunk, its re-teach lines as the
     'full' chunks), else the note itself (the idea, plus matching worked-example / mistake / exam lines)."""
@@ -199,6 +236,13 @@ def chunks_for(vault: Path, m: str, entry: dict, idea: dict) -> tuple[list[dict]
     if gen["status"] == "none" and not explain.rejected() and not spend.capped(vault):
         explain.request(vault, m, entry, 0, idea["id"])
         gen = explain.status(vault, m, entry, idea["id"])
+    if gen["status"] == "none" and not explain.off():
+        ok, why = usage_guard.allow(vault, "fg", 0)
+        gen = dict(gen, status="paused", why=why or "Paused: usage guard")
+    try:
+        prefetch(vault, m, entry, idea)
+    except Exception:
+        pass
     gen = dict(gen, fallback=True)   # what follows is NOT the AI explanation: never cached, swapped once it's written
     p = cards.load_pack(vault, m, entry["topic"], entry["hash"]) or {}
     c = (p.get("ideas") or {}).get(idea["id"]) or {}
@@ -209,11 +253,11 @@ def chunks_for(vault: Path, m: str, entry: dict, idea: dict) -> tuple[list[dict]
         out += [{"k": "reteach", "depth": "full", "text": line, "tag": c.get("tag", "")} for line in (c.get("reteach") or [])]
         return [x | {"fallback": True} for x in out + tips], gen
     tag = f"[from your note: {Path(entry['note']).stem}]"
-    out = [{"k": "claim", "depth": "fast", "text": idea["label"], "tag": tag}]
     try:
         text = (vault / entry["note"]).read_text(encoding="utf-8", errors="replace")
     except OSError:
         text = ""
+    out = [{"k": "claim", "depth": "fast", "text": note_span(idea, text), "tag": tag}]
     for head, k in (("Worked examples?", "example"), ("Common mistakes", "trap"), ("How it'?s examined", "exam")):
         mm = re.search(rf"^##\s*{head}\s*$(.*?)(?=^##\s|\Z)", text, re.M | re.S | re.I)
         if not mm:
@@ -901,12 +945,12 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
             s["opened"].append(key)
             entry = _entry(vault, m, r["topic"])
             if entry:
-                explain.request(vault, m, entry, 0, r["iid"])
-                order = [e["topic"] for e in ideas.module_ideas(vault, m)]   # the NEXT topic in course order: one P1
+                explain.request(vault, m, entry, 0, r["iid"], limit=7)
+                order = [e["topic"] for e in ideas.module_ideas(vault, m)]   # the NEXT topic in course order: its first 3 ideas
                 k = order.index(r["topic"]) if r["topic"] in order else -1
                 ne = _entry(vault, m, order[k + 1]) if 0 <= k < len(order) - 1 else None
                 if ne:
-                    explain.request(vault, m, ne, 1)
+                    explain.request(vault, m, ne, 1, limit=3)
             n_left = sum(1 for i in (entry or {}).get("ideas", []) if (st["ideas"].get(i["id"]) or {}).get("state") not in planner.LEARNED)
             try:   # the note's "In one sentence": the topic's gist, shown first (it isn't an idea of its own)
                 summ = ideas.note_items._section((vault / entry["note"]).read_text(encoding="utf-8", errors="replace"), "In one sentence").strip() if entry else ""
@@ -1514,7 +1558,7 @@ def skip_card(vault: Path, card_id: str) -> dict:
     return next_card(vault, "")
 
 
-def explain_now(vault: Path) -> dict:
+def explain_now(vault: Path, peek: bool = False) -> dict:
     """E on a note-fallback card: write this topic's explanation now (P0, this idea first). When it's ready the idea
     starts again on the real chunks. {status, card?}"""
     with _lock:
@@ -1537,7 +1581,13 @@ def explain_now(vault: Path) -> dict:
         return {"status": "ready", "card": next_card(vault, "")}
     if explain.rejected():
         return {"status": "paused", "error": "AI usage limit reached: it will be written as soon as usage is back."}
-    return {"status": explain.request(vault, cur["module"], entry, 0, cur["iid"])}
+    if peek:   # the card's own poll: report only, never start a job
+        gs = explain.status(vault, cur["module"], entry, cur["iid"])
+        return {"status": gs["status"], "why": gs.get("why", "")}
+    r = explain.request(vault, cur["module"], entry, 0, cur["iid"])
+    if r == "paused":
+        return {"status": "paused", "error": explain.WHY.get(f"{cur['module']}|{cur['topic']}") or "Paused: usage guard"}
+    return {"status": r}
 
 
 def skip(vault: Path, card_id: str) -> dict:
