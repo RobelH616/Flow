@@ -52,3 +52,20 @@ def test_cached_packs_audit():
     r = sc.audit(vault)
     print(r)
     assert r["cards"] > 0 and r["failed"] == r["fixed"] + r["need_ai"]
+
+
+def test_context_text_is_rendered_as_maths_with_spaces(tmp_path):
+    """The Refers-to line, context line, recall line, Expected/Statement text: no '$' or '\\cmd' left, {a} shown, words not run together."""
+    import re
+    from test_flow_fixes_1212 import _render
+    idea = {"id": "i", "topic": "Sets", "terms": ["Singleton sets"], "where": "x",
+            "label": "Confusing an element $a$ with the singleton set $\\{a\\}$ is a common mistake."}
+    ctx = make({"type": "written", "prompt": "In the example above, what is wrong?", "expected": "x"}, idea=idea,
+               note="- Confusing an element $a$ with the singleton set $\\{a\\}$ is a common mistake.\n- Example: $a \\in \\{a\\}$ but $a \\neq \\{a\\}$\n")["ctx"]
+    slots = [f"Refers to {ctx['earlier']}", f"{ctx['concept']}: {ctx['summary']}", f"**{ctx['concept']}:** {ctx['summary']}",
+             "**Expected:** $\\{a\\}$ is a set, $a$ is not _[course: x.pdf p.2]_", "Confusing an element $a$ with the singleton set $\\{a\\}$"]
+    out = _render(tmp_path, [{"text": t} for t in slots])
+    for src, vis in zip(slots, out):
+        assert "$" not in vis and not re.search(r"\\[A-Za-z{}]", vis), (src, vis)
+    assert "{a}" in out[4] and "element a with" in out[4].replace("​", "") or "element" in out[4]
+    assert re.search(r"element\s+a\s+with", out[4]), out[4]

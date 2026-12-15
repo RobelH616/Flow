@@ -124,18 +124,28 @@ export function createPlayer(root, shell) {
     const id = c.iid || c.idea || "";
     const fresh = P.prevIdea !== id; P.prevIdea = id;
     const box = document.createElement("div"); box.className = "fl-ctx";
-    let h = "";
-    if (c.kind === "recall") h += `<div class="fl-ctxname"><b>${esc(x.concept)}</b>: ${esc(x.summary)}</div>`;
-    else if (fresh && x.summary) h += `<div class="fl-ctxsum">${esc(x.concept)}: ${esc(x.summary)}</div>`;
-    if (x.earlier) h += `<div class="fl-earlier"><span class="fl-hint">Refers to</span> ${esc(x.earlier)}</div>`;
+    const add = (cls, md, figure) => {   // every text slot goes through the same maths + markdown renderer as the card body
+      const d = document.createElement("div"); d.className = cls;
+      if (figure) d.innerHTML = figure; else renderMd(md, d);
+      d.querySelectorAll("p").forEach((q) => (q.style.margin = "0"));
+      box.appendChild(d); return d;
+    };
+    if (c.kind === "recall") add("fl-ctxname", `**${x.concept}:** ${x.summary}`);
+    else if (fresh && x.summary) add("fl-ctxsum", `${x.concept}: ${x.summary}`);
+    if (x.earlier) add("fl-earlier", `<span class="fl-hint">Refers to</span> ${x.earlier}`);
     const f = x.figure;
-    if (f && f.png) h += `<details class="fl-fig" open><summary>${esc(f.label)}</summary><img src="${f.png}" alt="${esc(f.label)}" loading="lazy"></details>`;
-    else if (f) h += `<div class="fl-earlier">${esc(f.label)}</div>`;
-    if (!h) return;
-    box.innerHTML = h;
-    box.querySelectorAll(".fl-fig img").forEach((i) => (i.onclick = () => i.classList.toggle("zoom")));
+    if (f && f.png) {
+      const d = add("fl-figbox", "", `<details class="fl-fig" open><summary>${esc(f.label)}</summary><img src="${f.png}" alt="${esc(f.label)}" loading="lazy"></details>`);
+      d.querySelector("img").onclick = (e) => e.target.classList.toggle("zoom");
+    } else if (f) add("fl-earlier", f.label);
+    if (!box.children.length) return;
     const k = el.querySelector(".fl-kind"); if (k) k.after(box);
   }
+  // Text that can't hold HTML (a tooltip, a pill): the same maths as readable plain text, never "$" or a backslash command.
+  const TEXSYM = { neg: "¬", lnot: "¬", wedge: "∧", land: "∧", vee: "∨", lor: "∨", Rightarrow: "⇒", to: "→", rightarrow: "→", Leftrightarrow: "⇔",
+    equiv: "≡", in: "∈", notin: "∉", cup: "∪", cap: "∩", subseteq: "⊆", forall: "∀", exists: "∃", leq: "≤", geq: "≥", neq: "≠", times: "×", emptyset: "∅" };
+  const plainTex = (t) => String(t ?? "").replace(/\$\$?([^$]+?)\$\$?/g, "$1").replace(/\\([{}])/g, "$1")
+    .replace(/\\([A-Za-z]+)/g, (_, w) => TEXSYM[w] ?? w).replace(/\$/g, "").replace(/[{}](?=\w)/g, (m) => m);
 
   function kindLine(label, extra = "") {
     return `<div class="fl-kind">${label}${extra}</div>`;
@@ -204,7 +214,7 @@ export function createPlayer(root, shell) {
   }
 
   async function drawCheck(el, c) {
-    const label = c.engine === "study" ? `${esc(c.label || "Check")}${c.pace ? ` · exam pace ${Math.round(c.pace)} s` : ""}` : c.mode === "cram" ? `${c.cram_label || "Timed"} · exam pace ${Math.round(c.cram?.pace || 0)} s` : c.mode === "review" ? `${REVIEW_LABEL[c.review_kind] || "Review"}${c.summary ? ` · ${c.summary.total - c.summary.left}/${c.summary.total}` : ""}` : c.boss ? `Boss round ${c.boss_i}/${c.boss_n}` : c.mode === "testout" ? `Test-out ${c.testout_i}/3` : c.reask ? "Again, another way" : c.recall ? "Quick recall" : "Check";
+    const label = c.engine === "study" ? `${esc(plainTex(c.label || "Check"))}${c.pace ? ` · exam pace ${Math.round(c.pace)} s` : ""}` : c.mode === "cram" ? `${c.cram_label || "Timed"} · exam pace ${Math.round(c.cram?.pace || 0)} s` : c.mode === "review" ? `${REVIEW_LABEL[c.review_kind] || "Review"}${c.summary ? ` · ${c.summary.total - c.summary.left}/${c.summary.total}` : ""}` : c.boss ? `Boss round ${c.boss_i}/${c.boss_n}` : c.mode === "testout" ? `Test-out ${c.testout_i}/3` : c.reask ? "Again, another way" : c.recall ? "Quick recall" : "Check";
     el.innerHTML = kindLine(label, `<span class="pill">${esc(c.topic)}</span>`) + `<div class="fl-w"></div>
       <div class="fl-actions"><button class="fl-btn primary" data-go="submit">Check <kbd>Enter</kbd></button>
       <div class="fl-conf" role="group" aria-label="How sure are you?">sure? ${["guess", "unsure", "sure"].map((x) => `<button data-c="${x}">${x}</button>`).join("")}</div>
@@ -660,7 +670,7 @@ export function createPlayer(root, shell) {
       const pill = document.createElement("span");
       pill.className = "fl-tailored on"; pill.tabIndex = 0; pill.textContent = "✦";
       const why = (c.tailored?.reasons || [])[0];
-      pill.title = why ? `Tailored to you: because ${why}` : "Tailored to you";
+      pill.title = why ? `Tailored to you: because ${plainTex(why)}` : "Tailored to you";
       pill.setAttribute("aria-label", pill.title);
       el.appendChild(pill);
     }

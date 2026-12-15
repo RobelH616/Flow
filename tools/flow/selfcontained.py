@@ -19,7 +19,7 @@ _WORDS = re.compile(r"[A-Za-z]{3,}")
 
 
 def _plain(s: str) -> str:
-    return re.sub(r"\s+", " ", re.sub(r"[*`_]", "", str(s or ""))).strip()
+    return re.sub(r"\s+", " ", re.sub(r"\*\*|`", "", str(s or ""))).strip()
 
 
 def concept_of(idea: dict) -> str:
