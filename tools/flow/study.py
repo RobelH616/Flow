@@ -28,7 +28,7 @@ import mistakes  # noqa: E402
 import note_items  # noqa: E402,F401
 from learner import bank, events, model  # noqa: E402
 
-from . import taught, adapt, cards, cram_flow, explain, ideas, mastery, planner, record, review, session  # noqa: E402
+from . import spend, taught, adapt, cards, cram_flow, explain, ideas, mastery, planner, record, review, session  # noqa: E402
 
 STATE = "Progress/flow/study.json"
 MODE_FOR = {"pretest": "testout", "check": "learn", "quiz": "learn", "worksheet": "learn", "relearn": "review", "review": "review", "timed": "cram", "recap": "review",
@@ -146,7 +146,7 @@ def _head(vault: Path, m: str, topic: str, entry: dict | None, st: dict) -> dict
         state = {"learned": "done", "retired": "done", "taught": "doing", "pretested": "doing"}.get(rec.get("state", ""), "todo")
         cov.append({"id": i["id"], "label": i["label"], "state": state})
     return {"engine": "study", "module": m, "topic": topic, "note": (entry or {}).get("note", ""),
-            "lecture": (entry or {}).get("lecture", ""), "coverage": cov, "dots": dots(entry, st)}
+            "lecture": (entry or {}).get("lecture", ""), "coverage": cov, "dots": dots(entry, st), "ai": spend.status(vault)}
 
 
 DOTS_MAX = 25
@@ -196,7 +196,7 @@ def chunks_for(vault: Path, m: str, entry: dict, idea: dict) -> tuple[list[dict]
         out += tips + [c | {"depth": "full"} for c in v4["reteach"]]
         return out, {"status": "ready"}
     gen = explain.status(vault, m, entry, idea["id"])
-    if gen["status"] == "none" and not explain.rejected():
+    if gen["status"] == "none" and not explain.rejected() and not spend.capped(vault):
         explain.request(vault, m, entry, 0, idea["id"])
         gen = explain.status(vault, m, entry, idea["id"])
     gen = dict(gen, fallback=True)   # what follows is NOT the AI explanation: never cached, swapped once it's written
@@ -863,10 +863,11 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
             entry = _entry(vault, m, r["topic"])
             if entry:
                 explain.request(vault, m, entry, 0, r["iid"])
-                nxt = next((x for x in planner.rank_ideas(vault, m, t) if x["topic"] != r["topic"]), None)
-                ne = _entry(vault, m, nxt["topic"]) if nxt else None
+                order = [e["topic"] for e in ideas.module_ideas(vault, m)]   # the NEXT topic in course order: one P1
+                k = order.index(r["topic"]) if r["topic"] in order else -1
+                ne = _entry(vault, m, order[k + 1]) if 0 <= k < len(order) - 1 else None
                 if ne:
-                    explain.request(vault, m, ne, 2, nxt["iid"])
+                    explain.request(vault, m, ne, 1)
             n_left = sum(1 for i in (entry or {}).get("ideas", []) if (st["ideas"].get(i["id"]) or {}).get("state") not in planner.LEARNED)
             try:   # the note's "In one sentence": the topic's gist, shown first (it isn't an idea of its own)
                 summ = ideas.note_items._section((vault / entry["note"]).read_text(encoding="utf-8", errors="replace"), "In one sentence").strip() if entry else ""
@@ -1582,11 +1583,16 @@ def answer(vault: Path, card_id: str, p: dict, given, seconds=None, confidence: 
     def work():
         try:
             g = session._mark(p, given, fast=True)
-        except Exception as e:
+        except Exception as e:   # a grader failure is never "wrong": nothing recorded until it is marked (by you, or later)
+            paused = bool(re.search(r"usage|limit|rate|429|reject|overload|credit|budget", str(e), re.I))
             with session._lock:
-                session.RESULTS[card_id] = {"status": "error", "error": f"Couldn't mark it just now ({str(e)[:120]}).",
-                                            "expected": p.get("expected", "")}
+                session.RESULTS[card_id] = {"status": "error", "error": "Couldn't mark this right now.",
+                                            "expected": p.get("expected", ""), "given": given if isinstance(given, str) else "",
+                                            "self_mark": True, "paused": paused, "budget": "budget" in str(e).lower()}
+                session.FAILED[card_id] = {"p": p, "given": given, "seconds": seconds, "confidence": confidence, "asked": asked}
                 session.PENDING.pop(card_id, None)
+            if paused:
+                session.GRADER_PAUSED["until"] = time.time() + 600
             with _lock:
                 st = load(vault)
                 if p.get("idea") in st["ideas"]:
@@ -1635,6 +1641,30 @@ def answer(vault: Path, card_id: str, p: dict, given, seconds=None, confidence: 
         th.join()
         return {"feedback": session.RESULTS.get(card_id), "next": next_card(vault, "")}
     return {"feedback": {"status": "marking", "card_id": card_id}, "next": next_card(vault, "")}
+
+
+def self_mark(vault: Path, card_id: str, correct: bool) -> dict:
+    """The grader couldn't mark it: you mark it (Right = I, Wrong). Recorded exactly like a mark from the grader."""
+    with session._lock:
+        f = session.FAILED.pop(card_id, None)
+        session.RESULTS.pop(card_id, None)
+    if not f:
+        return {"error": "That answer has gone.", "next": next_card(vault, "")}
+    p, given, seconds, confidence, asked = f["p"], f["given"], f["seconds"], f["confidence"], f["asked"]
+    m, role = p["module"], p.get("role", "check")
+    mode = MODE_FOR.get(role, "learn")
+    g = {"score": 2 if correct else 0, "of": 2, "evidence": "", "missing": "" if correct else "(marked by you)",
+         "misconception": "", "feedback": "Marked by you.", "abstain": False, "votes": 0}
+    rec = record.written(vault, m, p, given, g, mode, asked, confidence, seconds, p.get("retest_of", ""),
+                         log_row=role not in ("relearn", "review"), add_mistake=role not in ("pretest", "mistake"),
+                         retest_session=bool(p.get("retest_session")))
+    fb = {"status": "done", "correct": correct, "score": g["score"], "of": 2, "expected": p.get("expected", ""),
+          "feedback": g["feedback"], "missing": g["missing"], "diagnosis": "", "mistake": (rec["mistake"] or {}).get("id", ""),
+          "self_marked": True}
+    if role in ("relearn", "review"):
+        fb |= review.after(vault, "*", p, correct, seconds, logged=False)
+    fb |= _apply(vault, p, correct, seconds, asked, fb)
+    return {"feedback": fb, "next": next_card(vault, "")}
 
 
 def _mark_mixed(vault: Path, st: dict, m: str, p: dict, t: dt.datetime):

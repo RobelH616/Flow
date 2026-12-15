@@ -1036,6 +1036,26 @@ def append_chat_transcript(job: dict):
 
 # ---------------------------------------------------------------- auth + static
 @app.before_request
+def flow_presence():
+    """Answering or advancing a Flow card = you're here: background generation may run (for 10 min)."""
+    if request.method == "POST" and request.path.startswith("/api/flow/") and request.path != "/api/flow/presence":
+        try:
+            from flow import explain as _fx, spend as _sp
+            _sp.touch()
+            _fx.kick()
+        except Exception:
+            pass
+
+
+@app.post("/api/flow/presence")
+def api_flow_presence():
+    from flow import explain as _fx, spend as _sp
+    _sp.set_hidden(bool((request.get_json(silent=True) or {}).get("hidden")))
+    _fx.kick()
+    return jsonify(_sp.status(VAULT))
+
+
+@app.before_request
 def check_token():
     if TOKEN is None or request.remote_addr in ("127.0.0.1", "::1"):
         return
@@ -4300,6 +4320,7 @@ def api_saved():
 
 @app.post("/api/sync")
 def api_sync():
+    ai = bool((request.get_json(silent=True) or {}).get("ai"))   # notes / deepen / re-verify call Claude: only on request
     if any(j["kind"] == "sync" and j["status"] == "running" for j in JOBS.values()):
         return jsonify({"running": True})
     jid = uuid.uuid4().hex[:10]
@@ -4308,7 +4329,7 @@ def api_sync():
                  "result": "", "changed": []}
 
     def go():
-        p = subprocess.Popen(["uv", "run", str(VAULT / "tools" / "sync_materials.py")], cwd=VAULT,
+        p = subprocess.Popen(["uv", "run", str(VAULT / "tools" / "sync_materials.py")] + (["--ai"] if ai else []), cwd=VAULT,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
         for line in p.stdout:
             if line.strip():
@@ -4839,6 +4860,19 @@ def api_flow_board_save():
     return jsonify({"ok": True})
 
 
+@app.post("/api/flow/study/self-mark")
+def api_flow_self_mark():
+    from flow import study
+    b = request.get_json(force=True) or {}
+    return jsonify(study.self_mark(VAULT, str(b.get("card_id", "")), bool(b.get("correct"))))
+
+
+@app.get("/api/flow/grader-status")
+def api_flow_grader_status():
+    from flow import session as fs
+    return jsonify({"paused": fs.grader_paused()})
+
+
 @app.post("/api/flow/study/undefer")
 def api_flow_study_undefer():
     from flow import study
@@ -5022,11 +5056,10 @@ if __name__ == "__main__":
         print(f"On your phone (same Wi-Fi): http://{lan_ip()}:{args.port}/?token={TOKEN}", flush=True)
     seed_usage_from_logs()
     threading.Thread(target=keep_models_warm, daemon=True).start()   # speech + search models stay loaded
-    try:   # Study's overnight backfill (23:00-07:00, usage-guarded): explanations written ahead of time
-        from flow import explain as _fx
-        threading.Thread(target=_fx.backfill_loop, args=(VAULT,), daemon=True).start()
-        threading.Thread(target=_fx.sweep_loop, args=(VAULT,), daemon=True).start()   # missing/failed/fallback-only: re-queued
+    try:   # Flow's AI spend is counted against cram.json study.ai_daily_cap_usd. No backfill / sweep loops (2026-12-12:
+        from flow import spend as _sp   # they spent the weekly usage overnight): explanations are made only while studying
+        _sp.VAULT = VAULT
     except Exception as e:
-        print("backfill:", e)
+        print("spend:", e)
     from waitress import serve
     serve(app, host=host, port=args.port, threads=8)

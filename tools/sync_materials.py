@@ -569,18 +569,21 @@ def main():
     if s["indexed"]:   # meaning-based search vectors for the new pages (keyword search works without them)
         subprocess.run(["uv", "run", "-q", str(VAULT / "tools" / "embed.py"), "build"], capture_output=True, cwd=VAULT)
     queue_missing_notes()
-    if state["pending_units"]:
+    if state["pending_units"] and "--ai" not in sys.argv:   # notes are written by Claude: only when asked (hub button)
+        say(f"{len(state['pending_units'])} new teaching unit(s) need notes: press 'Write notes + re-verify (uses AI)' to make them.")
+    elif state["pending_units"]:
         say(f"Writing notes for {len(state['pending_units'])} new teaching unit(s)…")
         run_pending_units()
         say("Writing the new topics up as full in-depth notes…")
         subprocess.run([sys.executable, str(VAULT / "tools" / "deepen_notes.py")], capture_output=True, cwd=VAULT)
     # keep lectures in release order (week / date from the unit sites) so the hub's Previous / Next follow it
     subprocess.run([sys.executable, str(VAULT / "tools" / "lecture_order.py")], capture_output=True, cwd=VAULT)
-    say("Re-checking answers that couldn't be verified earlier…")
-    r = subprocess.run([sys.executable, str(VAULT / "tools" / "ask_course.py"), "--verify-pending"], capture_output=True,
-                       text=True, encoding="utf-8", errors="replace", cwd=VAULT)
-    for line in r.stdout.strip().splitlines():
-        say("  " + line)
+    if "--ai" in sys.argv:   # re-verifying calls Claude: only when asked
+        say("Re-checking answers that couldn't be verified earlier…")
+        r = subprocess.run([sys.executable, str(VAULT / "tools" / "ask_course.py"), "--verify-pending"], capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", cwd=VAULT)
+        for line in r.stdout.strip().splitlines():
+            say("  " + line)
     say("Checking that every line of every note and slide page maps to a Flow idea…")   # §8c coverage audit
     r = subprocess.run([sys.executable, str(VAULT / "tools" / "flow" / "ideas.py"), "--audit", "--all"], capture_output=True,
                        text=True, encoding="utf-8", errors="replace", cwd=VAULT, timeout=900)

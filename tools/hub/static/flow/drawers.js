@@ -26,7 +26,7 @@ export function createMaterials() {
     const mods = (ms && ms.modules) || [];
     const signin = mods.some((m) => m.status === "signin");
     const running = (jobs || []).filter((j) => j.status === "running");
-    d.body.innerHTML = `<div class="fl-actions"><button class="fl-btn" data-sync>Check for new slides</button>
+    d.body.innerHTML = `<div class="fl-actions"><button class="fl-btn" data-sync>Check for new slides</button> <button class="fl-btn" data-sync-ai title="Writes notes for new lectures, deepens them and re-verifies queued answers: calls Claude">Write notes + re-verify (uses AI)</button>
         ${signin && ms.can_sign_in ? `<button class="fl-btn" data-signin>Sign in again</button>` : ""}</div>
       <h3>Course material</h3>${ms ? `<p class="fl-hint">Last checked ${esc((ms.last_run || "–").slice(0, 16))}${ms.running ? " · checking now…" : ""} · teaching week ${esc(ms.week)}</p>
       <ul>${mods.map((m) => `<li><b>${esc(m.module)}</b> <span class="fl-chip ${m.status === "ok" ? "" : "warn"}">${esc(m.status)}</span>
@@ -34,6 +34,7 @@ export function createMaterials() {
         ${m.recent.length ? `<div class="fl-hint">new: ${m.recent.map((r) => esc(r.file + (r.updated ? " (updated)" : ""))).join(", ")}</div>` : ""}</li>`).join("")}</ul>` : "<p>–</p>"}
       <h3>Running jobs</h3><ul>${running.map((j) => `<li>${esc(j.title)} <span class="fl-hint">${esc((j.last || "").slice(0, 80))}</span> <button class="fl-btn" data-cancel="${esc(j.id)}">Cancel</button></li>`).join("") || "<li class='fl-hint'>None.</li>"}</ul>
       <p class="fl-hint">Usage, vault health and the schedule are in Settings → Old pages.</p>`;
+    d.body.querySelector("[data-sync-ai]").onclick = async () => { await window.api("/api/sync", { ai: true }); window.toast?.("Writing notes and re-verifying (uses AI)…", 4000); d.load(); };
     d.body.querySelector("[data-sync]").onclick = async () => { await window.api("/api/sync", {}); window.toast?.("Checking for new slides…", 4000); d.load(); };
     d.body.querySelector("[data-signin]")?.addEventListener("click", async () => { await window.api("/api/sign-in", {}); window.toast?.("A sign-in window opened on the PC.", 6000); });
     d.body.querySelectorAll("[data-cancel]").forEach((b) => (b.onclick = async () => { await window.api(`/api/job/${b.dataset.cancel}/cancel`, {}); d.load(); }));

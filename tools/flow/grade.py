@@ -15,6 +15,8 @@ import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
+from . import spend
+
 CLAUDE = shutil.which("claude") or "claude"
 QUICK = os.environ.get("FLOW_GRADE_MODEL", "haiku")
 DECIDER = os.environ.get("FLOW_DECIDE_MODEL", "sonnet")
@@ -48,12 +50,15 @@ BLANK = re.compile(r"^\s*(|\?+|idk|i don'?t know|dunno|no idea|not sure|pass|ski
 def claude_json(system: str, prompt: str, schema: dict, model: str, timeout: int = 120, effort: str = "") -> dict:
     if os.environ.get("PYTEST_CURRENT_TEST"):
         raise RuntimeError("not run in tests")
+    if spend.capped():
+        raise RuntimeError("Daily AI budget reached")
     cmd = [CLAUDE, "-p", "--model", model] + (["--effort", effort] if effort else []) + ["--output-format", "json", "--json-schema", json.dumps(schema),
            "--system-prompt", system, "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
            "--no-session-persistence"]
     r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace",
                        timeout=timeout, cwd=tempfile.gettempdir())   # outside the vault: no CLAUDE.md, no skills
     out = json.loads(r.stdout)
+    spend.add(out.get("total_cost_usd"), "mark")
     if out.get("is_error"):
         raise RuntimeError((out.get("result") or "Claude error")[:300])
     data = out.get("structured_output")
@@ -72,6 +77,8 @@ def grade_drawing(card: dict, png: str, model: str | None = None) -> dict:
     """Mark a whiteboard answer: one call that may only Read files in the drawing's own folder."""
     if os.environ.get("PYTEST_CURRENT_TEST"):
         raise RuntimeError("not run in tests")
+    if spend.capped():
+        raise RuntimeError("Daily AI budget reached")
     folder = os.path.dirname(png)
     cmd = [CLAUDE, "-p", "--model", model or DECIDER, "--output-format", "json", "--json-schema", json.dumps(SCHEMA),
            "--system-prompt", DRAW_SYSTEM, "--tools", "Read", "--allowedTools", "Read", "--strict-mcp-config",
@@ -80,6 +87,7 @@ def grade_drawing(card: dict, png: str, model: str | None = None) -> dict:
     r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace",
                        timeout=180, cwd=folder)
     out = json.loads(r.stdout)
+    spend.add(out.get("total_cost_usd"), "mark")
     if out.get("is_error"):
         raise RuntimeError((out.get("result") or "Claude error")[:300])
     best = out.get("structured_output") or json.loads(re.search(r"\{.*\}", out.get("result", ""), re.S).group(0))

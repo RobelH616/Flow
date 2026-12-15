@@ -465,6 +465,14 @@ def answer(vault: Path, module: str, card_id: str, given: str, seconds: float | 
     return {"error": f"Can't answer a {p['type']} card.", "next": next_card(vault, module)}
 
 
+FAILED: dict = {}          # card_id -> what's needed to record it once it IS marked (by you: study.self_mark)
+GRADER_PAUSED = {"until": 0.0}   # the grader hit a usage limit: the page says "AI marking paused (usage)"
+
+
+def grader_paused() -> bool:
+    return time.time() < GRADER_PAUSED["until"]
+
+
 def _instant(p: dict, given) -> bool:
     """Typed answers a computer can mark (cloze, SQL, maths, ...) are marked now, not in the background.
     Code and terminal answers run in the sandbox (a second or two), so they go to the tray like written ones."""

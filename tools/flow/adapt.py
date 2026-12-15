@@ -204,6 +204,7 @@ def make_delta(vault: Path, module: str, entry: dict, idea: dict, ctx: dict, run
             text = text or piece.get("result", "")
             continue
         text += piece
+    explain.spend.add(cost, "tailor", vault)
     src = explain._words(note) | (set().union(*[explain._words(h["text"]) for h in hits]) if hits else set())
     out = []
     for line in text.splitlines():

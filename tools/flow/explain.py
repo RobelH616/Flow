@@ -29,7 +29,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import cards, grade
+from . import cards, grade, spend
 
 VERSION = 4
 MODEL = os.environ.get("FLOW_EXPLAIN_MODEL", "sonnet")
@@ -238,6 +238,8 @@ def stream_claude(system: str, prompt: str, timeout: int = 600, model: str = "",
     """Yield text deltas from `claude -p` as they arrive; the last item is the result dict (cost, usage)."""
     if os.environ.get("PYTEST_CURRENT_TEST"):
         raise RuntimeError("not run in tests")
+    if spend.capped():
+        raise RuntimeError("Daily AI budget reached")
     cmd = [grade.CLAUDE, "-p", "--model", model or MODEL, "--effort", effort or EFFORT, "--output-format", "stream-json", "--verbose",
            "--include-partial-messages", "--system-prompt", system, "--tools", "", "--strict-mcp-config",
            "--disable-slash-commands", "--no-session-persistence"]
@@ -377,6 +379,8 @@ def request(vault: Path, module: str, entry: dict, prio: int, first: str = "") -
         return "ready"
     if off():
         return "off"
+    if spend.capped(vault) or (prio >= 1 and not spend.prefetch_ok(vault)) or prio >= 2:
+        return "paused"
     tkey = f"{module}|{entry['topic']}"
     with _lock:
         if any(k.startswith(tkey + "|") for k in _active):
@@ -480,8 +484,24 @@ def rejected() -> bool:
                and not (r.get("resetsAt") and float(r["resetsAt"]) < time.time()) for r in RATE.values())
 
 
+def warned() -> bool:
+    """A rate_limit_event said allowed_warning this session: no more prefetch until the hub restarts."""
+    return any(r.get("status") == "allowed_warning" for r in RATE.values())
+
+
+def kick():
+    """Back at a card: restart the workers if work was left queued while away."""
+    with _lock:
+        if _q:
+            _start()
+
+
 def _budget_ok(vault: Path, prio: float) -> bool:
-    if rejected():
+    if rejected() or spend.capped(vault):
+        return False
+    if prio >= 2:   # no next-but-one topics, no overnight backfill (spend only on what's about to be used)
+        return False
+    if prio >= 1 and (warned() or not spend.prefetch_ok(vault)):
         return False
     lim = _limits(vault)
     now = time.time()
@@ -507,7 +527,11 @@ def _run():
         with _lock:
             if not _q:
                 return
-            prio, _, vault, jkey, tkey, module, entry, ids, with_topic = heapq.heappop(_q)
+            item = heapq.heappop(_q)
+            prio, _, vault, jkey, tkey, module, entry, ids, with_topic = item
+            if not spend.present():   # nobody at a card for 10 min, or the tab is hidden: wait (kick() resumes)
+                heapq.heappush(_q, item)
+                return
             if not _budget_ok(vault, prio):
                 _log(vault, f"budget: skipped P{int(prio)} {tkey}")
                 continue
@@ -516,6 +540,7 @@ def _run():
             del _calls[:-1000]
         try:
             st = generate(vault, module, entry, ids, with_topic=with_topic, runner=RUNNER, search=SEARCH)
+            spend.add(st.get("cost"), "explain", vault)
             _log(vault, f"P{int(prio)} {tkey} [{len(ids)} ideas{', +key words' if with_topic else ''}]: {st['ideas']} written "
                         f"({st['dropped']} dropped), first idea {st['first_s']} s, all {st['total_s']} s, ${st['cost']:.4f}, "
                         f"cache read {st['cache_read']}, in {st['input']}, out {st['output']}")
@@ -678,6 +703,7 @@ def make_variant(vault: Path, module: str, entry: dict, idea: dict, kind: str, n
                 text = piece["result"]
             continue
         text += piece
+    spend.add(cost, "variant", vault)
     chunks = []
     for line in text.splitlines():
         line = line.strip().strip("`")
@@ -714,6 +740,8 @@ def variant(vault: Path, module: str, entry: dict, idea: dict, kind: str, n: int
         return {"status": "ready", "chunks": have["chunks"], "kind": kind, "n": n}
     if off():
         return {"status": "off"}
+    if spend.capped(vault):
+        return {"status": "paused", "error": "Daily AI budget reached: showing your notes."}
     job = f"{module}|{entry['topic']}|{idea['id']}|{kind}|{n}"
     with _lock:
         j = _vjobs.get(job)
