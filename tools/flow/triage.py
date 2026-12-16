@@ -139,6 +139,10 @@ def entries(vault: Path, module: str) -> list[dict]:
     if hit and hit[0] == stamp:
         return hit[1]
     base = ideas.module_ideas(vault, module)
+    from . import lecture
+    lec_on = lecture.on(vault)
+    if lec_on:   # lecture mode: duplicate notes and ideas of one lecture collapse to one
+        base = lecture.merge(vault, module, base, _study(vault).get("ideas", {}))
     if not planner.settings(vault)["study"].get("triage", True) or planner.teach_pace(vault, module) != "fast":
         out = [e | {"deferred_ideas": [], "band": "top", "all_ideas": len(e["ideas"])} for e in base]
     else:
@@ -151,6 +155,8 @@ def entries(vault: Path, module: str) -> list[dict]:
             open_ideas = set()
         q = planner.q_exp(vault, module, base, bank.load(vault, module))
         out = compute(vault, module, base, q, bank.load(vault, module), st.get("ideas", {}), open_ideas, st.get("topics"))
+        if lec_on:   # ... and the lecture's spoon-feed fits ~20 minutes
+            out = lecture.trim(vault, module, out, dict(st.get("ideas", {})) | {"__topics": st.get("topics") or {}}, bank.load(vault, module), open_ideas)
     _memo[key] = (stamp, out)
     return out
 

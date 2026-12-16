@@ -28,7 +28,7 @@ import mistakes  # noqa: E402
 import note_items  # noqa: E402,F401
 from learner import bank, events, model  # noqa: E402
 
-from . import spend, taught, usage_guard, adapt, cards, cram_flow, explain, ideas, mastery, planner, record, review, session  # noqa: E402
+from . import lecture, spend, taught, usage_guard, adapt, cards, cram_flow, explain, ideas, mastery, planner, record, review, session  # noqa: E402
 
 STATE = "Progress/flow/study.json"
 MODE_FOR = {"pretest": "testout", "check": "learn", "quiz": "learn", "worksheet": "learn", "relearn": "review", "review": "review", "timed": "cram", "recap": "review",
@@ -431,10 +431,14 @@ def _skim(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, scope) -> dict
     ts = (st.get("topics") or {}).get(f"{m}|{topic}") or {}
     if any(not _was_taught(st["ideas"].get(i["id"])) for i in entry["ideas"] if not i.get("nonexam")):
         return None
-    if _quiz_runs(vault, entry) and not ts.get("quiz_done"):
+    lec_on = _lec_mode(vault, m)
+    if not lec_on and _quiz_runs(vault, entry) and not ts.get("quiz_done"):
+        return None
+    pool = [i for i in entry["deferred_ideas"] if i["id"] in set(entry.get("skim_ids") or [])] if lec_on and "skim_ids" in entry else entry["deferred_ideas"]
+    if not pool:
         return None
     seen = _seen(st, s)
-    idea = next((i for i in entry["deferred_ideas"] if not _was_taught(st["ideas"].get(i["id"]))
+    idea = next((i for i in pool if not _was_taught(st["ideas"].get(i["id"]))
                  and i["id"] not in seen["ids"] and _textkey(i["label"]) not in seen["text"]), None)
     if not idea:
         return None
@@ -448,7 +452,7 @@ def _skim(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, scope) -> dict
             text = cards.full_text(idea["label"], (vault / entry["note"]).read_text(encoding="utf-8", errors="replace"))
         except OSError:
             text = idea["label"]
-    done = sum(1 for i in entry["deferred_ideas"] if _was_taught(st["ideas"].get(i["id"])))
+    done = sum(1 for i in pool if _was_taught(st["ideas"].get(i["id"])))
     card = {"type": "explain", "idea": idea["id"], "topic": topic, "key": f"skim:{idea['id']}", "skim": True}
     out = session._serve(card | {"engine": "study", "role": "skim"}, m, "learn", {"engine": "study", "role": "skim"})
     parts = [{"h": "Skim", "k": "claim", "text": text, "tag": tag}]
@@ -456,7 +460,7 @@ def _skim(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, scope) -> dict
         "kind": "explain", "card_id": out["card_id"], "iid": idea["id"], "chunk": 1, "of": 1, "k": "claim", "text": text, "tag": tag,
         "parts": parts, "deeper": [], "fast": True, "skim": True, "known": False, "dwell_s": round(min(3.0, len(text.split()) / 450 * 60), 1),
         "gen": {"status": "ready"}, "label": idea["label"], "reteach": False, "mode": "learn", "tailored": None, "for_you": False,
-        "fallback": False, "ctx": _ctx(vault, entry, idea), "section_label": f"Skim {done + 1}/{len(entry['deferred_ideas'])} · lower weight, claim only"}
+        "fallback": False, "ctx": _ctx(vault, entry, idea), "section_label": f"Skim {done + 1}/{len(pool)} · lower weight, claim only"}
 
 
 def _textkey(label: str) -> str:
@@ -506,6 +510,8 @@ def _run_key(run: list[dict]) -> str:
 
 def _quiz_due(vault: Path, st: dict, s: dict, m: str, entry: dict, iid: str) -> None:
     """After an idea is taught: if its run of 3-5 ideas is now all taught, its quiz is due."""
+    if _lec_mode(vault, m):
+        return   # lecture mode: one quiz per lecture instead
     ts = st.setdefault("topics", {}).get(f"{m}|{entry['topic']}") or {}
     for run in _quiz_runs(vault, entry):
         if any(i["id"] == iid for i in run):
@@ -872,6 +878,10 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
         c = _sectionquiz(vault, st, s, t, m, items)
         if c:
             return c
+    if s.get("lquiz"):   # the lecture's one quiz runs as a block
+        c = _lecturequiz(vault, st, s, t, m, scope, items)
+        if c:
+            return c
     # 8. due work: misses whose countdown is done come back next, always
     rq = [r for r in s.get("requeue", []) if r["after"] <= 0]
     if rq:
@@ -919,6 +929,9 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
                     "why": "New learning has stopped for this exam: reviews and timed practice only, and nothing is due right now."}
     # 10b. the topic's deferred ideas, skimmed (claim only), then its end-of-topic quiz
     c = _skim(vault, st, s, t, m, scope)
+    if c:
+        return c
+    c = _lecturequiz(vault, st, s, t, m, scope, items)   # lecture mode: all of the lecture taught -> its ONE quiz
     if c:
         return c
     c = _endquiz(vault, st, s, t, m, scope, items)
@@ -1031,6 +1044,8 @@ def _endquiz(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, scope, item
     """A mixed quiz when a topic's last idea has been taught: every examinable idea once (max 10; misses, slow ones and
     unchecked ones first), new questions only, shuffled. Right = checked; wrong = a normal miss (re-asked differently)."""
     q = s.get("endquiz")
+    if not q and _lec_mode(vault, m):
+        return None   # lecture mode: the lecture's quiz replaces the per-topic test
     if not q:
         topic = scope["topic"] if scope != "auto" and "topic" in scope else s.get("last_topic", "")
         entry = _entry(vault, m, topic) if topic else None
@@ -1074,6 +1089,74 @@ def _endquiz(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, scope, item
     wrong = [clip(w, 40) for w in wrong]
     return {"kind": "endquiz-done", "engine": "study", "module": q["module"], "topic": q["topic"], "right": q["right"], "n": q["n"],
             "text": f"{q['right']}/{q['n']}" + (f" · re-teaching: {', '.join(wrong[:4])}" if wrong else " · every idea right")}
+
+
+def _lec_mode(vault: Path, m: str) -> bool:
+    return lecture.on(vault) and _fast(vault, m)
+
+
+def _lecturequiz(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, scope, items: list[dict]) -> dict | None:
+    """Lecture mode: when every kept idea of the lecture has been taught, ONE quiz (~10 min, up to quiz_max questions):
+    each idea once, mixed order, bank MCQs first then cached checks (computer-marked types). Answers are recorded as usual;
+    a miss goes into Review; the correct answers and explanations are shown together at the end."""
+    from . import triage
+    q = s.get("lquiz")
+    if not q:
+        if not _lec_mode(vault, m):
+            return None
+        topic = scope["topic"] if scope != "auto" and "topic" in scope else s.get("last_topic", "")
+        entry = _entry(vault, m, topic) if topic else None
+        if not entry:
+            return None
+        lec = entry["lecture"]
+        lst = st.setdefault("lectures", {}).setdefault(f"{m}|{lec}", {})
+        if lst.get("quiz_done"):
+            return None
+        ents = lecture.lecture_entries(triage.entries(vault, m), lec)
+        exam = [i for e in ents for i in e["ideas"] if not i.get("nonexam")]
+        if not exam or any(not _was_taught(st["ideas"].get(i["id"])) and (st["ideas"].get(i["id"]) or {}).get("state") not in planner.LEARNED
+                           for i in exam):
+            return None
+        names = {e["topic"] for e in ents}
+        if (s.get("current") or {}).get("topic") in names or any(r["topic"] in names for r in s.get("requeue", [])):
+            return None
+        ids = lecture.quiz_ids(ents, st["ideas"], RNG, lecture.cfg(vault)["quiz_max"])
+        if not ids:
+            return None
+        s["pin"] = None   # the quiz crosses the lecture's topics
+        q = s["lquiz"] = {"module": m, "lecture": lec, "ids": ids, "i": 0, "right": 0, "n": 0, "wrong": [], "review": []}
+    ents = {e["topic"]: e for e in triage.entries(vault, q["module"])}
+    while q["i"] < len(q["ids"]):
+        topic, iid = q["ids"][q["i"]]
+        q["i"] += 1
+        entry = ents.get(topic)
+        idea = _idea(entry, iid) if entry else None
+        rec = st["ideas"].setdefault(iid, _idea_rec(q["module"], topic))
+        if not idea:
+            continue
+        c = _quiz_check(vault, q["module"], entry, idea, bank.load(vault, q["module"]), rec.setdefault("seen", []), _asked(s, topic))
+        if not c:   # nothing computer-marked to ask: flagged, never silently passed
+            rec["await_check"] = not rec.get("checked")
+            continue
+        rec.setdefault("seen", []).append(c["key"])
+        _asked(s, topic).append(_stem(c))
+        q["n"] += 1
+        _tick(s, topic)
+        title = re.sub(r"^\d+-\S+\s*", "", q["lecture"]) or q["lecture"]
+        return _serve(c, q["module"], "lquiz", _head(vault, q["module"], topic, entry, st),
+                      {"iid": iid, "label": f"Lecture quiz {q['i']}/{len(q['ids'])} · {title}"})
+    s["lquiz"] = None
+    lst = st.setdefault("lectures", {}).setdefault(f"{q['module']}|{q['lecture']}", {})
+    s["at_boundary"] = True
+    if not q["n"]:
+        return None
+    lst["quiz_done"] = _day(t)
+    lst["quiz"] = f"{q['right']}/{q['n']}"
+    wrong = list(dict.fromkeys(q["wrong"]))
+    title = re.sub(r"^\d+-\S+\s*", "", q["lecture"]) or q["lecture"]
+    return {"kind": "endquiz-done", "engine": "study", "module": q["module"], "topic": title, "lecture": True, "right": q["right"], "n": q["n"],
+            "text": f"{q['right']}/{q['n']}" + (f" · {len(wrong)} in Review: {', '.join(clip(w, 40) for w in wrong[:4])}" if wrong else " · every idea right"),
+            "review": q["review"]}
 
 
 def _scope(s: dict) -> dict | str:
@@ -1893,6 +1976,37 @@ def _apply(vault: Path, p: dict, correct: bool, seconds, asked: bool, fb: dict) 
                     e_ = _entry(vault, m, rec["topic"])
                     q.setdefault("wrong", []).append(((_idea(e_, iid) or {}).get("label") or rec["topic"]) if e_ else rec["topic"])
                     _missed(vault, st, s, rec, iid, m, fb, False)
+            elif role == "lquiz":   # the lecture quiz: right = checked; a miss is queued into Review (no re-teach mid-quiz)
+                q = s.get("lquiz") or {}
+                e_ = _entry(vault, m, rec["topic"])
+                label = ((_idea(e_, iid) or {}).get("label") or rec["topic"]) if e_ else rec["topic"]
+                pub = p.get("public") or {}
+                q.setdefault("review", []).append({
+                    "label": clip(label, 160), "ok": bool(correct), "topic": rec["topic"],
+                    "q": clip(str(pub.get("stem") or p.get("text") or p.get("prompt") or ""), 600),
+                    "answer": clip(str(fb.get("answer") or fb.get("expected") or ""), 400), "explain": clip(str(fb.get("explain") or ""), 700)})
+                if correct:
+                    mastery.mark(rec, "checked", t)
+                    rec["await_check"] = False
+                    if rec["state"] not in planner.LEARNED:
+                        rec.update(state="learned", learned_on=_day(t))
+                    q["right"] = q.get("right", 0) + 1
+                else:
+                    q.setdefault("wrong", []).append(label)
+                    rec["ok"] = 0
+                    rec["misses"] = rec.get("misses", 0) + 1
+                    rec["full"] = True
+                    rec["state"] = "taught"
+                    try:   # into Review: due now, ahead of the rest
+                        review._ideas(vault).review({"id": iid, "topic": rec["topic"], "module": m, "label": ""}, "again",
+                                                    f"lquiz-{iid}-{_day(t)}", logged=True)
+                    except Exception as e:
+                        print("flow: lecture quiz review:", e)
+                    try:
+                        mistakes.annotate(vault, fb.get("mistake", ""), idea_state=rec, idea=iid) if fb.get("mistake") else None
+                    except Exception as e:
+                        print("flow: classify:", e)
+                out["idea_line"] = clip(label, 160)
             elif role == "readcheck":   # the check after an idea's last span in Read mode
                 if correct:
                     mastery.mark(rec, "checked", t)
@@ -2086,8 +2200,18 @@ def topics_view(vault: Path, module: str = "*") -> dict:
         rank = {tp: k + 1 for k, tp in enumerate(dict.fromkeys(r["topic"] for r in sorted(planner.module_plan(vault, m, t, mdl)["rows"], key=lambda r: -r["gain"])))}
         bar = {"ideas": 0, "taught": 0, "learned": 0, "retired": 0}
         lectures: dict[str, dict] = {}
+        follow: dict[str, list[dict]] = {}
+        for e0 in entries.values():
+            if e0.get("cluster") in entries:
+                follow.setdefault(e0["cluster"], []).append(e0)
+        gone = {x for e0 in entries.values() for x in e0.get("merged", []) if x not in entries}   # merged away entirely
         for pos, (n, lec) in enumerate(guard.course(vault, m, mdl), 1):
             e = entries.get(n) or {"ideas": [], "note": ""}
+            if n in gone or (e.get("cluster") in entries):
+                continue   # shown under the note it was merged into
+            if follow.get(n):
+                e = e | {"ideas": e["ideas"] + [i for f in follow[n] for i in f["ideas"]],
+                         "deferred_ideas": list(e.get("deferred_ideas", [])) + [i for f in follow[n] for i in f.get("deferred_ideas", [])]}
             st_t = (st.get("topics") or {}).get(f"{m}|{n}") or {}
             states = [(sti.get(i["id"]) or {}).get("state", "new") for i in e["ideas"]]
             c = {"total": len(states), "taught": sum(s in guard.TAUGHT for s in states),
@@ -2114,13 +2238,27 @@ def topics_view(vault: Path, module: str = "*") -> dict:
             ms = mastery.topic_status(e, st, cov) if e.get("ideas") else None
             gaps = ((cov or {}).get("topics", {}).get(n) or {}).get("gaps", [])
             lectures.setdefault(lec or "(no lecture)", {"lecture": lec or "(no lecture)", "topics": []})["topics"].append({
-                "topic": n, "pos": pos, "note": e.get("note", ""), "status": status, "flag": flagged.get((m, n), ""),
+                "topic": n, "display": f"{n} ({e['merged_n']} notes merged)" if e.get("merged_n") else n,
+                "pos": pos, "note": e.get("note", ""), "status": status, "flag": flagged.get((m, n), ""),
                 "ideas": c, "why": why, "skip": st_t.get("skip"),
                 "idea_list": [{"id": i["id"], "label": clip(__import__("flow.selfcontained", fromlist=["x"]).idea_name(i), 140), "state": (sti.get(i["id"]) or {}).get("state", "new")} for i in e["ideas"]],
                 "band": e.get("band", ""),
                 "deferred": [{"id": i["id"], "label": clip(__import__("flow.selfcontained", fromlist=["x"]).idea_name(i), 140), "why": "deferred, low weight"} for i in e.get("deferred_ideas", [])],
                 "stages": ms, "gaps": gaps[:20], "pct": (ms or {}).get("pct"),
                 "links": {"study": f"#/flow?{q}&view=study", "read": f"#/flow?{q}&view=read"}})
+        if lecture.on(vault):   # per lecture: the spoon-feed's size and its one quiz
+            sett = planner.settings(vault)["study"]
+            for L in lectures.values():
+                es = [entries[t_["topic"]] for t_ in L["topics"] if t_["topic"] in entries]
+                es += [f for e0 in list(es) for f in follow.get(e0["topic"], [])]
+                kept = [i for e0 in es for i in e0["ideas"]]
+                new_ = [i for i in kept if not _was_taught(sti.get(i["id"]))]
+                skim_ = sum(len(e0.get("skim_ids") or e0.get("deferred_ideas", [])) for e0 in es)
+                ls = (st.get("lectures") or {}).get(f"{m}|{L['lecture']}") or {}
+                L["unit"] = {"ideas": len(kept), "to_teach": len(new_), "skim": skim_,
+                             "spoon_min": round((len(new_) * sett.get("fast_idea_s", 80) + skim_ * sett.get("skim_s", 12)) / 60),
+                             "quiz": ls.get("quiz", ""), "quiz_done": bool(ls.get("quiz_done")),
+                             "merged": sum(max(0, e0.get("merged_n", 1) - 1) for e0 in es)}
         out["modules"].append({"module": m, "exam": planner.exam_dt(vault, m).isoformat(timespec="minutes") if planner.exam_dt(vault, m) else "",
                                "bar": bar, "lectures": list(lectures.values()), "worksheets": worksheets_view(vault, st, m)})
     return out

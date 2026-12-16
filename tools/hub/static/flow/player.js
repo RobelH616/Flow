@@ -895,9 +895,12 @@ export function createPlayer(root, shell) {
     el.querySelector(".fl-btn.primary").onclick = go; P.enter = go;
   }
   function drawEndQuiz(el, c) {
-    el.innerHTML = kindLine(c.section ? "Quick quiz done" : "End-of-topic quiz", `<span class="pill">${esc(MOD_SHORT(c.module))}</span>`) + `<div class="fl-big">${esc(c.topic)}</div>
-      <div class="fl-body"><b>${esc(plainTex(c.text))}</b></div>
+    const rv = (c.review || []).map((r) => `<li class="${r.ok ? "ok" : "bad"}"><div><b>${r.ok ? "✓" : "✗"}</b> <span class="fl-rv-label" data-md="${esc(String(r.label || "").replace(/\*\*/g, ""))}"></span></div>
+        ${r.q ? `<div class="fl-rv-q" data-md="${esc(r.q)}"></div>` : ""}${r.answer ? `<div class="fl-rv-a"><b>Answer:</b> <span data-md="${esc(r.answer)}"></span></div>` : ""}${r.explain ? `<div class="fl-rv-e" data-md="${esc(r.explain)}"></div>` : ""}</li>`).join("");
+    el.innerHTML = kindLine(c.lecture ? "Lecture quiz done" : c.section ? "Quick quiz done" : "End-of-topic quiz", `<span class="pill">${esc(MOD_SHORT(c.module))}</span>`) + `<div class="fl-big">${esc(c.topic)}</div>
+      <div class="fl-body"><b>${esc(plainTex(c.text))}</b>${rv ? `<ol class="fl-rv">${rv}</ol>` : ""}</div>
       <div class="fl-actions"><button class="fl-btn primary">Continue <kbd>Enter</kbd></button></div>`;
+    el.querySelectorAll("[data-md]").forEach((x) => renderMd(x.dataset.md, x));
     const go = () => { P.enter = null; studyNext(); };
     el.querySelector(".fl-btn").onclick = go; P.enter = go;
   }

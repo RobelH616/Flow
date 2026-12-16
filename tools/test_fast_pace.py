@@ -9,7 +9,7 @@ import test_flow as tf  # noqa: E402
 from flow import cards, coverage, explain, ideas, mastery, planner, session, study, triage  # noqa: E402
 from test_study import A, M, PAGE, fake_stream, setup_function, teardown_function, vault as _vault  # noqa: E402,F401
 
-FAST = {"teach_pace": "fast", "triage": False}
+FAST = {"teach_pace": "fast", "triage": False, "unit": "topic"}
 STATIC = Path(__file__).parent / "hub" / "static" / "flow"
 
 
@@ -297,7 +297,7 @@ def test_budget_caps_a_deep_note_at_eight_and_low_band_at_two_and_defers_the_res
 
 
 def test_deferred_ideas_show_in_the_topics_drawer_and_can_come_back(tmp_path):
-    v = _vault(tmp_path, study_s={"teach_pace": "fast", "triage": True})
+    v = _vault(tmp_path, study_s={"teach_pace": "fast", "unit": "topic", "triage": True})
     big = ideas.topic_entry(v, M, A)
     out = study.topics_view(v, M)
     rows = [t for L in out["modules"][0]["lectures"] for t in L["topics"]]
@@ -432,7 +432,7 @@ def test_worksheet_core_and_optional_split_and_minutes():
 
 
 def test_deferred_ideas_are_skimmed_claim_only_at_topic_end_before_the_test_and_never_quizzed(tmp_path):
-    v = _vault(tmp_path, study_s={"teach_pace": "fast", "triage": True, "fast": {"section_min": 1}})
+    v = _vault(tmp_path, study_s={"teach_pace": "fast", "unit": "topic", "triage": True, "fast": {"section_min": 1}})
     from flow import triage as tg
     e0 = next(e for e in tg.entries(v, M) if e["deferred_ideas"])
     topic, deferred = e0["topic"], [i["id"] for i in e0["deferred_ideas"]]

@@ -325,3 +325,9 @@ body.flow-on .fl-askbox .msg { color: var(--f-text); }
 @media (max-width: 900px) { .fl-card { padding: 20px 16px; border-radius: 0; } .fl-body { font-size: 18px; } }
 .fl-exp:not(.open) { max-height: none; overflow: visible; -webkit-mask-image: none; mask-image: none; }
 .fl-ctxsum, .fl-ctxname, .fl-earlier { max-height: none; overflow: visible; }
+
+/* lecture quiz: the answers and explanations, shown together at the end */
+.fl-rv{list-style:none;margin:14px 0 0;padding:0;display:grid;gap:10px;text-align:left}
+.fl-rv li{border-left:4px solid var(--fl-line,#555);padding:6px 12px;border-radius:4px;background:rgba(127,127,127,.08)}
+.fl-rv li.ok{border-color:#3fb950}.fl-rv li.bad{border-color:#f85149}
+.fl-rv-q{opacity:.85;margin-top:4px}.fl-rv-a{margin-top:4px}.fl-rv-e{opacity:.8;margin-top:4px;font-size:.92em}

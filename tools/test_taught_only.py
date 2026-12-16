@@ -8,7 +8,7 @@ import test_flow as tf  # noqa: E402
 from flow import ideas, planner, review, session, study, taught  # noqa: E402
 from test_study import A, B, M, fake_stream, setup_function, teardown_function, vault as _vault  # noqa: E402,F401
 
-FAST = {"teach_pace": "fast", "triage": False}
+FAST = {"teach_pace": "fast", "triage": False, "unit": "topic"}
 
 
 def fv(tmp_path):

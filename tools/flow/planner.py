@@ -33,7 +33,7 @@ from . import cram_flow, ideas, triage  # noqa: E402
 DEFAULTS = {"plan_share": 0.75, "block_min": 25, "review_every": 4, "warmup_min": 10, "break_min": 5,
             "timed_n": 10, "timed_max_min": 15, "band": [0.70, 0.75, 0.85, 0.90], "mock_window_h": 36,
             "bedtime": "23:30", "sequence_mode": "strict", "ewma_start": 3.0,
-            "teach_pace": "fast", "per_module": {}, "triage": True, "reserve": 0.10, "skim_s": 12,
+            "teach_pace": "fast", "unit": "lecture", "per_module": {}, "triage": True, "reserve": 0.10, "skim_s": 12,
             "fast": {"section_target": 4, "section_max": 5, "section_min": 3, "worked_first": ["step", "example", "code"],
                      "quiz_types": ["mcq", "cloze", "maths", "boolean", "truthtable", "trace"], "written_in_quiz": False,
                      "topic_test_max": 12, "dwell_cap_s": 12}}
@@ -264,6 +264,8 @@ def module_plan(vault: Path, m: str, t: dt.datetime, mdl: dict | None = None) ->
     names = {e["topic"] for e in entries}
 
     def topic_learned(e):
+        if ((st.get("lectures") or {}).get(f"{m}|{e['lecture']}") or {}).get("quiz_done"):
+            return True   # lecture mode: a lecture's quiz is what clears its topics for the next lecture
         if all((sti.get(i["id"]) or {}).get("state") in LEARNED for i in e["ideas"]) and e["ideas"]:
             return True
         tm = mdl["topics"].get(e["topic"]) or {}

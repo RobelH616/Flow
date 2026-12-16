@@ -25,8 +25,8 @@ export function createTopics({ onStudy }) {
         ${m.lectures.map((L) => {
           const ts = L.topics.filter(hit);
           if (!ts.length) return "";
-          return `<h4>${esc(L.lecture)}</h4><ul class="fl-tlist">${ts.map((t) => `<li class="st-${t.status.replace(/ /g, "-")}">
-            <details><summary><span class="fl-tname">${esc(t.topic)}</span> <span class="fl-chip">${esc(t.status)}</span>${t.flag ? `<span class="fl-chip warn">${esc(CODE[t.flag] || t.flag)}</span>` : ""}
+          return `<h4>${esc(L.lecture)}${L.unit ? ` <span class="fl-hint">${L.unit.ideas} ideas${L.unit.merged ? ` · ${L.unit.merged} duplicate note${L.unit.merged > 1 ? "s" : ""} merged` : ""} · spoon-feed ~${L.unit.spoon_min} min · ${L.unit.quiz_done ? `quiz ${esc(L.unit.quiz)}` : "quiz not taken"}</span>` : ""}</h4><ul class="fl-tlist">${ts.map((t) => `<li class="st-${t.status.replace(/ /g, "-")}">
+            <details><summary><span class="fl-tname">${esc(t.display || t.topic)}</span> <span class="fl-chip">${esc(t.status)}</span>${t.flag ? `<span class="fl-chip warn">${esc(CODE[t.flag] || t.flag)}</span>` : ""}
             <span class="fl-hint" title="${esc(t.stages?.header || "")}">${t.stages?.dot || ""} ${t.ideas.learned}/${t.ideas.total}${t.pct != null && t.pct < 100 ? ` · ${t.pct}% mapped` : ""}</span>
             <span class="fl-tact"><button class="fl-btn" data-study="${esc(m.module)}|${esc(t.topic)}">Study</button>
             ${t.skip ? `<button class="fl-btn" data-unskip="${esc(m.module)}|${esc(t.topic)}">Unskip</button>` : `<button class="fl-btn" data-skip="${esc(m.module)}|${esc(t.topic)}">Skip</button>`}</span></summary>
