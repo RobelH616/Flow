@@ -29,7 +29,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import cards, grade, spend, usage_guard
+from . import cards, clozefix, grade, spend, usage_guard
 
 VERSION = 4
 MODEL = os.environ.get("FLOW_EXPLAIN_MODEL", "sonnet")
@@ -172,6 +172,13 @@ def check_idea(raw: dict, hits: list[dict], note_text: str, note_stem: str, src_
             tag = f"[from your note: {note_stem}]"
         else:
             continue
+        if "[course" in tag:
+            text = clozefix.unglue(text, clozefix._vocab(note_text))
+        if not clozefix.acceptable(text):   # a cut fragment or glued words: the whole sentence from the note (else the page), or nothing
+            got = clozefix.extend(text, blanks, [note_text, hit["text"] if hit else ""])
+            if not got:
+                continue
+            text = got[0]
         checks.append({"chunk": int(k.get("chunk") or 0), "type": "cloze", "text": text, "blanks": blanks, "tag": tag})
     for c in chunks + re_:   # an unquoted chunk mostly made of the lecture's own words is grounded enough to show plainly
         c["lexical"] = round(lexical(c["text"], src_words), 2)
