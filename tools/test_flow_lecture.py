@@ -38,7 +38,8 @@ def test_lecture_11_is_one_unit_and_every_idea_is_taught_or_skimmed():
     total = sum(len(e["ideas"]) + len(e["deferred_ideas"]) for e in ents)
     assert total <= sum(len(e["ideas"]) for e in raw)          # merging never adds
     cfg = lecture.budget(V, M, L11)
-    assert len(full) * 80 / 60 <= cfg["learn"] + 1   # full explanations fit the hours; the rest are skims
+    real = {i["id"] for e in ents for i in e["ideas"] + e.get("deferred_ideas", []) if not lecture.junk(i)}
+    assert real <= full                               # nothing dropped: every real idea is a full card (no budget cut)
     real = {i["id"] for e in ents for i in e["ideas"] + e["deferred_ideas"] if not lecture.junk(i)}
     assert real <= full | skim   # every real idea is shown
 
@@ -141,3 +142,17 @@ def test_module_hours_cap_the_full_explanations():
         rows = lecture.report(V, m)
         assert sum(r["total_budget"] for r in rows) / 60 <= h + 0.1
         assert all(r["left_out"] == 0 for r in rows)
+
+
+def test_l11_keeps_every_idea_in_note_order_t1_to_t4_full():
+    es = lecture.lecture_entries(triage.entries(V, M), L11)
+    raw = [e for e in __import__("flow.ideas", fromlist=["x"]).module_ideas(V, M) if e["lecture"] == L11]
+    shown = {i["id"] for e in es for i in e["ideas"]} | {x for e in es for x in (e.get("skim_ids") or [])}
+    gone = [i for e in raw for i in e["ideas"] if i["id"] not in shown]
+    assert len(es) == 8 and len(gone) <= 1 and all(lecture.junk(i) for i in gone)   # only a duplicate mistake line merges
+    rds = next(e for e in es if e["topic"] == "Recursively Defined Structures")
+    labels = [i["label"] for i in rds["ideas"]]
+    for t in ("T1:", "T2:", "T3:", "T4:"):
+        assert any(l.startswith(t) for l in labels), t
+    lines = [int(i["line"]) for i in rds["ideas"]]
+    assert lines == sorted(lines)

@@ -428,6 +428,7 @@ def _skim(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, scope) -> dict
     """Fast pace covers EVERY idea: the ideas the budget deferred are skimmed (the claim only, ~12 s). Topic mode: at the end of
     their topic, after its section quizzes. Lecture mode: once every fully taught idea of the LECTURE is taught, the rest of
     the lecture's ideas in its own order, then the lecture's one quiz (which asks them)."""
+    s["lec_next"] = ""
     if not _fast(vault, m) or s.get("quiz") or s.get("quiz_due") or s.get("endquiz") or s.get("lquiz"):
         return None
     topic = scope["topic"] if scope != "auto" and "topic" in scope else s.get("last_topic", "")
@@ -438,10 +439,21 @@ def _skim(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, scope) -> dict
     if lec_on:
         from . import triage
         ents = lecture.lecture_entries(triage.entries(vault, m), entry["lecture"])
-        if any(not _was_taught(st["ideas"].get(i["id"])) and (st["ideas"].get(i["id"]) or {}).get("state") not in planner.LEARNED
-               for e in ents for i in e["ideas"] if not i.get("nonexam")):
-            return None   # the full spoon-feed first
-        cands = [(e, i) for e in ents for i in e.get("deferred_ideas", []) if i["id"] in set(e.get("skim_ids") or [])]
+        # note order: a skim card comes where its line is in the note, between the full cards (nothing saved for the end)
+        seq = []
+        for e in ents:
+            sk = set(e.get("skim_ids") or [])
+            allx = [(i, False) for i in e["ideas"] if not i.get("nonexam")] + [(i, True) for i in e.get("deferred_ideas", []) if i["id"] in sk]
+            seq += [(e, i, k) for i, k in sorted(allx, key=lambda x: int(x[0].get("line") or 0))]
+        seen0 = _seen(st, s)
+        first = next(((e, i, k) for e, i, k in seq if not _was_taught(st["ideas"].get(i["id"]))
+                      and (st["ideas"].get(i["id"]) or {}).get("state") not in planner.LEARNED
+                      and not (k and (i["id"] in seen0["ids"] or _textkey(i["label"]) in seen0["text"]))), None)
+        if not first or not first[2] or (s.get("current") or {}).get("iid"):
+            s["lec_next"] = first[1]["id"] if first and not first[2] else ""   # step 11 teaches exactly this one next
+            return None   # the next one in the note is a full card (or one is under way): the normal flow teaches it
+        cands = [(e, i) for e, i, k in seq if k]
+        cands = [(first[0], first[1])] + [c for c in cands if c[1]["id"] != first[1]["id"]]
     else:
         if not entry.get("deferred_ideas"):
             return None
@@ -1091,6 +1103,8 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
     # 11. the best idea on the frontier (a topic pinned from the Topics drawer goes first)
     ranked = planner.rank_ideas(vault, m, t)
     ranked = _lecture_order(vault, m, s.get("last_topic", ""), ranked)   # carry on down the lecture, never jump about
+    if s.get("lec_next") and not s.get("pin"):   # lecture mode: the next full idea in note order
+        ranked = [r for r in ranked if r["iid"] == s["lec_next"]] + [r for r in ranked if r["iid"] != s["lec_next"]]
     if not pinned:
         c = _recap_lecture(vault, st, s, m, ranked)
         if c:

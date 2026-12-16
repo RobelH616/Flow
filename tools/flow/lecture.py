@@ -359,8 +359,6 @@ def trim(vault: Path, module: str, entries: list[dict], sti: dict, items: list[d
     as fit the lecture's learn minutes are taught in full (idea_s each, best first); EVERY other idea is skimmed (skim_s, the
     claim only): nothing is skipped. The quiz then asks as many ideas as its minutes allow, full ideas first."""
     from . import cards, planner, triage
-    st = planner.settings(vault)["study"]
-    idea_s, skim_s = float(st.get("fast_idea_s", 80)), float(st.get("skim_s", 12))
     by: dict[str, list[dict]] = {}
     for e in entries:
         by.setdefault(e.get("lecture", ""), []).append(e)
@@ -376,48 +374,21 @@ def trim(vault: Path, module: str, entries: list[dict], sti: dict, items: list[d
                 r = sti.get(i["id"]) or {}
                 if (_taught(r) or r.get("state") in ("learned", "retired")) and r.get("taught_depth") != "skim":
                     keep_ids.add(i["id"])
-        # the real ideas of each note, best first (definitions / claims, then note order); junk is never its own card
-        per_note: list[list[str]] = []
+        # NOTHING is dropped (student, 2026-12-15): every real idea of every note is a full card, every low-value line
+        # (common mistakes, flashcards, table rows, headers) a skim card; all in note order. No budget cut, no per-note cap.
         for e in es:
-            mine, spare = [], []
-            for n_, i in enumerate(e["ideas"] + list(e.get("deferred_ideas", []))):
-                r = sti.get(i["id"]) or {}
-                if r.get("taught_depth") == "skim" and i["id"] not in keep_ids:
-                    skim_ok.add(i["id"])   # already given as a skim card: stays one (recap + quiz)
-                    continue
+            for i in e["ideas"] + list(e.get("deferred_ideas", [])):
                 if i["id"] in keep_ids:
                     continue
-                pr = triage._prio(i, bool(cards.bank_for(items, e["topic"], i)), i["id"] in open_ideas)
-                if junk(i):
-                    if not _header(i["label"]) and not i["label"].lstrip().startswith("Code:"):
-                        spare.append((pr, n_, i["id"]))
-                    continue
-                mine.append((pr, n_, i["id"]))
-            done = any(i["id"] in keep_ids or i["id"] in skim_ok for i in e["ideas"] + list(e.get("deferred_ideas", [])))
-            if not mine and not done and spare:   # a note made only of flashcards / mistake lines still gets its best one
-                mine = sorted(spare)[:1]
-            per_note.append([x[2] for x in sorted(mine)])
-        learn_s = budget(vault, module, lec)["learn"] * 60
-        # round robin over the notes: each note's best idea first (so no note is left out), then each note's second ...
-        order_: list[tuple[int, str]] = []
-        for rnd in range(max((len(x) for x in per_note), default=0)):
-            order_ += [(rnd, x[rnd]) for x in per_note if rnd < len(x)]
-        firsts_left = sum(1 for x in per_note if x)
-        cost = 0.0
-        for rnd, iid in order_:
-            if rnd == 0:
-                firsts_left -= 1
-            reserve = firsts_left * skim_s   # room kept for every note's first idea at least as a skim
-            if rnd < CORE_PER_NOTE and cost + idea_s + reserve <= learn_s:
-                keep_ids.add(iid)
-                cost += idea_s
-            else:   # every real idea is shown: past the hours it is a skim card (the claim only), never left out
-                skim_ok.add(iid)
-                cost += skim_s
+                r = sti.get(i["id"]) or {}
+                if r.get("taught_depth") == "skim" or junk(i):
+                    skim_ok.add(i["id"])
+                else:
+                    keep_ids.add(i["id"])
     out = []
     for e in entries:
         und = set((((sti.get("__topics") or {}).get(f"{module}|{e['topic']}") or {}).get("undefer")) or [])
-        allx = e["ideas"] + list(e.get("deferred_ideas", []))
+        allx = sorted(e["ideas"] + list(e.get("deferred_ideas", [])), key=lambda i: int(i.get("line") or 0))   # note order
         kept = [i for i in allx if i["id"] in keep_ids or i["id"] in und]
         defer = [i for i in allx if i not in kept]
         out.append(e | {"ideas": kept, "deferred_ideas": defer, "skim_ids": [i["id"] for i in defer if i["id"] in skim_ok]})
