@@ -35,7 +35,7 @@ HOURS = {   # the hours you actually have per module (cram.json study.module_hou
 }
 LEARN_SHARE = 0.6   # of a lecture's minutes after its worksheet: 60% learn, 40% quiz
 WS_MIN = {"Mathematics A": 3.5, IFP: 4.0}   # minutes per worksheet question
-WS_MAX = {"Mathematics A": 3, IFP: {"F": 3, "C": 0}}
+WS_MAX = {"Mathematics A": None, IFP: {"F": 3, "C": 0}}   # Maths: every pick (they were chosen to cover everything taught; student, 2026-12-15: non-negotiable)
 C_WS = re.compile(r"pointer|array|string|struct|malloc|dynamic|memory|heap", re.I)   # the only C lectures with a worksheet block
 C_WS_N = 3
 # per lecture (student, 2026-12-15): Maths L11-20 ~7 h in all; Haskell 30+15 min + 3 worksheet questions; C 15+10 min

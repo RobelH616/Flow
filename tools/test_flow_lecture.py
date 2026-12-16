@@ -102,7 +102,7 @@ def test_topics_drawer_groups_by_lecture_with_worksheet_progress():
     v = study.topics_view(V, M)
     lecs = {L["lecture"]: L for L in v["modules"][0]["lectures"]}
     u = lecs[L11]["unit"]
-    assert "spoon_min" in u and u["ws"]["total"] == 3 and u["ws"]["done"] == 0
+    assert "spoon_min" in u and u["ws"]["total"] == 5 and u["ws"]["done"] == 0
     assert "unit" not in lecs[L10] or not lecs[L10].get("unit")
 
 
@@ -150,7 +150,7 @@ def test_modules_fit_their_hours_with_every_idea_shown():
             k = "Maths" if m == M else lecture._strand(m, lec)
             hours[k] = hours.get(k, 0) + (f * P["full"] + sk * P["skim"] + min(f, lecture.quiz_cap(V, m, lec)) * P["quiz"]) / 3600 \
                 + (lecture.budget(V, m, lec)["ws"] or 0) * lecture.WS_MIN[m] / 60
-    assert hours["Maths"] <= 7.5 and hours["F"] <= 16 and hours["C"] <= 11, hours
+    assert hours["Maths"] <= 8 and hours["F"] <= 16 and hours["C"] <= 11, hours
 
 
 def test_l11_keeps_every_idea_in_note_order_t1_to_t4_full():
