@@ -962,6 +962,22 @@ def next_card(vault: Path, module: str = "auto", resume: bool = False, topic: st
             card = live["card"]   # a refresh or mode switch: the same card again (no question burned)
         if not card:
             card = _choose(vault, st, s, t)
+            for _ in range(3):   # never the same card twice in a row (a re-teach after a miss is a different card)
+                k = _card_key(card)
+                if not k or k != s.get("last_key") or (s.get("current") or {}).get("reteach"):
+                    break
+                _repeat_log(vault, k, card)
+                iid = card.get("iid") or card.get("idea")
+                if iid:
+                    r_ = st["ideas"].setdefault(iid, _idea_rec(card.get("module") or "", card.get("topic") or ""))
+                    r_["state"] = "taught" if r_.get("state") in ("new", "pretested", None) else r_["state"]
+                    r_["taught"] = r_.get("taught") or t.isoformat(timespec="minutes")
+                    r_["checked"] = r_.get("checked") or t.isoformat(timespec="minutes")
+                    s.setdefault("shown_ideas", []).append(iid)
+                if (s.get("current") or {}).get("iid") == iid:
+                    s["current"] = None
+                card = _choose(vault, st, s, t)
+            s["last_key"] = _card_key(card)
             if card.get("kind") in ("check", "explain"):   # rationing: cards since the last mistake retest
                 s["since_retest"] = 0 if card.get("role") == "mistake" else s.get("since_retest", 99) + (card.get("kind") == "check")
             s["live"] = {"card_id": card["card_id"], "card": card} if card.get("card_id") and card.get("kind") in ("check", "explain") else {}
@@ -970,6 +986,24 @@ def next_card(vault: Path, module: str = "auto", resume: bool = False, topic: st
         card["scope"] = "" if sc == "auto" else (f"Pinned: {sc['topic']}" if "topic" in sc else f"Module: {planner_short(sc['module'])}")
         save(vault, st)
         return card
+
+
+def _card_key(card: dict) -> str:
+    """What makes a card 'the same card': its kind, idea / question and section (not the random card id)."""
+    if card.get("kind") not in ("explain", "check"):
+        return ""
+    return "|".join(str(card.get(k) or "") for k in ("kind", "iid", "idea", "chunk", "k", "question"))
+
+
+def _repeat_log(vault: Path, key: str, card: dict) -> None:
+    try:
+        f = vault / ".hub" / "flow" / "repeat.log"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with f.open("a", encoding="utf-8") as fh:
+            fh.write(f"{planner.now().isoformat(timespec='seconds')} WARNING same card twice in a row, moved on: {key[:160]} "
+                     f"| {str(card.get('label') or '')[:80]}\n")
+    except OSError:
+        pass
 
 
 def _plan(vault: Path, t: dt.datetime) -> dict:
@@ -1157,6 +1191,8 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
             continue
         if rec.get("taught") and not rec.get("checked") and _fast(vault, m):   # taught: its section quiz comes
             continue
+        if rec.get("taught") and _fast(vault, m) and _lec_mode(vault, m, (_entry(vault, m, r["topic"]) or {}).get("lecture", "")):
+            continue   # lecture mode: a taught idea is never taught again from the frontier (its quiz / Review / a miss re-teach it)
         key = f"{m}|{r['topic']}"
         if key not in s.setdefault("opened", []):   # a new topic opens with the plan strip
             s["opened"].append(key)

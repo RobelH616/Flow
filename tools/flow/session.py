@@ -618,9 +618,23 @@ def review_start(vault: Path, module: str = "*") -> dict:
     return review.start(vault, module or "*")
 
 
+_LAST_REVIEW: dict = {}
+
+
 def review_next(vault: Path, module: str = "*") -> dict:
     module = module or "*"
     c = review.next_item(vault, module)
+    for _ in range(3):   # never the same question twice in a row
+        k = c and (c.get("qid") or c.get("question") or c.get("idea"))
+        if not k or k != _LAST_REVIEW.get(module):
+            break
+        try:
+            with (vault / ".hub" / "flow" / "repeat.log").open("a", encoding="utf-8") as fh:
+                fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} WARNING review served the same question twice, moved on: {str(k)[:120]}\n")
+        except OSError:
+            pass
+        c = review.next_item(vault, module)
+    _LAST_REVIEW[module] = c and (c.get("qid") or c.get("question") or c.get("idea"))
     if c is None:
         return {"kind": "review-done", "summary": review.summary(module)}
     c = c | {"kind": "check"}
