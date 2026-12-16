@@ -108,6 +108,48 @@ def grade_drawing(card: dict, png: str, model: str | None = None) -> dict:
             "abstain": bool(best.get("abstain")), "votes": 1}
 
 
+WS_SCHEMA = {"type": "object", "required": ["read", "parts", "overall", "first_error", "fix", "abstain"], "properties": {
+    "read": {"type": "string"},
+    "parts": {"type": "array", "items": {"type": "object", "required": ["part", "verdict", "note"], "properties": {
+        "part": {"type": "string"}, "verdict": {"type": "string", "enum": ["right", "partly", "wrong", "missing"]},
+        "note": {"type": "string"}}}},
+    "overall": {"type": "string", "enum": ["right", "partial", "wrong"]},
+    "first_error": {"type": "string"}, "fix": {"type": "string"}, "abstain": {"type": "boolean"}}}
+WS_SYSTEM = ("You mark a university maths / programming worksheet answer written by hand on a whiteboard. Use the Read tool on "
+             "board.png (the student's working), and on solution.png / question.png when they are named. First transcribe what "
+             "the board says into `read` (plain text, maths as LaTeX between $...$; write [unclear] where you cannot read it). "
+             "Then mark each part of the question against the official solution: a right final answer reached by a wrong method "
+             "is 'partly'; a different but valid method is right; a part with nothing on the board is 'missing'. `first_error`: "
+             "the first wrong step, quoted from the board, and why it is wrong (empty if none). `fix`: one or two sentences on "
+             "what to do instead. Use the lecture's notation. If the board is blank or unreadable, abstain. Be brief.")
+
+
+def grade_ws_board(question: str, solution: str, folder: str, files: list[str], model: str | None = None) -> dict:
+    """Mark a worksheet whiteboard against the official solution: one call that may only Read the files in `folder`."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        raise RuntimeError("not run in tests")
+    if usage_guard.VAULT:   # the one gate in front of every Claude call
+        ok, why = usage_guard.allow(usage_guard.VAULT, "fg", 0)
+        if not ok:
+            raise RuntimeError(why)
+    elif spend.capped():
+        raise RuntimeError("Daily AI budget reached")
+    cmd = [CLAUDE, "-p", "--model", model or DECIDER, "--output-format", "json", "--json-schema", json.dumps(WS_SCHEMA),
+           "--system-prompt", WS_SYSTEM, "--tools", "Read", "--allowedTools", "Read", "--strict-mcp-config",
+           "--disable-slash-commands", "--no-session-persistence"]
+    prompt = (f"Question (text from the worksheet PDF):\n{question[:3000]}\n\nOfficial solution (text):\n{solution[:3000] or '(see solution.png)'}\n\n"
+              f"Files in the current folder: {', '.join(files)}. The student's working is board.png.")
+    r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       timeout=180, cwd=folder)
+    out = json.loads(r.stdout)
+    spend.add(out.get("total_cost_usd"), "mark")
+    if usage_guard.VAULT:
+        usage_guard.record(usage_guard.VAULT, "mark", model or "", out.get("total_cost_usd"), "fg")
+    if out.get("is_error"):
+        raise RuntimeError((out.get("result") or "Claude error")[:300])
+    return out.get("structured_output") or json.loads(re.search(r"\{.*\}", out.get("result", ""), re.S).group(0))
+
+
 def _prompt(card: dict, answer: str) -> str:
     pts = "\n".join(f"- {p}" for p in card.get("key_points") or [])
     return (f"Question: {card['prompt']}\n\nExpected answer (from the lecture notes): {card['expected']}\n"

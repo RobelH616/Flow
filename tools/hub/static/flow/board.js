@@ -61,5 +61,13 @@ export async function mountBoard(host, key, { height = 400, fill = false, onStat
   const flush = async () => { clearTimeout(timer); await save(); };
   const destroy = async () => { await flush(); dead = true; try { setTimeout(() => root.unmount(), 0); } catch (e) { /* gone */ } };
   window.addEventListener("pagehide", flush);
-  return { expand, flush, destroy, toggle: expand, isOpen: () => true };
+  const png = async () => {   // the board as a PNG data URL (its own background, so light-on-dark ink stays readable); null if empty
+    if (!api_) return null;
+    const elements = api_.getSceneElements().filter((e) => !e.isDeleted);
+    if (!elements.length) return null;
+    const blob = await Lib.exportToBlob({ elements, files: api_.getFiles(), mimeType: "image/png", maxWidthOrHeight: 1800, exportPadding: 24,
+      appState: { exportBackground: true, viewBackgroundColor: api_.getAppState().viewBackgroundColor, exportWithDarkMode: false } });
+    return await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(blob); });
+  };
+  return { expand, flush, destroy, png, toggle: expand, isOpen: () => true };
 }

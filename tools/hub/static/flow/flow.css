@@ -370,3 +370,9 @@ body.fl-fullon { overflow: hidden; }
 @keyframes fl-slide { from { transform: translateX(40px); opacity: 0; } to { transform: none; opacity: 1; } }
 .fl-wstext { white-space: pre-wrap; text-align: left; font: inherit; margin: 0; }
 .fl-wsmark .fl-wsaskbox { margin-top: 4px; }
+.fl-wsai { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--f-line, #444); border-radius: 8px; }
+.fl-wsai[hidden] { display: none; }
+.fl-wsparts { margin: 6px 0; padding-left: 18px; }
+.fl-wsparts .v-right b { color: var(--f-good, #6c6); } .fl-wsparts .v-wrong b, .fl-wsparts .v-missing b { color: var(--f-bad, #e66); }
+.fl-wsparts .v-partly b { color: var(--f-warn, #db6); }
+.fl-marks .fl-btn.suggest { outline: 2px solid var(--f-accent); }

@@ -880,7 +880,9 @@ export function createPlayer(root, shell) {
         ${c.skipped ? `<div class="fl-hint">${c.skipped} question${c.skipped === 1 ? "" : "s"} on lower-weight ideas left out (short on time).</div>` : ""}</div>
       <div class="fl-wsboard"><div class="fl-scratchhost"></div>
         <aside class="fl-sol" hidden><div class="fl-solbody"></div>
-          <div class="fl-wsmark" hidden><div class="fl-kind">Ask about the solution <kbd>Q</kbd></div><div class="fl-wsaskbox"></div></div></aside></div>`;
+          <div class="fl-wsmark" hidden><div class="fl-actions"><button class="fl-btn" data-ws="markboard">Mark my board <kbd>M</kbd></button></div>
+            <div class="fl-wsai" hidden></div>
+            <div class="fl-kind">Ask about the solution <kbd>Q</kbd></div><div class="fl-wsaskbox"></div></div></aside></div>`;
     if (!imgs && c.text) renderMd(c.text, el.querySelector(".fl-q"));
     el.querySelectorAll(".fl-wsq .fl-wsimg").forEach((im) => {
       im.onclick = () => el.querySelector(".fl-wsq").classList.toggle("zoom");
@@ -895,7 +897,36 @@ export function createPlayer(root, shell) {
     const board = await mountBoard(host, c.board_key, { height: 400, fill: true });
     if (board) P.board = board; else P.scratch = await mountScratch(host, c.board_key, { open: true, renderMd });
     P.wsExpand = () => (P.board || P.scratch)?.toggle?.();
-    let shown = false, busy = false, solText = "";
+    let shown = false, busy = false, solText = "", aiMark = null, marking = false;
+    const aiBox = el.querySelector(".fl-wsai"), mbBtn = el.querySelector('[data-ws="markboard"]');
+    const VERD = { right: "✓", partly: "½", wrong: "✗", missing: "–" };
+    const markBoard = async () => {   // Claude reads the whiteboard and marks it against the official solution; you still press 1/2/3
+      if (!shown || marking) return;
+      if (!P.board?.png) { aiBox.hidden = false; aiBox.textContent = "This board can't be exported (the whiteboard didn't load)."; return; }
+      marking = true; mbBtn.disabled = true; mbBtn.innerHTML = "Marking your board…"; aiBox.hidden = false; aiBox.textContent = "Reading your handwriting…";
+      try {
+        await P.board.flush?.();
+        const png = await P.board.png();
+        if (!png) { aiBox.textContent = "The board is empty: write your working on it first."; return; }
+        const r = await post("/api/flow/study/worksheet-markboard", { card_id: c.card_id, png });
+        if (r.error) { aiBox.textContent = r.error; return; }
+        aiMark = r;
+        const sug = { right: "right", partial: "partial", wrong: "wrong" }[r.overall] || "";
+        const label = { right: "Right (1)", partial: "Partly (2)", wrong: "Wrong (3)" }[r.overall] || "";
+        aiBox.innerHTML = `<div class="fl-kind">Claude's marking ${r.abstain ? "· couldn't read it" : `· suggests <b>${label}</b>`}</div>
+          <details class="fl-wsread"><summary>What it read from your board</summary><div class="md" data-md="read"></div></details>
+          <ul class="fl-wsparts">${(r.parts || []).map((x, i) => `<li class="v-${esc(x.verdict)}"><b>${VERD[x.verdict] || ""} ${esc(x.part)}</b> <span data-md="p${i}"></span></li>`).join("")}</ul>
+          ${r.first_error ? `<div><b>First mistake:</b> <span data-md="err"></span></div>` : ""}${r.fix ? `<div><b>Fix:</b> <span data-md="fix"></span></div>` : ""}
+          <div class="fl-hint">Misread something? Say so in the chat below. Your mark is still yours: press 1 / 2 / 3.</div>`;
+        renderMd(r.read || "", aiBox.querySelector('[data-md="read"]'));
+        (r.parts || []).forEach((x, i) => renderMd(x.note || "", aiBox.querySelector(`[data-md="p${i}"]`)));
+        if (r.first_error) renderMd(r.first_error, aiBox.querySelector('[data-md="err"]'));
+        if (r.fix) renderMd(r.fix, aiBox.querySelector('[data-md="fix"]'));
+        marks.querySelectorAll("[data-m]").forEach((b) => b.classList.toggle("suggest", !r.abstain && b.dataset.m === sug));
+      } catch (e) { aiBox.textContent = "Couldn't mark it: " + (e.message || e); }
+      finally { marking = false; mbBtn.disabled = false; mbBtn.innerHTML = `Mark again <kbd>M</kbd>`; }
+    };
+    mbBtn.onclick = markBoard;
     const askBox = el.querySelector(".fl-wsaskbox");
     const mountAsk = () => {   // follow-up questions on the official solution (its own remembered thread per question)
       if (askBox.dataset.ready) return;
@@ -907,6 +938,7 @@ export function createPlayer(root, shell) {
         about: async () => `The student is doing a worksheet question in Flow (${c.module || ""}, ${c.label || ""}, topic "${c.topic || ""}") and has `
           + `revealed the official solution. The question (text from the PDF): """${(c.alt || c.text || "").slice(0, 2500)}""". `
           + `The official solution${solText ? `: """${solText.slice(0, 2500)}"""` : " was shown to them as an image of the solutions sheet"}. `
+          + (aiMark ? `Claude marked their whiteboard: it read """${(aiMark.read || "").slice(0, 1500)}"""; verdicts: ${(aiMark.parts || []).map((x) => `${x.part}: ${x.verdict} (${x.note})`).join("; ")}; first mistake: ${aiMark.first_error || "none"}. If they say it misread something, re-mark with their correction. ` : "")
           + "Answer their follow-up about it: explain the step or the method, why it works, or where their working went wrong. "
           + "Use the lecture's notation and methods; check course facts with ask_course.py and tag sources as usual. Be brief.\n\n",
       });
@@ -929,7 +961,7 @@ export function createPlayer(root, shell) {
       if (!shown || busy || !m) return;
       busy = true;
       marks.querySelectorAll("button").forEach((b) => (b.disabled = true));
-      safeShow(() => post("/api/flow/study/worksheet-mark", { card_id: c.card_id, mark: m, mine: "" }));
+      safeShow(() => post("/api/flow/study/worksheet-mark", { card_id: c.card_id, mark: m, mine: aiMark?.first_error ? `[Claude, from the board] ${aiMark.first_error}`.slice(0, 300) : "" }));
     };
     const go = (path) => { if (busy) return; busy = true; safeShow(() => post(path, { card_id: c.card_id })); };
     btn.onclick = reveal; P.enter = null;
@@ -940,6 +972,7 @@ export function createPlayer(root, shell) {
       if (k === "a" || (k === " " && !shown)) { reveal(); return true; }
       if (k === "s") { go("/api/flow/study/worksheet-skip"); return true; }
       if (k === "q") { focusAsk(); return true; }
+      if (k === "m" && shown) { markBoard(); return true; }
       if (shown && ["1", "2", "3"].includes(k)) { mark(["right", "partial", "wrong"][+k - 1]); return true; }
       return false;
     };

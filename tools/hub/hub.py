@@ -4854,6 +4854,14 @@ def api_flow_ws_solution():
     return jsonify(study.worksheet_solution(VAULT, str(b.get("card_id", "")), str(b.get("typed", ""))))
 
 
+@app.post("/api/flow/study/worksheet-markboard")
+def api_flow_ws_markboard():
+    """Mark my board: the worksheet whiteboard marked against the official solution (after Show answer)."""
+    from flow import study
+    b = request.get_json(force=True) or {}
+    return jsonify(study.worksheet_markboard(VAULT, str(b.get("card_id", "")), str(b.get("png", ""))))
+
+
 @app.post("/api/flow/study/worksheet-mark")
 def api_flow_ws_mark():
     from flow import study

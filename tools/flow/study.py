@@ -770,6 +770,46 @@ def worksheet_solution(vault: Path, card_id: str, typed: str = "") -> dict:
     return out
 
 
+def worksheet_markboard(vault: Path, card_id: str, png_b64: str) -> dict:
+    """Mark my board: the whiteboard (a PNG from the page) marked against the official solution by Claude. Only after Show
+    answer. Nothing is recorded here: the student still marks themselves 1 / 2 / 3 (the suggestion is only shown)."""
+    import base64, shutil, tempfile
+    from . import grade, wsblock
+    p = session.PENDING.get(card_id)
+    if not p or p.get("type") != "worksheet":
+        return {"error": "That question has gone."}
+    if not p.get("revealed"):
+        return {"error": "Show the answer first."}
+    try:
+        raw = base64.b64decode(png_b64.split(",", 1)[-1], validate=False)
+    except ValueError:
+        return {"error": "Couldn't read the board picture."}
+    if len(raw) < 200:
+        return {"error": "The board is empty."}
+    it = p.get("item") or {}
+    folder = tempfile.mkdtemp(prefix="wsmark-")
+    try:
+        (Path(folder) / "board.png").write_bytes(raw)
+        files = ["board.png"]
+        for name, spec in (("solution.png", it.get("sspec")), ("question.png", it.get("qspec"))):
+            try:
+                img = wsblock.image(vault, spec, 0) if spec else None
+            except Exception:
+                img = None
+            if img:
+                (Path(folder) / name).write_bytes(img)
+                files.append(name)
+        q = it.get("alt") or wsblock.ALT.get(json.dumps(it.get("qspec"), sort_keys=True)) or p.get("prompt") or ""
+        try:
+            r = grade.grade_ws_board(str(q), str(p.get("expected") or ""), folder, files)
+        except Exception as e:
+            return {"error": f"Couldn't mark it: {str(e)[:200]}"}
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    p["board_mark"] = r
+    return r
+
+
 def worksheet_image(vault: Path, card_id: str, kind: str, i: int) -> bytes | None:
     """A crop from the question's (or, once revealed, the solution's) page; never the solution before Show answer."""
     from . import wsblock
