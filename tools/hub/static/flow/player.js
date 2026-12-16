@@ -58,7 +58,7 @@ export function createPlayer(root, shell) {
       if (review()) return;
       if (card.module && card.module !== shell.module) shell.useModule(card.module);
     } else if (isReview !== review() || isCram !== cramOn()) return;
-    tts.stop(); P.gotit = null; P.step = null; P.vkey = null; P.skip = null; P.enter = null; P.scratch = null; clearTimeout(P.poll);
+    tts.stop(); P.wsAskClose = null; P.gotit = null; P.step = null; P.vkey = null; P.skip = null; P.enter = null; P.scratch = null; clearTimeout(P.poll);
     if (P.board) { P.board.destroy?.(); P.board = null; }   // a worksheet board saves itself when its card goes
     if (card.kind !== "writing") P.writes = 0;
     if (card.kind !== "wait") P.waits = 0;
@@ -874,11 +874,12 @@ export function createPlayer(root, shell) {
     el.innerHTML = `<div class="fl-wsbar">${kindLine(esc(plainTex(c.label || "Worksheet")), `<span class="pill">${esc(c.topic || "")}</span><span class="fl-hint">${"★".repeat(c.stars || 1)} · ${c.core === false ? "optional · " : ""}no calculator</span>`)}
         <div class="fl-actions"><button class="fl-btn primary" data-ws="show">Show answer <kbd>A</kbd></button>
         <span class="fl-marks" hidden><button class="fl-btn" data-m="right">Right <kbd>1</kbd></button><button class="fl-btn" data-m="partial">Partly <kbd>2</kbd></button><button class="fl-btn" data-m="wrong">Wrong <kbd>3</kbd></button></span>
-        <button class="fl-btn" data-ws="skip">Skip <kbd>S</kbd></button><button class="fl-btn" data-ws="park">Later</button><button class="fl-btn" data-ws="full" title="Full screen on/off">⛶ <kbd>F</kbd></button>
+        <button class="fl-btn" data-ws="ask">Ask AI <kbd>Q</kbd></button><button class="fl-btn" data-ws="skip">Skip <kbd>S</kbd></button><button class="fl-btn" data-ws="park">Later</button><button class="fl-btn" data-ws="full" title="Full screen on/off">⛶ <kbd>F</kbd></button>
         ${c.file ? `<a class="fl-hint" href="/file/${encodeURI(c.file)}" target="_blank" rel="noopener">PDF</a>` : ""}</div></div>
       <div class="fl-wsq">${imgs || `<div class="fl-body fl-q"></div>`}<div class="fl-sr">${esc(c.alt || "")}</div>
         ${c.skipped ? `<div class="fl-hint">${c.skipped} question${c.skipped === 1 ? "" : "s"} on lower-weight ideas left out (short on time).</div>` : ""}</div>
       <div class="fl-wsboard"><div class="fl-scratchhost"></div>
+        <aside class="fl-wsask" hidden><div class="fl-wsaskhead"><b>Ask about this question</b><button class="fl-iconbtn" data-ws="askx">Close <kbd>Q</kbd></button></div><div class="fl-wsaskbox"></div></aside>
         <aside class="fl-sol" hidden><div class="fl-solbody"></div>
           <div class="fl-wsmark" hidden><input class="fl-wsmine" aria-label="What went wrong (optional)" placeholder="What went wrong? (optional, your own words)" maxlength="300"></div></aside></div>`;
     if (!imgs && c.text) renderMd(c.text, el.querySelector(".fl-q"));
@@ -895,11 +896,35 @@ export function createPlayer(root, shell) {
     const board = await mountBoard(host, c.board_key, { height: 400, fill: true });
     if (board) P.board = board; else P.scratch = await mountScratch(host, c.board_key, { open: true, renderMd });
     P.wsExpand = () => (P.board || P.scratch)?.toggle?.();
-    let shown = false, busy = false;
+    let shown = false, busy = false, solText = "";
+    const askPane = el.querySelector(".fl-wsask"), askBox = el.querySelector(".fl-wsaskbox");
+    const ask = async (open) => {   // follow-up questions to the tutor about THIS worksheet question (its own remembered thread)
+      askPane.hidden = open === undefined ? !askPane.hidden : !open;
+      if (askPane.hidden) return;
+      if (!askBox.dataset.ready) {
+        askBox.dataset.ready = "1";
+        await window.chatPanel(askBox, {
+          key: "ws:" + (c.board_key || c.card_id), mode: "auto", module: c.module || "", topic: c.note || "", fold: true,
+          placeholder: shown ? "Ask about the question or the official solution…" : "Stuck? Describe what you've tried, ask for a hint…",
+          empty: "Ask anything about this question: a hint, a step you don't follow, why the method works.",
+          about: async () => `The student is doing a worksheet question in Flow (${c.module || ""}, ${c.label || ""}, topic "${c.topic || ""}"). `
+            + `The question (text from the PDF): """${(c.alt || c.text || "").slice(0, 2500)}""". `
+            + (shown
+              ? `They have revealed the official solution${solText ? `: """${solText.slice(0, 2500)}"""` : " (shown to them as an image)"}. Explain freely: the method, why each step works, and the mistake they describe. `
+              : "They have NOT seen the official solution yet. Ask what they have tried if they haven't said, then give ONE hint or the next step only; never the full solution or final answer unless they say they have attempted it and ask for it. ")
+            + "Use the lecture's notation and methods; check course facts with ask_course.py and tag sources as usual. Be brief.\n\n",
+        });
+      }
+      askBox.querySelector("textarea")?.focus();
+    };
+    el.querySelector('[data-ws="ask"]').onclick = () => ask();
+    el.querySelector('[data-ws="askx"]').onclick = () => ask(false);
+    P.wsAskClose = () => { if (askPane.hidden) return false; askPane.hidden = true; return true; };
     const reveal = async () => {
       if (shown) { sol.hidden = !sol.hidden; return; }   // A again: hide / show the answer panel (the board stays)
       shown = true; btn.disabled = true;
       const r = await post("/api/flow/study/worksheet-solution", { card_id: c.card_id, typed: "" });
+      solText = [r.solution, r.note, r.method].filter(Boolean).join("\n\n");
       sol.hidden = false;
       const simgs = (r.images || []).map((u) => `<img class="fl-wsimg" src="${esc(u)}" alt="Official solution">`).join("");
       if (simgs) solBody.innerHTML = `<div class="fl-kind">Official solution ${esc(r.tag || "")}</div><div class="fl-wsimgs">${simgs}</div>`;
@@ -922,6 +947,7 @@ export function createPlayer(root, shell) {
     P.vkey = (k) => {
       if (k === "a" || (k === " " && !shown)) { reveal(); return true; }
       if (k === "s") { go("/api/flow/study/worksheet-skip"); return true; }
+      if (k === "q") { ask(); return true; }
       if (shown && ["1", "2", "3"].includes(k)) { mark(["right", "partial", "wrong"][+k - 1]); return true; }
       return false;
     };
@@ -1116,6 +1142,7 @@ export function createPlayer(root, shell) {
     },
     park() {   // Esc: leave full screen first; on a windowed worksheet, park it
       const el = root.querySelector(".fl-card");
+      if (P.card?.kind === "worksheet" && P.wsAskClose?.()) return true;   // Esc closes the Ask panel first
       if (el?.classList.contains("fl-full")) { toggleFull(); return true; }
       if (P.card?.kind === "worksheet" && P.wsPark) { P.wsPark(); return true; }
       return false;

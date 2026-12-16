@@ -68,6 +68,7 @@ def test_full_screen_worksheet_layout(tmp_path, w, h):
 <button class="fl-btn">Skip</button><button class="fl-btn">Later</button></div></div>
 <div class="fl-wsq"><img class="fl-wsimg" id=qi src="{q.as_uri()}"><div class="fl-sr">alt</div></div>
 <div class="fl-wsboard" id=wb><div class="fl-scratchhost"><div class="fl-xboard fill"><div class="fl-xbhead">board</div><div class="fl-xbbody" id=bb><div class="fl-xbmount"></div></div></div></div>
+<aside class="fl-wsask" id=ask hidden><div class="fl-wsaskhead"><b>Ask</b></div><div class="fl-wsaskbox"><textarea></textarea></div></aside>
 <aside class="fl-sol" id=sol hidden><div class="fl-solbody"><div class="fl-wsimgs"><img class="fl-wsimg" id=si src="{s.as_uri()}"></div></div></aside></div>
 </div></main></div><script>document.getElementById('show').onclick=()=>document.getElementById('sol').hidden=false;</script>"""
     f = tmp_path / "ws.html"
@@ -90,6 +91,10 @@ def test_full_screen_worksheet_layout(tmp_path, w, h):
         pg.wait_for_timeout(350)   # the slide-in animation
         s_ = pg.evaluate("""() => { const s = document.getElementById('sol').getBoundingClientRect(), wb = document.getElementById('wb').getBoundingClientRect();
           return {dbg: [s.top, s.bottom, s.right, wb.top, wb.bottom, wb.right, wb.left, innerWidth], visible: !document.getElementById('sol').hidden, over: s.top >= wb.top - 1 && s.bottom <= wb.bottom + 1 && s.right <= innerWidth + 1, w: s.width}; }""")
+        pg.evaluate("document.getElementById('ask').hidden = false")
+        pg.wait_for_timeout(250)
+        a_ = pg.evaluate("""() => { const a = document.getElementById('ask').getBoundingClientRect(), wb = document.getElementById('wb').getBoundingClientRect();
+          return a.width > 280 && a.left >= wb.left - 1 && a.top >= wb.top - 1 && a.bottom <= wb.bottom + 1 && a.right <= innerWidth; }""")
         pg.screenshot(path=str(tmp_path / f"ws_{w}.png"))
         br.close()
     assert r["c"] == [w, h], r                                # the whole viewport
@@ -97,3 +102,4 @@ def test_full_screen_worksheet_layout(tmp_path, w, h):
     assert r["bTop"] >= r["qBottom"] - 1 and r["bBottom"] >= h - 24 and (r["bBottom"] - r["bTop"]) >= 0.45 * h   # the board fills the rest
     assert r["showOk"] and r["docX"] <= w and r["noScroll"] and r["cBottom"] <= h   # nothing clipped, the page behind never scrolls
     assert s_["visible"] and s_["over"] and s_["w"] > 300, s_      # the answer slides over the board
+    assert a_                                                    # the Ask panel opens over the board, inside the screen

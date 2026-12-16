@@ -26,6 +26,7 @@ export const KEYMAP = [
   ["A / Space", "worksheet: show the official answer (this question only); A again hides / shows it", "worksheet"],
   ["1 / 2 / 3", "worksheet: mark yourself Right / Partly / Wrong (after the answer)", "worksheet"],
   ["S", "worksheet: skip this question (left as not attempted)", "worksheet"],
+  ["Q", "worksheet: ask the AI about this question (hints before the answer, full explanations after)", "worksheet"],
   ["Shift+B", "worksheet: make the whiteboard bigger / smaller", "worksheet"],
   ["F", "full screen on / off (worksheets open full screen)", "any"],
   ["G", "every topic (Topics drawer)", "any"],
