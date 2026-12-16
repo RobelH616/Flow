@@ -168,7 +168,7 @@ def entries(vault: Path, module: str) -> list[dict]:
     return out
 
 
-PLAN_V = 2   # bump when the planning logic changes
+PLAN_V = 3   # bump when the planning logic changes
 
 
 def _plan_file(vault: Path, module: str) -> Path:

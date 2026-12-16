@@ -808,6 +808,9 @@ export function createPlayer(root, shell) {
       if (c.fast && k === "s") { showDeeper(); return true; }
       if (k === "shift-s") k = "s";
       if (k === "e" && c.fallback) { explainNow(); return true; }
+      if (k === "e" && c.skim && c.iid) {   // a skim card: open this idea as a full card (explanation + example)
+        return safeShow(() => post("/api/flow/study/next", { module: c.module, topic: c.topic, idea: c.iid })), true;
+      }
       const kind = { s: "simpler", e: "example", w: "why", d: "diagram" }[k];
       if (kind) { ask(kind); return true; }
       if (k === "[") { if (cur > 0) { cur--; paint(); } return true; }

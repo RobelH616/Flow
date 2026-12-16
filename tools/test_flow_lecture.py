@@ -39,7 +39,7 @@ def test_lecture_11_is_one_unit_and_every_idea_is_taught_or_skimmed():
     assert total <= sum(len(e["ideas"]) for e in raw)          # merging never adds
     cfg = lecture.budget(V, M, L11)
     real = {i["id"] for e in ents for i in e["ideas"] + e.get("deferred_ideas", []) if not lecture.junk(i)}
-    assert real <= full                               # nothing dropped: every real idea is a full card (no budget cut)
+    assert real <= full | skim                        # nothing dropped: every real idea is a full card or a skim
     real = {i["id"] for e in ents for i in e["ideas"] + e["deferred_ideas"] if not lecture.junk(i)}
     assert real <= full | skim   # every real idea is shown
 
@@ -59,12 +59,9 @@ def test_quiz_covers_each_idea_once_up_to_its_minutes():
     sti = {i: {"state": "taught", "taught_depth": "skim"} for e in ents for i in (e.get("skim_ids") or [])}
     cap = lecture.quiz_cap(V, M, L11)
     ids = lecture.quiz_ids(ents, sti, random.Random(1), cap)
-    every = {i["id"] for e in ents for i in e["ideas"]} | set(sti)
-    got = [i for _, i in ids]
-    assert len(got) == len(set(got)) == min(cap, len(every)) and set(got) <= every   # as many as the quiz minutes allow
-    # the full ideas come first when the quiz has to leave some out
     full = {i["id"] for e in ents for i in e["ideas"]}
-    assert full <= set(got) and cap > 0
+    got = [i for _, i in ids]
+    assert cap == 15 and len(got) == len(set(got)) == min(cap, len(full)) and set(got) <= full   # full ideas only, once each
 
 
 def test_a_started_lecture_keeps_its_plan_and_learned_ideas_are_still_quizzed():
@@ -105,7 +102,7 @@ def test_topics_drawer_groups_by_lecture_with_worksheet_progress():
     v = study.topics_view(V, M)
     lecs = {L["lecture"]: L for L in v["modules"][0]["lectures"]}
     u = lecs[L11]["unit"]
-    assert "spoon_min" in u and u["ws"]["total"] == 5 and u["ws"]["done"] == 0
+    assert "spoon_min" in u and u["ws"]["total"] == 3 and u["ws"]["done"] == 0
     assert "unit" not in lecs[L10] or not lecs[L10].get("unit")
 
 
@@ -134,14 +131,26 @@ def test_ifp_lecture_ids_and_pairs():
     assert {e["lecture"] for e in out} == {"C08 Searching"}
     assert lecture.lecture_code(ifp, "F05 Higher-Order") == "F05"
     assert lecture.budget(V, ifp, "C03 Decisions & Recursion in C")["ws"] == 0
-    assert lecture.budget(V, ifp, "F05 Higher-Order Functions")["ws"] == 2
+    assert lecture.budget(V, ifp, "F05 Higher-Order Functions")["ws"] == 3
+    assert lecture.budget(V, ifp, "C11 Pointers in C")["ws"] == 3
 
 
-def test_module_hours_cap_the_full_explanations():
-    for m, h in [(M, 12), ("Imperative and Functional Programming", 12)]:
-        rows = lecture.report(V, m)
-        assert sum(r["total_budget"] for r in rows) / 60 <= h + 0.1
-        assert all(r["left_out"] == 0 for r in rows)
+def test_modules_fit_their_hours_with_every_idea_shown():
+    P = lecture.PACE
+    hours = {}
+    for m in (M, "Imperative and Functional Programming"):
+        es = triage.entries(V, m)
+        for lec in dict.fromkeys(e["lecture"] for e in es):
+            if not lecture.scoped(V, m, lec):
+                continue
+            le = lecture.lecture_entries(es, lec)
+            f = sum(len(e["ideas"]) for e in le)
+            sk = sum((len(e.get("skim_ids") or []) + 1) // 2 for e in le)
+            assert f + sum(len(e.get("skim_ids") or []) for e in le) == sum(len(e["ideas"]) + len(e.get("deferred_ideas", [])) for e in le)
+            k = "Maths" if m == M else lecture._strand(m, lec)
+            hours[k] = hours.get(k, 0) + (f * P["full"] + sk * P["skim"] + min(f, lecture.quiz_cap(V, m, lec)) * P["quiz"]) / 3600 \
+                + (lecture.budget(V, m, lec)["ws"] or 0) * lecture.WS_MIN[m] / 60
+    assert hours["Maths"] <= 7.5 and hours["F"] <= 16 and hours["C"] <= 11, hours
 
 
 def test_l11_keeps_every_idea_in_note_order_t1_to_t4_full():

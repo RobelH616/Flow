@@ -35,7 +35,37 @@ HOURS = {   # the hours you actually have per module (cram.json study.module_hou
 }
 LEARN_SHARE = 0.6   # of a lecture's minutes after its worksheet: 60% learn, 40% quiz
 WS_MIN = {"Mathematics A": 3.5, IFP: 4.0}   # minutes per worksheet question
-WS_MAX = {"Mathematics A": None, IFP: {"F": 2, "C": 0}}
+WS_MAX = {"Mathematics A": 3, IFP: {"F": 3, "C": 0}}
+C_WS = re.compile(r"pointer|array|string|struct|malloc|dynamic|memory|heap", re.I)   # the only C lectures with a worksheet block
+C_WS_N = 3
+# per lecture (student, 2026-12-15): Maths L11-20 ~7 h in all; Haskell 30+15 min + 3 worksheet questions; C 15+10 min
+LEC_MIN = {"Mathematics A": {"learn": 27, "quiz": 6}, IFP: {"F": {"learn": 30, "quiz": 15}, "C": {"learn": 15, "quiz": 10}}}
+FULL_CAP = {"Mathematics A": 15, IFP: {"F": 12, "C": 6}}   # full cards per lecture: definitions, rules, methods, worked examples
+QUIZ_N = {"Mathematics A": 15, IFP: {"F": 12, "C": 8}}     # quiz questions per lecture, on the full ideas
+PACE = {"full": 70, "skim": 15, "quiz": 23}   # skim = one card of up to 2 lines   # seconds, your measured medians (results.jsonl / study.json)
+_DEF = re.compile(r"^\W*(definition|def\.)|\bis defined\b|\bis called\b|\bdenoted\b", re.I)
+_RULE = re.compile(r"^\W*(theorem|rule|law|lemma|corollary|principle|property|axiom|formula|identity|method|recipe|algorithm|"
+                   r"procedure|template|key (idea|fact|rule)|proof)\b|^\W*[A-Z]{1,2}\d+\s*[:.]|\b(theorem|principle|rule|law|"
+                   r"formula|inclusion.exclusion|bayes|pigeonhole|binomial|de morgan)\b", re.I)
+
+
+def core_rank(idea: dict) -> int:
+    """0 definition, 1 rule / law / theorem / named method, 2 worked example, 3 anything else (a skim card)."""
+    lab, w = (idea.get("label") or "").strip(), (idea.get("where") or "").lower()
+    if junk(idea):
+        return 3
+    if _DEF.search(lab) or "definition" in (idea.get("section") or "").lower():
+        return 0
+    if _RULE.search(lab):
+        return 1
+    if w == "example" or lab.lower().startswith("worked example"):
+        return 2
+    return 3
+
+
+def _by(table: dict, module: str, lecture: str):
+    v = table.get(module)
+    return v.get(_strand(module, lecture)) if isinstance(v, dict) else v
 CORE_PER_NOTE = 2   # at most this many of a note's ideas taught in full (definitions / claims first)
 QUIZ_S = 30   # seconds per quiz question (MCQ, exam pace) when sizing the quiz to its minutes
 # not taught as their own card: common-mistake lines, flashcard copies of an idea, table rows, slide crumbs, headings, code lines
@@ -97,21 +127,14 @@ def budget(vault: Path, module: str, lecture: str) -> dict:
     if fixed:
         b = fixed.get(_strand(module, lecture)) or fixed if module == IFP else fixed
         return {"learn": float(b.get("learn", 30)), "quiz": float(b.get("quiz", 15)), "ws": b.get("ws"), "total": None}
-    h = (HOURS | (stg.get("module_hours") or {})).get(module, 10)
-    sk = _strand(module, lecture)
-    if isinstance(h, dict):
-        h = h.get(sk, 0)
-    lecs = [l for l in _lectures(vault, module) if _strand(module, l) == sk]
-    total = float(h) * 60 / max(1, len(lecs))
-    cap = WS_MAX.get(module)
-    cap = cap.get(sk) if isinstance(cap, dict) else cap
+    lm = _by(LEC_MIN, module, lecture) or {"learn": 30, "quiz": 10}
+    cap = _by(WS_MAX, module, lecture)
+    if module == IFP and _strand(module, lecture) == "C" and C_WS.search(lecture):
+        cap = C_WS_N
     picks = [p for p in ((wsblock.load_picks().get(module) or {}).get(wsblock.lecture_code(module, lecture)) or []) if not str(p).endswith("?")]
-    nws = len(picks) if cap is None else min(cap, len(picks))
-    ws_min = min(nws * WS_MIN.get(module, 4.0), 0.4 * total)
-    if WS_MIN.get(module):
-        nws = min(nws, int(ws_min / WS_MIN[module]))
-    rest = total - nws * WS_MIN.get(module, 4.0)
-    return {"learn": round(rest * LEARN_SHARE, 1), "quiz": round(rest * (1 - LEARN_SHARE), 1), "ws": nws, "total": round(total, 1)}
+    nws = cap if not picks else (len(picks) if cap is None else min(cap, len(picks)))
+    return {"learn": float(lm["learn"]), "quiz": float(lm["quiz"]), "ws": nws,
+            "total": round(lm["learn"] + lm["quiz"] + (nws or 0) * WS_MIN.get(module, 4.0), 1)}
 
 
 PAIRS = {IFP: {"C09": "C08", "C14": "C13"}}   # the lecturers' duplicate lectures: one unit each (config study.lecture_pairs)
@@ -134,7 +157,7 @@ def lecture_code(module: str, lecture: str) -> str:
 
 
 def quiz_cap(vault: Path, module: str, lecture: str) -> int:
-    return max(4, int(budget(vault, module, lecture)["quiz"] * 60 / QUIZ_S))
+    return int(_by(QUIZ_N, module, lecture) or max(4, int(budget(vault, module, lecture)["quiz"] * 60 / QUIZ_S)))
 
 
 def _words(s: str) -> list[str]:
@@ -374,17 +397,31 @@ def trim(vault: Path, module: str, entries: list[dict], sti: dict, items: list[d
                 r = sti.get(i["id"]) or {}
                 if (_taught(r) or r.get("state") in ("learned", "retired")) and r.get("taught_depth") != "skim":
                     keep_ids.add(i["id"])
-        # NOTHING is dropped (student, 2026-12-15): every real idea of every note is a full card, every low-value line
-        # (common mistakes, flashcards, table rows, headers) a skim card; all in note order. No budget cut, no per-note cap.
+        # NOTHING is dropped (student, 2026-12-15): full cards only for definitions, rules / methods and worked examples (best
+        # first, up to FULL_CAP, and only while the lecture's learn minutes allow, never cutting below definitions / rules);
+        # every other idea of every note is a skim card, all in note order.
+        cand, rest = [], []
+        _ix = {i["id"]: i for e in es for i in e["ideas"] + list(e.get("deferred_ideas", []))}
         for e in es:
             for i in e["ideas"] + list(e.get("deferred_ideas", [])):
                 if i["id"] in keep_ids:
                     continue
                 r = sti.get(i["id"]) or {}
-                if r.get("taught_depth") == "skim" or junk(i):
-                    skim_ok.add(i["id"])
-                else:
-                    keep_ids.add(i["id"])
+                rk = 3 if r.get("taught_depth") == "skim" else core_rank(i)
+                (cand if rk < 3 else rest).append((rk, int(i.get("line") or 0), i["id"]))
+        cand.sort()
+        cap = _by(FULL_CAP, module, lec) or 15
+        if len(cand) < cap:   # too few definitions / rules / examples: the best of the other real ideas fill up to the target
+            pr = {i["id"]: triage._prio(i, False, i["id"] in open_ideas) for e in es for i in e["ideas"] + list(e.get("deferred_ideas", []))}
+            fill = sorted((x for x in rest if not junk(_ix[x[2]])), key=lambda x: (pr[x[2]], x[1]))[:cap - len(cand)]
+            cand += [(4,) + x[1:] for x in fill]
+            rest = [x for x in rest if x not in fill]
+        full, skim = cand[:cap], cand[cap:] + rest
+        learn_s = budget(vault, module, lec)["learn"] * 60
+        while full and full[-1][0] >= 2 and len(full) > cap // 2 and len(full) * PACE["full"] + (len(skim) + 1) // 2 * PACE["skim"] > learn_s:
+            skim.append(full.pop())   # over the learn minutes: fillers, then worked examples go to skim (never definitions / rules)
+        keep_ids.update(x[2] for x in full)
+        skim_ok.update(x[2] for x in skim)
     out = []
     for e in entries:
         und = set((((sti.get("__topics") or {}).get(f"{module}|{e['topic']}") or {}).get("undefer")) or [])
@@ -404,10 +441,10 @@ def quiz_ids(entries: list[dict], sti: dict, rng, cap: int) -> list[list[str]]:
     """[[topic, idea id]]: the lecture's ideas, each once: the fully taught ones first (unchecked and missed before the rest),
     then the skimmed ones, as many as `cap` (the quiz's minutes) allows; in mixed order."""
     full = [(e["topic"], i["id"]) for e in entries for i in e["ideas"] if not i.get("nonexam")]
-    skim = [(e["topic"], i["id"]) for e in entries for i in e.get("deferred_ideas", [])
-            if (sti.get(i["id"]) or {}).get("taught_depth") == "skim" and not i.get("nonexam")]
-    full.sort(key=lambda p: (bool((sti.get(p[1]) or {}).get("checked")), -((sti.get(p[1]) or {}).get("misses") or 0)))
-    pairs = (full + skim)[:cap] if cap else full + skim   # as many as the quiz minutes allow; a miss goes into Review
+    rank = {i["id"]: core_rank(i) for e in entries for i in e["ideas"]}
+    full.sort(key=lambda p: (bool((sti.get(p[1]) or {}).get("checked")), -((sti.get(p[1]) or {}).get("misses") or 0),
+                             {1: 0, 0: 1}.get(rank.get(p[1], 3), 2)))   # rules and methods first, then definitions
+    pairs = full[:cap] if cap else full   # the full ideas only, each at most once (skims carry no check question)
     rng.shuffle(pairs)
     return [list(p) for p in pairs]
 

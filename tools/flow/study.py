@@ -131,7 +131,8 @@ def _entry(vault: Path, m: str, topic: str) -> dict | None:
 
 
 def _idea(entry: dict, iid: str) -> dict | None:
-    return next((i for i in entry["ideas"] if i["id"] == iid), None)
+    """The idea, including a skim one opened in full (E on its skim card)."""
+    return next((i for i in entry["ideas"] + list(entry.get("deferred_ideas") or []) if i["id"] == iid), None)
 
 
 def _accuracy(s: dict) -> float | None:
@@ -471,6 +472,14 @@ def _skim(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, scope) -> dict
     entry, idea = pick
     topic = entry["topic"]
     _mark_seen(s, idea)   # shown once per sitting, even if its Enter never arrives (expired card, a restart)
+    also = None   # lecture mode: the next line of the same note rides on this card when it is a skim too (2 lines, ~15 s)
+    if lec_on:
+        k0 = next((n for n, x in enumerate(seq) if x[1]["id"] == idea["id"]), None)
+        if k0 is not None and k0 + 1 < len(seq):
+            e2, i2, sk2 = seq[k0 + 1]
+            if sk2 and e2["topic"] == topic and not _was_taught(st["ideas"].get(i2["id"])):
+                also = i2
+                _mark_seen(s, i2)
     v4 = explain.load_idea(vault, m, entry, idea["id"])   # the AI claim if it already exists; never requested for a skim
     tag = f"[from your note: {Path(entry['note']).stem}]"
     if v4 and v4.get("chunks"):
@@ -480,15 +489,22 @@ def _skim(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, scope) -> dict
             text = cards.full_text(idea["label"], (vault / entry["note"]).read_text(encoding="utf-8", errors="replace"))
         except OSError:
             text = idea["label"]
+    if also:
+        try:
+            t2 = cards.full_text(also["label"], (vault / entry["note"]).read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            t2 = also["label"]
+        text = f"{text}\n\n{t2}"
     done = sum(1 for _, i in cands if _was_taught(st["ideas"].get(i["id"])))
-    card = {"type": "explain", "idea": idea["id"], "topic": topic, "key": f"skim:{idea['id']}", "skim": True}
+    card = {"type": "explain", "idea": idea["id"], "topic": topic, "key": f"skim:{idea['id']}", "skim": True,
+            "also": [also["id"]] if also else []}
     out = session._serve(card | {"engine": "study", "role": "skim"}, m, "learn", {"engine": "study", "role": "skim"})
     parts = [{"h": "Skim", "k": "claim", "text": text, "tag": tag}]
     return _head(vault, m, topic, entry, st) | {
         "kind": "explain", "card_id": out["card_id"], "iid": idea["id"], "chunk": 1, "of": 1, "k": "claim", "text": text, "tag": tag,
         "parts": parts, "deeper": [], "fast": True, "skim": True, "known": False, "dwell_s": round(min(3.0, len(text.split()) / 450 * 60), 1),
         "gen": {"status": "ready"}, "label": idea["label"], "reteach": False, "mode": "learn", "tailored": None, "for_you": False,
-        "fallback": False, "ctx": _ctx(vault, entry, idea), "section_label": f"Skim {done + 1}/{len(cands)} · claim only"}
+        "fallback": False, "ctx": _ctx(vault, entry, idea), "section_label": f"Skim {done + 1}/{len(cands)} · E for the full card"}
 
 
 def _textkey(label: str) -> str:
@@ -1112,7 +1128,8 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
     pin = s.get("pin")
     if pinned:   # a pinned topic: only its own ideas
         entry = _entry(vault, m, pin["topic"])
-        left = [i for i in (entry or {}).get("ideas", []) if (st["ideas"].get(i["id"]) or {}).get("state") not in planner.LEARNED]
+        left = [i for i in (entry or {}).get("ideas", []) + [i for i in (entry or {}).get("deferred_ideas", []) if i["id"] == pin.get("idea")]
+                if (st["ideas"].get(i["id"]) or {}).get("state") not in planner.LEARNED or i["id"] == pin.get("idea")]
         if pin.get("idea"):   # a link to one idea starts there
             left = sorted(left, key=lambda i: i["id"] != pin["idea"])
         ranked = [{"iid": i["id"], "topic": pin["topic"], "module": m} for i in left]
@@ -1778,13 +1795,11 @@ def advance(vault: Path, card_id: str, seconds: float | None = None) -> dict:
         st = load(vault)
         s = _sess(st, t)
         if p and p.get("role") == "skim":   # Enter: skimmed, taught at depth "skim" (no quiz, no check)
-            rec = st["ideas"].setdefault(p["idea"], _idea_rec(p["module"], p["topic"]))
-            rec["state"] = "taught" if rec["state"] in ("new", "pretested") else rec["state"]
-            rec.update(taught_depth="skim")
-            e_sk = _entry(vault, p["module"], p["topic"])
-            if not (e_sk and _lec_mode(vault, p["module"], e_sk.get("lecture", ""))):
-                rec["nocheck"] = True   # topic mode: a skim is never checked; lecture mode: the lecture quiz asks it
-            mastery.mark(rec, "taught", t)
+            for iid_ in [p["idea"]] + list(p.get("also") or []):   # a 2-line skim card: both lines
+                rec = st["ideas"].setdefault(iid_, _idea_rec(p["module"], p["topic"]))
+                rec["state"] = "taught" if rec["state"] in ("new", "pretested") else rec["state"]
+                rec.update(taught_depth="skim", nocheck=True)   # a skim is never checked (the quiz asks the full ideas)
+                mastery.mark(rec, "taught", t)
             s["skim_n"] = s.get("skim_n", 0) + 1
             _spend(st, s, t, p["module"], p["idea"], seconds)
             save(vault, st)
@@ -2494,7 +2509,7 @@ def topics_view(vault: Path, module: str = "*") -> dict:
                 skim_ = sum(len(e0.get("skim_ids") or e0.get("deferred_ideas", [])) for e0 in es)
                 ls = (st.get("lectures") or {}).get(f"{m}|{L['lecture']}") or {}
                 L["unit"] = {"ideas": len(kept), "to_teach": len(new_), "skim": skim_,
-                             "spoon_min": round((len(new_) * sett.get("fast_idea_s", 80) + skim_ * sett.get("skim_s", 12)) / 60),
+                             "spoon_min": round((len(new_) * lecture.PACE["full"] + (skim_ + 1) // 2 * lecture.PACE["skim"]) / 60),
                              "quiz": ls.get("quiz", ""), "quiz_done": bool(ls.get("quiz_done")), "flag": ls.get("flag", ""),
                              "learn_done": not new_ and all(_was_taught(sti.get(i["id"])) for e0 in es for i in e0.get("deferred_ideas", [])
                                                            if i["id"] in set(e0.get("skim_ids") or [])),
