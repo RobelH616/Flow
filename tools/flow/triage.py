@@ -52,12 +52,26 @@ def _prio(idea: dict, has_bank: bool, open_miss: bool) -> tuple:
     return (-(3 if open_miss else 0) - (3 if has_bank else 0), -kind)
 
 
+_STUDY: dict = {}
+
+
 def _study(vault: Path) -> dict:
+    """study.json, parsed once per write (read-only here)."""
     f = vault / "Progress" / "flow" / "study.json"
     try:
-        return json.loads(f.read_text(encoding="utf-8"))
+        stt = f.stat()
+        key = (str(f), stt.st_mtime_ns, stt.st_size)
+    except OSError:
+        return {}
+    hit = _STUDY.get("v")
+    if hit and hit[0] == key:
+        return hit[1]
+    try:
+        d = json.loads(f.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    _STUDY["v"] = (key, d)
+    return d
 
 
 def _strand_plan(module: str, entries: list[dict], q: dict, means: dict, strand, sti: dict) -> dict[str, int]:
@@ -129,15 +143,59 @@ def compute(vault: Path, module: str, entries: list[dict], q: dict[str, float], 
 def entries(vault: Path, module: str) -> list[dict]:
     """The module's entries, budgeted (cached until the notes or study state change)."""
     from . import ideas, planner
-    f = vault / "Progress" / "flow" / "study.json"
-    try:
-        stamp = (f.stat().st_mtime_ns, ideas._stamp(vault, module))
-    except OSError:
-        stamp = (0, ideas._stamp(vault, module))
+    stamp = _plan_key(vault, module)
     key = (str(vault), module)
     hit = _memo.get(key)
     if hit and hit[0] == stamp:
         return hit[1]
+    disk = _plan_file(vault, module)
+    try:   # the plan saved by an earlier run (a hub restart): read, not rebuilt
+        d = json.loads(disk.read_text(encoding="utf-8"))
+        if d.get("key") == list(stamp):
+            _memo[key] = (stamp, d["entries"])
+            return d["entries"]
+    except (OSError, ValueError, KeyError):
+        pass
+    out = _entries(vault, module)
+    _memo[key] = (stamp, out)
+    try:
+        disk.parent.mkdir(parents=True, exist_ok=True)
+        tmp = disk.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"key": list(stamp), "entries": out}, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(disk)
+    except (OSError, TypeError, ValueError) as e:
+        print("flow: lecture plan not saved:", e)
+    return out
+
+
+PLAN_V = 1   # bump when the planning logic changes
+
+
+def _plan_file(vault: Path, module: str) -> Path:
+    return vault / ".hub" / "flow" / "lecture_plans" / f"{module}.json"
+
+
+def _plan_key(vault: Path, module: str) -> tuple:
+    """What the lecture plan depends on: the notes, the settings (budgets, hours, pace), the worksheet picks, the study
+    day, and what you changed in the Topics drawer (skip / bring back). NOT each answer: Enter never rebuilds it."""
+    from . import ideas, planner
+    def mt(f: Path) -> int:
+        try:
+            return f.stat().st_mtime_ns
+        except OSError:
+            return 0
+    st = _study(vault)
+    tops = sorted((k, sorted(v.get("undefer") or []), bool(v.get("skip"))) for k, v in (st.get("topics") or {}).items()
+                  if k.startswith(module + "|") and (v.get("undefer") or v.get("skip")))
+    import hashlib
+    th = hashlib.sha1(json.dumps(tops).encode()).hexdigest()[:12]
+    return (PLAN_V, list(ideas._stamp(vault, module)), mt(vault / "Progress" / "cram.json"),
+            mt(Path(__file__).resolve().parent.parent / "config" / "worksheet_picks.json"),
+            str(planner.study_day(planner.now())), th)
+
+
+def _entries(vault: Path, module: str) -> list[dict]:
+    from . import ideas, planner
     base = ideas.module_ideas(vault, module)
     from . import lecture
     lec_on = lecture.on(vault)
@@ -157,7 +215,6 @@ def entries(vault: Path, module: str) -> list[dict]:
         out = compute(vault, module, base, q, bank.load(vault, module), st.get("ideas", {}), open_ideas, st.get("topics"))
         if lec_on:   # ... and the lecture's spoon-feed fits ~20 minutes
             out = lecture.trim(vault, module, out, dict(st.get("ideas", {})) | {"__topics": st.get("topics") or {}}, bank.load(vault, module), open_ideas)
-    _memo[key] = (stamp, out)
     return out
 
 

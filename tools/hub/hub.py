@@ -4621,6 +4621,37 @@ def api_flow_testout():
     return jsonify(flow_session.testout(VAULT, str(b.get("module", "")), str(b.get("topic", "")), bool(b.get("take"))))
 
 
+TIMED = ("/api/flow/study/next", "/api/flow/study/advance", "/api/flow/answer", "/api/flow/study/worksheet-")
+
+
+def _warm_flow():
+    """At start: build the lecture plans and today's plan in the background, so the first card doesn't wait for them."""
+    def run():
+        try:
+            from flow import planner
+            planner.today(VAULT)
+        except Exception as e:
+            print("flow: warm-up:", e)
+    threading.Thread(target=run, daemon=True, name="flow-warm").start()
+
+
+@app.before_request
+def _flow_timing_begin():
+    if request.path.startswith(TIMED):
+        from flow import planner, timing
+        planner.STALE_S = 600   # Enter never waits for the day plan: the last one (same day, < 10 min) while a new one is built
+        timing.instrument()
+        timing.begin()
+
+
+@app.after_request
+def _flow_timing_end(resp):
+    if request.path.startswith(TIMED):
+        from flow import timing
+        timing.end(VAULT, request.path)
+    return resp
+
+
 @app.post("/api/flow/study/next")
 def api_flow_study_next():
     """Study mode: the next card (module 'auto' = the planner picks; a module name pins it)."""
@@ -5133,5 +5164,6 @@ if __name__ == "__main__":
         threading.Thread(target=_fx2.bg_loop, args=(VAULT,), daemon=True).start()
     except Exception as e:
         print("spend:", e)
+    _warm_flow()
     from waitress import serve
     serve(app, host=host, port=args.port, threads=8)

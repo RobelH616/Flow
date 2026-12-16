@@ -17,10 +17,23 @@ _cache: dict = {}
 
 
 def _text(path: Path) -> str:
+    """The PDF's text (pypdf), kept in memory and on disk (.hub/flow/ws_text/) so a restart doesn't re-read every sheet."""
     key = (str(path), path.stat().st_mtime_ns)
     if key not in _cache:
-        from pypdf import PdfReader
-        _cache[key] = "\n".join((p.extract_text() or "") for p in PdfReader(str(path)).pages)
+        import hashlib
+        vault = next((p for p in path.parents if (p / ".hub").is_dir()), None)
+        disk = vault / ".hub" / "flow" / "ws_text" / (hashlib.sha1(repr(key).encode()).hexdigest()[:16] + ".txt") if vault else None
+        if disk and disk.exists():
+            _cache[key] = disk.read_text(encoding="utf-8")
+        else:
+            from pypdf import PdfReader
+            _cache[key] = "\n".join((p.extract_text() or "") for p in PdfReader(str(path)).pages)
+            if disk:
+                try:
+                    disk.parent.mkdir(parents=True, exist_ok=True)
+                    disk.write_text(_cache[key], encoding="utf-8")
+                except OSError:
+                    pass
     return _cache[key]
 
 

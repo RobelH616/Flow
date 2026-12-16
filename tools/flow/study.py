@@ -701,12 +701,15 @@ def _worksheet(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, plan: dic
     card = {"type": "worksheet", "idea": iid, "topic": topic, "key": f"ws:{sh['id']}:{q['n']}", "expected": q["solution"],
             "sheet_id": sh["id"], "n": q["n"], "prompt": q["text"] or f"{sh['name']} question {q['n']}", "item": it}
     out = session._serve(card | {"engine": "study", "role": "worksheet"}, m, "learn", {"engine": "study", "role": "worksheet"})
-    nq = wsblock.count(vault, it["qspec"]) if it else 0
+    nq = 1 if it and it.get("qspec") else 0   # the crop itself is made by /ws/img (prepared ahead below), never here
+    if it:
+        nxt = keep[rec["i"] + 1][0].get("item") if rec["i"] + 1 < len(keep) else None
+        wsblock.prewarm(vault, [it.get("qspec"), it.get("sspec"), (nxt or {}).get("qspec"), (nxt or {}).get("sspec")])
     base = f"/api/flow/ws/img?card_id={out['card_id']}&k=q&i="
     return _head(vault, m, topic, entry, st) | {
         "kind": "worksheet", "card_id": out["card_id"], "iid": iid, "sheet": sh["name"], "sheet_id": sh["id"], "n": q["n"],
         "stars": q["stars"], "i": rec["i"] + 1, "of": len(keep), "skipped": rec["skipped"], "ncore": sum(1 for r in keep if r[2]), "text": q["text"],
-        "qimgs": [base + str(k) for k in range(nq)], "lecture_ws": picked, "alt": (it or {}).get("alt", ""),
+        "qimgs": [base + str(k) for k in range(nq)], "lecture_ws": picked, "alt": wsblock.ALT.get(json.dumps((it or {}).get("qspec"), sort_keys=True)) or (it or {}).get("alt", ""),
         "has_solution": bool(q["solution"] or (it or {}).get("sspec")), "board_key": f"ws-{sh['id']}-{re.sub(r'[^A-Za-z0-9.]+', '-', str(q['n']))}"
                                                                           + (f"-{it['sheet']}" if it and it.get("sheet") else ""),
         "file": sh["file"] or (it or {}).get("qspec", {}).get("pdf", ""),
@@ -845,14 +848,21 @@ def worksheet_open(vault: Path, module: str, sheet_id: str, redo: bool = False) 
 
 def _ws_minutes(vault: Path, m: str, sh: dict) -> tuple[float, float]:
     from . import triage, worksheets, wsblock
-    if sh.get("picks"):
-        its = wsblock.items(vault, m, sh)
+    if sh.get("picks"):   # from the picks list alone: no PDF is opened to estimate time
+        picks = [str(p) for p in ((wsblock.load_picks().get(m) or {}).get(sh["code"]) or [])]
         cap = lecture.budget(vault, m, sh["lecture"]).get("ws")
-        its = its[:int(cap)] if cap is not None else its
-        mins = lambda xs: sum(worksheets.MIN_BY_STARS.get(i["stars"], 3.0) for i in xs)
-        return mins([i for i in its if not i["optional"]]), mins([i for i in its if i["optional"]])
+        picks = picks[:int(cap)] if cap is not None else picks
+        per = lecture.WS_MIN.get(m, 4.0)
+        return per * sum(1 for p in picks if not p.endswith("?")), per * sum(1 for p in picks if p.endswith("?"))
     ents = [e for e in triage.entries(vault, m) if e["lecture"] == sh["lecture"]]
     return worksheets.minutes(worksheets.classify(vault, sh, ents))
+
+
+def _ws_count(vault: Path, m: str, sh: dict) -> int:
+    from . import wsblock
+    n = len((wsblock.load_picks().get(m) or {}).get(sh["code"]) or [])
+    cap = lecture.budget(vault, m, sh["lecture"]).get("ws")
+    return min(n, int(cap)) if cap is not None else n
 
 
 def worksheets_view(vault: Path, st: dict, m: str) -> list[dict]:
@@ -864,7 +874,7 @@ def worksheets_view(vault: Path, st: dict, m: str) -> list[dict]:
         out.append({"id": sh["id"], "name": sh["name"], "lecture": sh["lecture"], "done": bool(w.get("done")),
                     "core_min": round(core_m), "optional_min": round(opt_m),
                     "answered": len(w.get("marks") or {}), "right": w.get("right", 0), "ready": _ws_lecture_ready(vault, st, m, sh),
-                    "picks": bool(sh.get("picks")), "total": w.get("total") or (len(wsblock.items(vault, m, sh)) if sh.get("picks") else 0),
+                    "picks": bool(sh.get("picks")), "total": w.get("total") or (_ws_count(vault, m, sh) if sh.get("picks") else 0),
                     "parked": sh["id"] in set(((st.get("session") or {}).get("ws_parked")) or [])})
     return out
 

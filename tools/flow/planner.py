@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import time
 import json
 import math
 import os
@@ -62,7 +63,28 @@ def study_day(t: dt.datetime) -> dt.date:
 
 
 # ---------------------------------------------------------------- settings
+_SETTINGS: dict = {}
+
+
 def settings(vault: Path) -> dict:
+    """The settings, read once per change of cram.json (it was read ~12,000 times per card). Treat as read-only."""
+    f = vault / "Progress" / "cram.json"
+    try:
+        stt = f.stat()
+        key = (str(vault), stt.st_mtime_ns, stt.st_size, id(cram.load_settings))
+    except OSError:
+        key = (str(vault), 0, 0, id(cram.load_settings))
+    hit = _SETTINGS.get(key)
+    if hit is not None:
+        return hit
+    out = _settings(vault)
+    if len(_SETTINGS) > 8:
+        _SETTINGS.clear()
+    _SETTINGS[key] = out
+    return out
+
+
+def _settings(vault: Path) -> dict:
     s = cram.load_settings(vault)
     st = DEFAULTS | (s.get("study") or {})
     mods = {}
@@ -375,16 +397,49 @@ def capacity(vault: Path, m: str, t: dt.datetime, share: float) -> float:
     return total
 
 
+STALE_S = 0   # the hub sets this: Enter uses the last day plan (same study day, at most this old) and refreshes it behind
+_last: dict = {}
+_refreshing: set = set()
+
+
 def today(vault: Path, t: dt.datetime | None = None) -> dict:
     t = t or now()
     key = ("today", str(vault), t.replace(second=0, microsecond=0), _files_stamp(vault))
     with _lock:
         if key in _memo:
             return _memo[key]
-    out = _today(vault, t)
+        last = _last.get(str(vault))
+    if STALE_S and last and study_day(last[0]) == study_day(t) and time.monotonic() - last[2] < STALE_S:
+        _refresh(vault, t, key)   # never wait for the plan on a card: it is rebuilt in the background
+        return last[1]
+    return _store(vault, t, key, _today(vault, t))
+
+
+def _store(vault: Path, t: dt.datetime, key: tuple, out: dict) -> dict:
     with _lock:
+        for k in [k for k in _memo if k and k[0] == "today" and k[1] == str(vault)]:
+            _memo.pop(k, None)
         _memo[key] = out
+        _last[str(vault)] = (t, out, time.monotonic())
     return out
+
+
+def _refresh(vault: Path, t: dt.datetime, key: tuple) -> None:
+    import threading
+    with _lock:
+        if str(vault) in _refreshing:
+            return
+        _refreshing.add(str(vault))
+
+    def run():
+        try:
+            _store(vault, t, key, _today(vault, t))
+        except Exception as e:
+            print("planner: background plan:", e)
+        finally:
+            with _lock:
+                _refreshing.discard(str(vault))
+    threading.Thread(target=run, daemon=True, name="flow-plan").start()
 
 
 def _today(vault: Path, t: dt.datetime) -> dict:

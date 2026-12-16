@@ -368,3 +368,4 @@ body.fl-fullon { overflow: hidden; }
 .fl-wsboard .fl-sol[hidden] { display: none; }
 .fl-sol .fl-wsimg { width: 100%; }
 @keyframes fl-slide { from { transform: translateX(40px); opacity: 0; } to { transform: none; opacity: 1; } }
+.fl-wstext { white-space: pre-wrap; text-align: left; font: inherit; margin: 0; }

@@ -75,9 +75,16 @@ def _strand(module: str, lecture: str) -> str:
 
 
 def _lectures(vault: Path, module: str) -> list[str]:
-    from . import ideas
-    base = remap(vault, module, ideas.module_ideas(vault, module))
-    return [l for l in dict.fromkeys(e["lecture"] for e in base) if scoped(vault, module, l)]
+    from . import ideas, planner
+    raw = ideas.module_ideas(vault, module)
+    key = ("lectures", str(vault), module, id(raw), len(raw), id(planner.settings(vault)))
+    hit = _memo.get(key)
+    if hit is not None:
+        return hit
+    base = remap(vault, module, raw)
+    out = [l for l in dict.fromkeys(e["lecture"] for e in base) if scoped(vault, module, l)]
+    _memo[key] = out
+    return out
 
 
 def budget(vault: Path, module: str, lecture: str) -> dict:
@@ -219,9 +226,9 @@ def _clusters(entries: list[dict]) -> list[list[int]]:
 def _dup_groups(base: list[dict]) -> dict:
     """{lecture: {"clusters": [[topic..]], "dups": [[iid, iid..]]}} from the notes only (memoised on their hashes)."""
     key = tuple((e["topic"], e.get("hash"), len(e["ideas"])) for e in base)
-    hit = _memo.get("dups")
-    if hit and hit[0] == key:
-        return hit[1]
+    hit = _memo.get(("dups", key))   # one slot per set of notes (Maths and IFP used to evict each other)
+    if hit is not None:
+        return hit
     out: dict = {}
     by: dict[str, list[dict]] = {}
     for e in base:
@@ -256,7 +263,7 @@ def _dup_groups(base: list[dict]) -> dict:
         g = {k: [flat[x][1]["id"] for x in gr] for k, gr in enumerate(groups_)}
         out[lec] = {"clusters": [[es[k]["topic"] for k in c] for c in cl if len(c) > 1],
                     "dups": [ids for ids in g.values() if len(ids) > 1], "sims": sims}
-    _memo["dups"] = (key, out)
+    _memo[("dups", key)] = out
     return out
 
 

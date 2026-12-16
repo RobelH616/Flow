@@ -879,7 +879,13 @@ export function createPlayer(root, shell) {
         <aside class="fl-sol" hidden><div class="fl-solbody"></div>
           <div class="fl-wsmark" hidden><input class="fl-wsmine" aria-label="What went wrong (optional)" placeholder="What went wrong? (optional, your own words)" maxlength="300"></div></aside></div>`;
     if (!imgs && c.text) renderMd(c.text, el.querySelector(".fl-q"));
-    el.querySelectorAll(".fl-wsimg").forEach((im) => (im.onclick = () => el.querySelector(".fl-wsq").classList.toggle("zoom")));
+    el.querySelectorAll(".fl-wsq .fl-wsimg").forEach((im) => {
+      im.onclick = () => el.querySelector(".fl-wsq").classList.toggle("zoom");
+      im.onerror = () => {   // the crop failed: the question's text from pypdfium2 (spaces kept) instead
+        const pre = document.createElement("pre"); pre.className = "fl-wstext"; pre.textContent = c.alt || c.text || "(couldn't show this question: open the PDF)";
+        im.replaceWith(pre);
+      };
+    });
     const sol = el.querySelector(".fl-sol"), solBody = el.querySelector(".fl-solbody"), marks = el.querySelector(".fl-marks"), btn = el.querySelector('[data-ws="show"]'),
       mineBox = el.querySelector(".fl-wsmark"), mine = el.querySelector(".fl-wsmine"), host = el.querySelector(".fl-scratchhost");
     el.querySelector('[data-ws="full"]').onclick = () => toggleFull();

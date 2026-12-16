@@ -22,11 +22,37 @@ IFP = "Imperative and Functional Programming"
 _memo: dict = {}
 
 
+ALT: dict = {}   # spec -> its text from pypdfium2 (for search / screen readers), filled by prewarm
+_PICKS: dict = {}
+_ITEMS: dict = {}
+_DOCS: dict = {}   # open PDFs (a few at once: one per worksheet in use)
+import functools as _ft
+import threading as _th
+_PDF_LOCK = _th.RLock()   # pdfium is not thread-safe: requests and the background cropper take turns
+
+
+def _locked(fn):
+    @_ft.wraps(fn)
+    def inner(*a, **k):
+        with _PDF_LOCK:
+            return fn(*a, **k)
+    return inner
+
+
 def load_picks() -> dict:
     try:
-        return json.loads(PICKS.read_text(encoding="utf-8"))
+        mt = PICKS.stat().st_mtime_ns
+    except OSError:
+        return {}
+    hit = _PICKS.get("v")
+    if hit and hit[0] == mt:
+        return hit[1]
+    try:
+        d = json.loads(PICKS.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    _PICKS["v"] = (mt, d)
+    return d
 
 
 def lecture_code(module: str, lecture: str) -> str:
@@ -131,7 +157,7 @@ def _maths_items(vault: Path, code: str, picks: list[dict], notes: dict) -> list
         nxt = rf"(?m)^(?:[^\w\s]{{1,3}}[ \t]*)?{n + 1}\.\s"
         # the question is ALWAYS shown as its crop from the PDF page (the stem + the parts picked); text only for search
         qspec = {"pdf": qf.relative_to(vault).as_posix(), "start": head, "end": nxt, "figure": False, "parts": p["parts"]}
-        alt = region_text(vault, qspec) or _clean_parts(select(body, p["parts"]))
+        alt = _clean_parts(select(body, p["parts"]))   # replaced by pdfium's text (spaces kept) once the crop is prepared
         out.append({"id": f"{sheet_id}:{n}", "n": str(n), "sheet": sheet_id, "stars": len(stars) or 1, "optional": p["optional"],
                     "parts": p["parts"], "text": "", "alt": alt, "solution": _clean_parts(select(sol, p["parts"])) if sol else "",
                     "solution_full": sol, "note": notes.get(f"{sheet_id.split('-')[0]}:{n}", ""),
@@ -166,6 +192,42 @@ def _ifp_items(vault: Path, picks: list[dict], answers: dict) -> list[dict]:
 
 
 def items(vault: Path, module: str, sheet: dict) -> list[dict]:
+    """The lecture's picked questions (cached until the picks file or a sheet PDF changes)."""
+    code = sheet.get("code", "")
+    try:
+        mts = tuple(f.stat().st_mtime_ns for f in sorted((vault / "Modules" / module / "Sources").rglob("*.pdf"))
+                    if re.match(rf"(w{code}-|sheet|answer)", f.name)) if module != IFP or code else ()
+    except OSError:
+        mts = ()
+    key = (str(vault), module, code, PICKS.stat().st_mtime_ns if PICKS.exists() else 0, mts)
+    hit = _ITEMS.get(key)
+    if hit is not None:
+        return hit
+    out = _items(vault, module, sheet)
+    _ITEMS[key] = out
+    return out
+
+
+def prewarm(vault: Path, specs: list[dict]) -> None:
+    """Crop these regions in a background thread (the current and the next question), so no card waits for a PDF."""
+    import threading
+    specs = [x for x in specs if x]
+    if not specs:
+        return
+
+    def run():
+        for sp in specs:
+            try:
+                if count(vault, sp):
+                    image(vault, sp, 0)
+                    ALT[json.dumps(sp, sort_keys=True)] = region_text(vault, sp)
+            except Exception as e:
+                print("flow: ws prewarm:", e)
+    threading.Thread(target=run, daemon=True, name="ws-crops").start()
+
+
+@_locked
+def _items(vault: Path, module: str, sheet: dict) -> list[dict]:
     cfg = load_picks()
     picks = [parse_pick(x, "") for x in (cfg.get(module) or {}).get(sheet.get("code", ""), [])]
     notes = cfg.get("notes") or {}
@@ -183,7 +245,7 @@ def _pages(vault: Path, rel: str):
     import pypdfium2 as pdfium
     f = vault / rel
     key = (str(f), f.stat().st_mtime_ns)
-    hit = _memo.get(key)
+    hit = _DOCS.get(key)
     if hit:
         return hit
     pdf = pdfium.PdfDocument(str(f))
@@ -192,9 +254,10 @@ def _pages(vault: Path, rel: str):
         p = pdf[i]
         tp = p.get_textpage()
         pages.append((p, tp, _chars(tp), p.get_height(), p.get_width()))
-    _memo.clear()
-    _memo[key] = (pdf, pages)
-    return _memo[key]
+    while len(_DOCS) >= 6:
+        _DOCS.pop(next(iter(_DOCS)))
+    _DOCS[key] = (pdf, pages)
+    return _DOCS[key]
 
 
 def _chars(tp) -> str:
@@ -333,6 +396,7 @@ def spec_regions(vault: Path, spec: dict) -> list[tuple[int, float, float]]:
     return [(p, t, b) for p, t, b in out if t - b > 6]
 
 
+@_locked
 def region_text(vault: Path, spec: dict | None) -> str:
     """The region's text from pypdfium2 (keeps the sheet's spacing): only for search and screen readers, never shown."""
     if not spec:
@@ -361,6 +425,7 @@ def _figure_box(page, y_top, y_bot):
     return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
 
 
+@_locked
 def count(vault: Path, spec: dict | None) -> int:
     """How many images the spec gives: one (the whole region, stacked) when it can be found; figure specs: one per figure."""
     if not spec:
@@ -386,6 +451,7 @@ def _img_cache(vault: Path, spec: dict, i: int) -> Path:
     return vault.joinpath(*IMG_DIR) / (hashlib.sha1(key.encode()).hexdigest()[:16] + ".png")
 
 
+@_locked
 def image(vault: Path, spec: dict, i: int) -> bytes:
     """The region cropped from the PDF page at 2x, the pieces (stem + picked parts, or page by page) stacked into ONE image.
     Cached in .hub/flow/ws_img/."""
