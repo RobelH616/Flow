@@ -28,7 +28,7 @@ import mistakes  # noqa: E402
 import note_items  # noqa: E402,F401
 from learner import bank, events, model  # noqa: E402
 
-from . import spend, taught, adapt, cards, cram_flow, explain, ideas, mastery, planner, record, review, session  # noqa: E402
+from . import spend, taught, usage_guard, adapt, cards, cram_flow, explain, ideas, mastery, planner, record, review, session  # noqa: E402
 
 STATE = "Progress/flow/study.json"
 MODE_FOR = {"pretest": "testout", "check": "learn", "quiz": "learn", "worksheet": "learn", "relearn": "review", "review": "review", "timed": "cram", "recap": "review",
