@@ -1111,6 +1111,11 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
     s["requeue"] = [r for r in s.get("requeue", []) if r["module"] in live]   # an exam already sat: its misses drop
     if s.get("current") and s["current"]["module"] not in live:
         s["current"] = None
+    # a worksheet opened by hand comes first; the idea under way waits in `current` and resumes after it
+    if s.get("ws"):
+        c = _worksheet(vault, st, s, t, m, plan)
+        if c:
+            return c
     # the idea under way finishes first (its explanation and checks)
     if s.get("current"):
         c = _continue_idea(vault, st, s, t, items_for=bank.load(vault, s["current"]["module"]))
