@@ -706,7 +706,7 @@ def _worksheet(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, plan: dic
     return _head(vault, m, topic, entry, st) | {
         "kind": "worksheet", "card_id": out["card_id"], "iid": iid, "sheet": sh["name"], "sheet_id": sh["id"], "n": q["n"],
         "stars": q["stars"], "i": rec["i"] + 1, "of": len(keep), "skipped": rec["skipped"], "ncore": sum(1 for r in keep if r[2]), "text": q["text"],
-        "qimgs": [base + str(k) for k in range(nq)], "lecture_ws": picked,
+        "qimgs": [base + str(k) for k in range(nq)], "lecture_ws": picked, "alt": (it or {}).get("alt", ""),
         "has_solution": bool(q["solution"] or (it or {}).get("sspec")), "board_key": f"ws-{sh['id']}-{re.sub(r'[^A-Za-z0-9.]+', '-', str(q['n']))}"
                                                                           + (f"-{it['sheet']}" if it and it.get("sheet") else ""),
         "file": sh["file"] or (it or {}).get("qspec", {}).get("pdf", ""),

@@ -436,21 +436,22 @@ def usage_rows() -> list[dict]:
 
 
 def usage_summary() -> dict:
-    rows = usage_rows()
+    rows = [r for r in usage_rows() if isinstance(r, dict) and isinstance(r.get("t"), (int, float))]   # rows without a time are skipped
     if not rows:
         return {"known": False}
     now, last = time.time(), rows[-1]
-    out = {"known": True, "at": last["t"], "status": last.get("status", "")}
+    out = {"known": True, "at": last.get("t"), "status": last.get("status", "")}
     for k in WINDOWS:
         cur = last.get(k)
-        if not cur:
+        if not isinstance(cur, dict):
             continue
         reset = cur.get("reset") or 0
-        u = cur["u"] if reset > now else 0.0           # the window has reset since the last reading
+        u = (cur.get("u") or 0.0) if reset > now else 0.0           # the window has reset since the last reading
         w = {"used": u, "reset": reset if reset > now else None}
         # pace: readings from this same window (same reset time), first vs last
-        same = [r[k] for r in rows if r.get(k) and r[k].get("reset") == reset]
-        span = last["t"] - next(r["t"] for r in rows if r.get(k) and r[k].get("reset") == reset)
+        same = [r[k] for r in rows if isinstance(r.get(k), dict) and r[k].get("reset") == reset and r[k].get("u") is not None]
+        first_t = next((r["t"] for r in rows if isinstance(r.get(k), dict) and r[k].get("reset") == reset), last["t"])
+        span = last["t"] - first_t
         if reset > now and len(same) > 1 and span > 600 and same[-1]["u"] > same[0]["u"]:
             rate = (same[-1]["u"] - same[0]["u"]) / span       # fraction per second, while studying
             eta = last["t"] + (1 - u) / rate

@@ -74,6 +74,7 @@ export function createPlayer(root, shell) {
     el.className = "fl-card";
     el.dataset.kind = k; el.dataset.type = card.type || "";
     root.replaceChildren(el);
+    setFull(el, k === "worksheet" ? !P.wsWindowed : P.full);   // full screen: worksheets by default, any card with F
     if (card.dots?.length) { P.dots = card.dots; P.dotTopic = card.topic; P.dotModule = card.module; }
     if (card.module === "Mathematics A" && ["check", "explain"].includes(k)) setTimeout(async () => {   // a scratch board on every Maths A card, B opens it
       if (P.card !== card) return;
@@ -157,6 +158,21 @@ export function createPlayer(root, shell) {
     if (g.status === "paused") return `${g.why || "Paused: usage guard"}. Showing your note.`;
     if (g.status === "off") return "AI explanations are off on this hub. Showing your note.";
     return "No explanation written yet. Showing your note.";
+  }
+
+  P.full = localStorage.getItem("flowFull") === "1";
+  function setFull(el, on) {
+    el.classList.toggle("fl-full", !!on);
+    document.body.classList.toggle("fl-fullon", !!on);
+  }
+  function toggleFull() {
+    const el = root.querySelector(".fl-card");
+    if (!el) return;
+    const on = !el.classList.contains("fl-full");
+    if (P.card?.kind === "worksheet") P.wsWindowed = !on;
+    else { P.full = on; localStorage.setItem("flowFull", on ? "1" : "0"); }
+    setFull(el, on);
+    window.dispatchEvent(new Event("resize"));   // Excalidraw re-measures
   }
 
   function kindLine(label, extra = "") {
@@ -849,52 +865,53 @@ export function createPlayer(root, shell) {
     el.querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => act(b.dataset.go)));
     P.enter = () => act(c.offer ? "start" : "end");
   }
-  async function drawWorksheet(el, c) {   // a worksheet question: the sheet's text/figure, the Excalidraw board, then Show answer and a self-mark
+  async function drawWorksheet(el, c) {   // a worksheet question, full screen: the PDF crop on top, the whiteboard under it, the answer sliding over
     el.classList.add("fl-ws");
-    const imgs = (c.qimgs || []).map((u) => `<img class="fl-wsimg" src="${esc(u)}" alt="Question ${esc(c.n)} from the worksheet">`).join("");
-    el.innerHTML = kindLine(esc(plainTex(c.label || "Worksheet")), `<span class="pill">${esc(c.topic || "")}</span><span class="fl-hint">${"★".repeat(c.stars || 1)} · ${c.core === false ? "optional · " : ""}no calculator</span>`)
-      + `${c.text ? `<div class="fl-body fl-q"></div>` : ""}<div class="fl-wsimgs">${imgs}</div>
-      ${c.skipped ? `<div class="fl-hint">${c.skipped} question${c.skipped === 1 ? "" : "s"} on lower-weight ideas left out (short on time).</div>` : ""}
-      <div class="fl-scratchhost"></div>
-      <div class="fl-sol" hidden></div>
-      <div class="fl-wsmark" hidden><input class="fl-wsmine" aria-label="What went wrong (optional)" placeholder="What went wrong? (optional, your own words)" maxlength="300"></div>
-      <div class="fl-actions"><button class="fl-btn primary" data-ws="show">Show answer <kbd>A</kbd> <kbd>Space</kbd></button>
-        <span class="fl-marks" hidden>Mark yourself: <button class="fl-btn" data-m="right">Right <kbd>1</kbd></button><button class="fl-btn" data-m="partial">Partly <kbd>2</kbd></button><button class="fl-btn" data-m="wrong">Wrong <kbd>3</kbd></button></span>
-        <button class="fl-btn" data-ws="skip">Skip <kbd>S</kbd></button><button class="fl-btn" data-ws="park">Leave it for later <kbd>Esc</kbd></button>
-        ${c.file ? `<a class="fl-hint" href="/file/${encodeURI(c.file)}" target="_blank" rel="noopener">the PDF</a>` : ""}</div>`;
-    if (c.text) renderMd(c.text, el.querySelector(".fl-q"));
-    const sol = el.querySelector(".fl-sol"), marks = el.querySelector(".fl-marks"), btn = el.querySelector('[data-ws="show"]'), mineBox = el.querySelector(".fl-wsmark"),
-      mine = el.querySelector(".fl-wsmine"), host = el.querySelector(".fl-scratchhost");
-    const board = await mountBoard(host, c.board_key, { height: 400 });
+    const imgs = (c.qimgs || []).map((u) => `<img class="fl-wsimg" src="${esc(u)}" alt="Question ${esc(c.n)} from the worksheet" title="Click to zoom">`).join("");
+    el.innerHTML = `<div class="fl-wsbar">${kindLine(esc(plainTex(c.label || "Worksheet")), `<span class="pill">${esc(c.topic || "")}</span><span class="fl-hint">${"★".repeat(c.stars || 1)} · ${c.core === false ? "optional · " : ""}no calculator</span>`)}
+        <div class="fl-actions"><button class="fl-btn primary" data-ws="show">Show answer <kbd>A</kbd></button>
+        <span class="fl-marks" hidden><button class="fl-btn" data-m="right">Right <kbd>1</kbd></button><button class="fl-btn" data-m="partial">Partly <kbd>2</kbd></button><button class="fl-btn" data-m="wrong">Wrong <kbd>3</kbd></button></span>
+        <button class="fl-btn" data-ws="skip">Skip <kbd>S</kbd></button><button class="fl-btn" data-ws="park">Later</button><button class="fl-btn" data-ws="full" title="Full screen on/off">⛶ <kbd>F</kbd></button>
+        ${c.file ? `<a class="fl-hint" href="/file/${encodeURI(c.file)}" target="_blank" rel="noopener">PDF</a>` : ""}</div></div>
+      <div class="fl-wsq">${imgs || `<div class="fl-body fl-q"></div>`}<div class="fl-sr">${esc(c.alt || "")}</div>
+        ${c.skipped ? `<div class="fl-hint">${c.skipped} question${c.skipped === 1 ? "" : "s"} on lower-weight ideas left out (short on time).</div>` : ""}</div>
+      <div class="fl-wsboard"><div class="fl-scratchhost"></div>
+        <aside class="fl-sol" hidden><div class="fl-solbody"></div>
+          <div class="fl-wsmark" hidden><input class="fl-wsmine" aria-label="What went wrong (optional)" placeholder="What went wrong? (optional, your own words)" maxlength="300"></div></aside></div>`;
+    if (!imgs && c.text) renderMd(c.text, el.querySelector(".fl-q"));
+    el.querySelectorAll(".fl-wsimg").forEach((im) => (im.onclick = () => el.querySelector(".fl-wsq").classList.toggle("zoom")));
+    const sol = el.querySelector(".fl-sol"), solBody = el.querySelector(".fl-solbody"), marks = el.querySelector(".fl-marks"), btn = el.querySelector('[data-ws="show"]'),
+      mineBox = el.querySelector(".fl-wsmark"), mine = el.querySelector(".fl-wsmine"), host = el.querySelector(".fl-scratchhost");
+    el.querySelector('[data-ws="full"]').onclick = () => toggleFull();
+    const board = await mountBoard(host, c.board_key, { height: 400, fill: true });
     if (board) P.board = board; else P.scratch = await mountScratch(host, c.board_key, { open: true, renderMd });
     P.wsExpand = () => (P.board || P.scratch)?.toggle?.();
     let shown = false, busy = false;
     const reveal = async () => {
-      if (shown) return;
+      if (shown) { sol.hidden = !sol.hidden; return; }   // A again: hide / show the answer panel (the board stays)
       shown = true; btn.disabled = true;
       const r = await post("/api/flow/study/worksheet-solution", { card_id: c.card_id, typed: "" });
       sol.hidden = false;
       const simgs = (r.images || []).map((u) => `<img class="fl-wsimg" src="${esc(u)}" alt="Official solution">`).join("");
-      renderMd(`**Official solution**${r.tag ? ` ${r.tag}` : ""}\n\n${r.solution || (simgs ? "" : "(the sheet has no solution for this one)")}`, sol);
-      if (simgs) sol.insertAdjacentHTML("beforeend", `<div class="fl-wsimgs">${simgs}</div>`);
-      if (r.note) { const n = document.createElement("div"); n.className = "fl-wsnote"; renderMd(`**Note:** ${r.note}`, n); sol.appendChild(n); }
-      if (r.method) { const mth = document.createElement("div"); mth.className = "fl-wsmethod"; renderMd(`**The method, in plain words** [generated]\n\n${r.method}`, mth); sol.appendChild(mth); }
-      marks.hidden = false; mineBox.hidden = false;
-      P.enter = null;
+      if (simgs) solBody.innerHTML = `<div class="fl-kind">Official solution ${esc(r.tag || "")}</div><div class="fl-wsimgs">${simgs}</div>`;
+      else renderMd(`**Official solution**${r.tag ? ` ${r.tag}` : ""}\n\n${r.solution || "(the sheet has no solution for this one)"}`, solBody);
+      if (r.note) { const n = document.createElement("div"); n.className = "fl-wsnote"; renderMd(`**Note:** ${r.note}`, n); solBody.appendChild(n); }
+      if (r.method) { const mth = document.createElement("div"); mth.className = "fl-wsmethod"; renderMd(`**The method, in plain words** [generated]\n\n${r.method}`, mth); solBody.appendChild(mth); }
+      marks.hidden = false; mineBox.hidden = false; btn.disabled = false; btn.innerHTML = `Hide / show answer <kbd>A</kbd>`;
     };
     const mark = async (m) => {
       if (!shown || busy || !m) return;
-      busy = true; P.enter = null;
+      busy = true;
       marks.querySelectorAll("button").forEach((b) => (b.disabled = true));
       safeShow(() => post("/api/flow/study/worksheet-mark", { card_id: c.card_id, mark: m, mine: mine.value }));
     };
-    const go = (path) => { if (busy) return; busy = true; P.enter = null; safeShow(() => post(path, { card_id: c.card_id })); };
+    const go = (path) => { if (busy) return; busy = true; safeShow(() => post(path, { card_id: c.card_id })); };
     btn.onclick = reveal; P.enter = null;
     el.querySelector('[data-ws="skip"]').onclick = () => go("/api/flow/study/worksheet-skip");
     el.querySelector('[data-ws="park"]').onclick = () => go("/api/flow/study/worksheet-park");
     marks.querySelectorAll("[data-m]").forEach((b) => (b.onclick = () => mark(b.dataset.m)));
     P.vkey = (k) => {
-      if (!shown && (k === "a" || k === " ")) { reveal(); return true; }
+      if (k === "a" || (k === " " && !shown)) { reveal(); return true; }
       if (k === "s") { go("/api/flow/study/worksheet-skip"); return true; }
       if (shown && ["1", "2", "3"].includes(k)) { mark(["right", "partial", "wrong"][+k - 1]); return true; }
       return false;
@@ -902,6 +919,7 @@ export function createPlayer(root, shell) {
     P.wsPark = () => go("/api/flow/study/worksheet-park");
     P.wsKey = true;
   }
+
   function drawRecall(el, c) {   // light retrieval: an ungraded gap, tap to reveal; nothing is recorded
     el.innerHTML = kindLine("Quick recall", `<span class="pill">${esc(c.topic || "")}</span><span class="fl-hint">not marked</span>`)
       + `<div class="fl-body fl-cloze"></div>
@@ -1065,6 +1083,7 @@ export function createPlayer(root, shell) {
       if (e.key === "ArrowLeft" && P.history.length && (e.altKey || (scope !== "typing" && !(P.phase === "answer" && P.widget)))) {
         e.preventDefault(); fwdBack(-1); return true;   // ← from explain, feedback and read cards; Alt+← from inside an input
       }
+      if (lk === "f" && scope !== "typing" && !e.shiftKey && !e.target.closest?.(".fl-xboard")) { e.preventDefault(); toggleFull(); return true; }   // F: full screen on/off
       if (P.card?.kind === "worksheet" && scope !== "typing" && e.shiftKey && lk === "b" && P.wsExpand) { e.preventDefault(); P.wsExpand(); return true; }
       if (P.card?.kind === "worksheet" && scope !== "typing" && !e.target.closest?.(".fl-xboard") && P.vkey && P.vkey(lk)) { if (lk === " ") e.preventDefault(); return true; }   // keys typed on the board belong to the board
       if (lk === "b" && scope !== "typing" && !e.ctrlKey && !e.metaKey && P.scratch && P.card?.kind !== "worksheet") { P.scratch.toggle(); return true; }
@@ -1086,7 +1105,12 @@ export function createPlayer(root, shell) {
       if (lk === "o" && scope !== "typing" && (P.card?.iid || P.card?.idea)) { shell.openSource?.({ module: P.card.module, idea: P.card.iid || P.card.idea }); return true; }
       return false;
     },
-    park() { if (P.card?.kind === "worksheet" && P.wsPark) { P.wsPark(); return true; } return false; },
+    park() {   // Esc: leave full screen first; on a windowed worksheet, park it
+      const el = root.querySelector(".fl-card");
+      if (el?.classList.contains("fl-full")) { toggleFull(); return true; }
+      if (P.card?.kind === "worksheet" && P.wsPark) { P.wsPark(); return true; }
+      return false;
+    },
     askOpened() { if (P.card?.kind === "check" && P.phase === "answer") P.asked.add(P.card.card_id); },
     context() {
       const c = P.card || {};

@@ -127,17 +127,17 @@ def _maths_items(vault: Path, code: str, picks: list[dict], notes: dict) -> list
         if n in ss:
             sb = ss[n][1]
             sol = sb.split("Solution:", 1)[1].strip() if "Solution:" in sb else sb
-        head = rf"(?m)^(?:[^\w\s]{{1,3}}\s*)?{n}\.\s"
-        nxt = rf"(?m)^(?:[^\w\s]{{1,3}}\s*)?{n + 1}\.\s"
-        qspec = {"pdf": qf.relative_to(vault).as_posix(), "start": head, "end": nxt, "figure": True}
-        has_fig = count(vault, qspec) > 0
-        if has_fig:   # a figure (or inline pictures, as in W11 Q7): the question is shown as its page crop, whole
-            qspec = qspec | {"figure": False}
+        head = rf"(?m)^(?:[^\w\s]{{1,3}}[ \t]*)?{n}\.\s"   # "** 5." / "5." at a line start (the stars never span a line)
+        nxt = rf"(?m)^(?:[^\w\s]{{1,3}}[ \t]*)?{n + 1}\.\s"
+        # the question is ALWAYS shown as its crop from the PDF page (the stem + the parts picked); text only for search
+        qspec = {"pdf": qf.relative_to(vault).as_posix(), "start": head, "end": nxt, "figure": False, "parts": p["parts"]}
+        alt = region_text(vault, qspec) or _clean_parts(select(body, p["parts"]))
         out.append({"id": f"{sheet_id}:{n}", "n": str(n), "sheet": sheet_id, "stars": len(stars) or 1, "optional": p["optional"],
-                    "parts": p["parts"], "text": "" if has_fig else _clean_parts(select(body, p["parts"])), "solution": _clean_parts(select(sol, p["parts"])) if sol else "",
+                    "parts": p["parts"], "text": "", "alt": alt, "solution": _clean_parts(select(sol, p["parts"])) if sol else "",
                     "solution_full": sol, "note": notes.get(f"{sheet_id.split('-')[0]}:{n}", ""),
                     "qspec": qspec,
-                    "sspec": {"pdf": sf.relative_to(vault).as_posix(), "start": head, "after": r"Solution:", "end": nxt, "figure": False} if sf else None})
+                    "sspec": {"pdf": sf.relative_to(vault).as_posix(), "start": head, "after": r"Solution:", "end": nxt, "figure": False,
+                              "parts": p["parts"]} if sf else None})
     return out
 
 
@@ -152,14 +152,15 @@ def _ifp_items(vault: Path, picks: list[dict], answers: dict) -> list[dict]:
         if not qf:
             continue
         q = p["q"]
-        head = rf"(?m)^(?:[^\w\s]{{1,3}}\s*)?{re.escape(q)}\.\s*\S"
-        nxt = r"(?m)^(?:(?:[^\w\s]{1,3}\s*)?\d+\.\d+\.\s*\S|\d+\s+[A-Z][a-z])"
+        head = rf"(?m)^(?:[^\w\s]{{1,3}}[ \t]*)?{re.escape(q)}\.\s*\S"
+        nxt = r"(?m)^(?:(?:[^\w\s]{1,3}[ \t]*)?\d+\.\d+\.\s*\S|\d+\s+[A-Z][a-z])"
         key = f"{p['sheet']}:{q}"
         has_sol = bool(sf) and key not in answers
         out.append({"id": key, "n": q, "sheet": p["sheet"], "stars": 2, "optional": p["optional"], "parts": p["parts"],
                     "text": "", "solution": answers.get(key, ""), "solution_full": answers.get(key, ""), "note": "",
                     "tag": "[generated ✓ run]" if key in answers else "",
-                    "qspec": {"pdf": qf.relative_to(vault).as_posix(), "start": head, "end": nxt, "figure": False, "stop_at_solution": True},
+                    "qspec": {"pdf": qf.relative_to(vault).as_posix(), "start": head, "end": nxt, "figure": False, "stop_at_solution": True,
+                              "parts": p["parts"]},
                     "sspec": {"pdf": sf.relative_to(vault).as_posix(), "start": head, "after": r"Solution", "end": nxt, "figure": False} if has_sol else None})
     return out
 
@@ -190,10 +191,21 @@ def _pages(vault: Path, rel: str):
     for i in range(len(pdf)):
         p = pdf[i]
         tp = p.get_textpage()
-        pages.append((p, tp, tp.get_text_range(), p.get_height(), p.get_width()))
+        pages.append((p, tp, _chars(tp), p.get_height(), p.get_width()))
     _memo.clear()
     _memo[key] = (pdf, pages)
     return _memo[key]
+
+
+def _chars(tp) -> str:
+    """The page's text with exactly one character per pdfium character, so a match's index is its charbox index
+    (get_text_range can be shorter than count_chars, which made every position on such a page wrong)."""
+    import pypdfium2.raw as raw
+    out = []
+    for i in range(tp.count_chars()):
+        u = raw.FPDFText_GetUnicode(tp.raw, i)
+        out.append(chr(u) if 0 < u < 0x110000 and not 0xD800 <= u < 0xE000 else "\ufffd")
+    return "".join(out)
 
 
 def _find(pages, pat, p0, i0):
@@ -209,19 +221,86 @@ def _find(pages, pat, p0, i0):
 def _top(pages, pi, idx):
     p, tp, txt, H, W = pages[pi]
     try:
-        if len(txt) == tp.count_chars():
-            return tp.get_charbox(min(idx, len(txt) - 1))[3]
+        return tp.get_charbox(min(idx, len(txt) - 1))[3]
     except Exception:
-        pass
-    return H
+        return H
 
 
-def spec_regions(vault: Path, spec: dict) -> list[tuple[int, float, float]]:
-    """[(page, y_top, y_bottom)] in PDF points for the region a spec names."""
+_FOOT = re.compile(r"(?m)^(?:\d{1,3}|\d[A-Z].*)\s*$")   # a page number line, or a footnote ("1D.M. Eddy, ...")
+
+
+def _content(pages, pi: int, lo: int, hi: int) -> tuple[float, float] | None:
+    """(top, bottom) of the visible characters of page pi between two indexes, leaving out the page number and footnotes."""
+    p, tp, txt, H, W = pages[pi]
+    seg = txt[lo:hi]
+    cut = len(seg)
+    lines = list(re.finditer(r"[^\r\n]+", seg))
+    while lines and re.fullmatch(r"\d{1,3}", lines[-1].group(0).strip()):   # the page number
+        cut = lines[-1].start()
+        lines = lines[:-1]
+    for m in lines[-4:]:   # a footnote block at the foot of the page: "1D.M. Eddy, ..." and the lines after it
+        if re.match(r"^\d{1,2}[A-Z]", m.group(0).strip()):
+            cut = m.start()
+            break
+    tops, bots = [], []
+    for k in range(lo, lo + cut):
+        if txt[k].strip():
+            b = tp.get_charbox(k)
+            tops.append(b[3]); bots.append(b[1])
+    return (max(tops), min(bots)) if tops else None
+
+
+def _span(pages, pa: int, ia: int, pb: int | None, ib: int | None) -> list[tuple[int, float, float]]:
+    """[(page, y_top, y_bottom)] from character (pa, ia) to (pb, ib) (exclusive; None = to the end of the document).
+    A piece that runs to the end of a page stops at its last line of content (no page number, footnote or blank space);
+    a piece that starts a page starts at its first line (no header)."""
+    out = []
+    last = pb if pb is not None else len(pages) - 1
+    for k in range(pa, last + 1):
+        txt = pages[k][2]
+        lo = ia if k == pa else 0
+        hi = ib if (pb is not None and k == pb) else len(txt)
+        if hi <= lo:
+            continue
+        c = _content(pages, k, lo, hi)
+        if not c:
+            continue
+        top = _top(pages, k, ia) if k == pa else c[0] + 2
+        bot = _top(pages, k, ib) if (pb is not None and k == pb) else c[1] - 2
+        out.append((k, top, bot))
+    return out
+
+
+_PART = re.compile(r"(?m)^\(?([0-9]{1,2}|[a-z])\)(?=\s)")
+
+
+def _parts(pages, pa: int, ia: int, pb: int | None, ib: int | None, want_num: bool | None = None) -> list[tuple[str, int, int]]:
+    """The top-level part labels between two points: [(key, page, index)], numbered ones if any, else letters."""
+    hits = []
+    last = pb if pb is not None else len(pages) - 1
+    for k in range(pa, last + 1):
+        txt = pages[k][2]
+        lo = ia if k == pa else 0
+        hi = ib if (pb is not None and k == pb) else len(txt)
+        for m in _PART.finditer(txt, lo, hi):
+            hits.append((m.group(1), k, m.start()))
+    if not hits:
+        return []
+    num = want_num if want_num is not None else hits[0][0].isdigit()
+    seq = [str(k) for k in range(1, 40)] if num else list("abcdefghijklmnopqrstuvwxyz")
+    out, nxt = [], 0
+    for h in hits:   # in order only: 1, 2, 3 or a, b, c (so "(i)" inside part c, or a stray "(1)", is not a part)
+        if nxt < len(seq) and h[0] == seq[nxt]:
+            out.append(h)
+            nxt += 1
+    return out
+
+
+def _bounds(vault: Path, spec: dict):
     pdf, pages = _pages(vault, spec["pdf"])
     s = _find(pages, spec["start"], 0, 0)
     if not s:
-        return []
+        return pages, None, None
     pi, a, b = s
     if spec.get("after"):
         s2 = _find(pages, spec["after"], pi, b)
@@ -231,21 +310,43 @@ def spec_regions(vault: Path, spec: dict) -> list[tuple[int, float, float]]:
     if spec.get("stop_at_solution"):
         so = _find(pages, r"Solution", pi, b)
         if so and (not e or (so[0], so[1]) < (e[0], e[1])):
-            e = (so[0], so[1], so[2])
-    y0 = _top(pages, pi, a)
-    out = []
-    if e and e[0] == pi:
-        out.append((pi, y0, _top(pages, pi, e[1])))
+            e = so
+    return pages, (pi, a), ((e[0], e[1]) if e else (None, None))
+
+
+def spec_regions(vault: Path, spec: dict) -> list[tuple[int, float, float]]:
+    """[(page, y_top, y_bottom)] in PDF points for the region a spec names: from its label to the next question's label;
+    with "parts", only the stem and those parts."""
+    pages, st, en = _bounds(vault, spec)
+    if not st:
+        return []
+    want = [str(x) for x in (spec.get("parts") or [])]
+    ps = _parts(pages, st[0], st[1], en[0], en[1], want[0].isdigit()) if want else []
+    if not ps or not any(k in want for k, _, _ in ps):
+        out = _span(pages, st[0], st[1], en[0], en[1])
     else:
-        out.append((pi, y0, 0.0))
-        last = e[0] if e else len(pages) - 1
-        for k in range(pi + 1, last):
-            out.append((k, pages[k][3], 0.0))
-        if e:
-            out.append((e[0], pages[e[0]][3], _top(pages, e[0], e[1])))
-        elif last > pi:
-            out.append((last, pages[last][3], 0.0))
+        out = _span(pages, st[0], st[1], ps[0][1], ps[0][2])   # the stem
+        for j, (k, pg, ix) in enumerate(ps):
+            if k in want:
+                nx = ps[j + 1] if j + 1 < len(ps) else (None, en[0], en[1])
+                out += _span(pages, pg, ix, nx[1], nx[2])
     return [(p, t, b) for p, t, b in out if t - b > 6]
+
+
+def region_text(vault: Path, spec: dict | None) -> str:
+    """The region's text from pypdfium2 (keeps the sheet's spacing): only for search and screen readers, never shown."""
+    if not spec:
+        return ""
+    try:
+        pdf, pages = _pages(vault, spec["pdf"])
+        out = []
+        for pi, t, b in spec_regions(vault, spec):
+            tp, W = pages[pi][1], pages[pi][4]
+            out.append(tp.get_text_bounded(left=0, bottom=b, right=W, top=t))
+        return re.sub(r"[ \t]+\n", "\n", "\n".join(out)).strip()
+    except Exception as e:
+        print("flow: wsblock text:", e)
+        return ""
 
 
 def _figure_box(page, y_top, y_bot):
@@ -261,6 +362,7 @@ def _figure_box(page, y_top, y_bot):
 
 
 def count(vault: Path, spec: dict | None) -> int:
+    """How many images the spec gives: one (the whole region, stacked) when it can be found; figure specs: one per figure."""
     if not spec:
         return 0
     try:
@@ -268,29 +370,68 @@ def count(vault: Path, spec: dict | None) -> int:
         if spec.get("figure"):
             pdf, pages = _pages(vault, spec["pdf"])
             return sum(1 for pi, t, b in regs if _figure_box(pages[pi][0], t, b))
-        return len(regs)
+        return 1 if regs else 0
     except Exception as e:
         print("flow: wsblock regions:", e)
         return 0
 
 
+IMG_DIR = (".hub", "flow", "ws_img")
+SCALE = 2.0
+
+
+def _img_cache(vault: Path, spec: dict, i: int) -> Path:
+    f = vault / spec["pdf"]
+    key = json.dumps([spec, i, f.stat().st_mtime_ns, SCALE, 4], sort_keys=True)
+    return vault.joinpath(*IMG_DIR) / (hashlib.sha1(key.encode()).hexdigest()[:16] + ".png")
+
+
 def image(vault: Path, spec: dict, i: int) -> bytes:
+    """The region cropped from the PDF page at 2x, the pieces (stem + picked parts, or page by page) stacked into ONE image.
+    Cached in .hub/flow/ws_img/."""
+    cf = _img_cache(vault, spec, i)
+    if cf.exists():
+        return cf.read_bytes()
+    from PIL import Image
     pdf, pages = _pages(vault, spec["pdf"])
     regs = spec_regions(vault, spec)
+    sc = SCALE
+    crops = []
     if spec.get("figure"):
         regs = [r for r in regs if _figure_box(pages[r[0]][0], r[1], r[2])]
-    pi, t, b = regs[i]
-    page, _, _, H, W = pages[pi]
-    sc = 2.0
-    img = page.render(scale=sc).to_pil()
-    if spec.get("figure"):
+        pi, t, b = regs[i]
+        page, _, _, H, W = pages[pi]
+        img = page.render(scale=sc).to_pil()
         l, bot, r, top = _figure_box(page, t, b)
-        box = (max(0, int((l - 8) * sc)), max(0, int((H - top - 8) * sc)), min(img.width, int((r + 8) * sc)), min(img.height, int((H - bot + 8) * sc)))
+        crops.append(img.crop((max(0, int((l - 8) * sc)), max(0, int((H - top - 8) * sc)), min(img.width, int((r + 8) * sc)), min(img.height, int((H - bot + 8) * sc)))))
     else:
-        box = (0, max(0, int((H - t - 6) * sc)), img.width, min(img.height, int((H - b - 3) * sc)))
+        rendered = {}
+        for pi, t, b in regs:
+            page, _, _, H, W = pages[pi]
+            img = rendered.get(pi) or rendered.setdefault(pi, page.render(scale=sc).to_pil())
+            box = (0, max(0, int((H - t - 6) * sc)), img.width, min(img.height, int((H - b - 3) * sc)))
+            crops.append(_trim(img.crop(box)))
+    w = max(c.width for c in crops)
+    out = Image.new("RGB", (w, sum(c.height for c in crops) + 8 * (len(crops) - 1)), "white")
+    y = 0
+    for c in crops:
+        out.paste(c, (0, y))
+        y += c.height + 8
     buf = io.BytesIO()
-    img.crop(box).save(buf, "PNG")
+    out.save(buf, "PNG")
+    cf.parent.mkdir(parents=True, exist_ok=True)
+    cf.write_bytes(buf.getvalue())
     return buf.getvalue()
+
+
+def _trim(img):
+    """Cut the page's empty side margins (keeps 12px), so the question fills the width it is shown at."""
+    from PIL import ImageChops, Image
+    bg = Image.new(img.mode, img.size, (255, 255, 255) if img.mode == "RGB" else 255)
+    box = ImageChops.difference(img.convert(bg.mode), bg).getbbox()
+    if not box:
+        return img
+    return img.crop((max(0, box[0] - 12), max(0, box[1] - 6), min(img.width, box[2] + 12), min(img.height, box[3] + 6)))
 
 
 # ---------------------------------------------------------------- the method note (generated once, cached)

@@ -21,8 +21,8 @@ export async function loadExcalidraw() {
   return window.ExcalidrawLib;
 }
 
-export async function mountBoard(host, key, { height = 400, onState = () => {} } = {}) {
-  host.innerHTML = `<div class="fl-xboard" style="--xb-h:${height}px">
+export async function mountBoard(host, key, { height = 400, fill = false, onState = () => {} } = {}) {
+  host.innerHTML = `<div class="fl-xboard${fill ? " fill" : ""}" style="--xb-h:${height}px">
     <div class="fl-xbhead"><span class="fl-hint">Whiteboard · saved per question</span><span class="fl-hint fl-xbstate">Loading…</span>
       <button class="fl-btn" data-xb="expand" title="Make the board bigger or smaller">Expand <kbd>Shift+B</kbd></button></div>
     <div class="fl-xbbody"><div class="fl-xbmount"></div></div></div>`;

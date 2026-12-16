@@ -340,3 +340,31 @@ body.flow-on .fl-askbox .msg { color: var(--f-text); }
 .fl-xbmount{width:100%;height:100%}.fl-xboard.xl .fl-xbbody{height:80vh}
 .fl-wsnote{margin-top:8px;padding:8px 12px;border-left:4px solid #d29922;background:rgba(210,153,34,.1)}
 .fl-wsmethod{margin-top:8px;opacity:.9}.fl-wsmark{margin:8px 0}.fl-wsmine{width:100%;padding:8px;border-radius:6px}
+
+/* full screen (F; worksheets by default): the card takes the whole viewport */
+.fl-card.fl-full { position: fixed; inset: 0; z-index: 19; width: 100vw; max-width: none; height: 100vh; margin: 0; border-radius: 0;
+  border: 0; overflow: auto; box-sizing: border-box; padding: 8px 16px; }
+.fl-card.fl-full { animation: none; transform: none; }
+body.fl-fullon { overflow: hidden; }
+.fl-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* the worksheet card: a slim bar, the question crop (<= 40% of the height, click to zoom), the board filling the rest */
+.fl-card.fl-ws { display: flex; flex-direction: column; gap: 6px; }
+.fl-card.fl-ws.fl-full { overflow: hidden; }
+.fl-wsbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; flex: none; }
+.fl-wsbar .fl-kind { margin: 0; }
+.fl-wsbar .fl-actions { margin: 0; position: static; padding: 0; background: none; border: 0; flex-wrap: wrap; }
+.fl-wsq { flex: none; max-height: 40vh; overflow: auto; text-align: center; }
+.fl-wsq .fl-wsimg { max-height: calc(40vh - 8px); max-width: 100%; cursor: zoom-in; }
+.fl-wsq.zoom { max-height: 75vh; }
+.fl-wsq.zoom .fl-wsimg { max-height: none; cursor: zoom-out; }
+.fl-card:not(.fl-full) .fl-wsboard { height: 420px; }
+.fl-wsboard { position: relative; flex: 1 1 auto; min-height: 200px; min-width: 0; width: 100%; box-sizing: border-box; }
+.fl-wsboard .fl-scratchhost, .fl-xboard.fill { height: 100%; margin: 0; display: flex; flex-direction: column; }
+.fl-xboard.fill .fl-xbbody { height: auto; flex: 1 1 auto; }
+.fl-xboard.fl-full .fl-xbbody, .fl-xboard.fill.xl .fl-xbbody { height: auto; }
+.fl-wsboard .fl-sol { position: absolute; top: 0; right: 0; bottom: 0; margin: 0; box-sizing: border-box; width: min(560px, 92%); overflow: auto; z-index: 5;
+  background: var(--f-surface, #1b1b1a); border-left: 1px solid var(--f-line, #444); box-shadow: -8px 0 24px rgba(0,0,0,.35);
+  padding: 12px 14px; animation: fl-slide .18s ease-out; }
+.fl-wsboard .fl-sol[hidden] { display: none; }
+.fl-sol .fl-wsimg { width: 100%; }
+@keyframes fl-slide { from { transform: translateX(40px); opacity: 0; } to { transform: none; opacity: 1; } }
