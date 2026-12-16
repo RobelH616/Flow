@@ -369,9 +369,4 @@ body.fl-fullon { overflow: hidden; }
 .fl-sol .fl-wsimg { width: 100%; }
 @keyframes fl-slide { from { transform: translateX(40px); opacity: 0; } to { transform: none; opacity: 1; } }
 .fl-wstext { white-space: pre-wrap; text-align: left; font: inherit; margin: 0; }
-.fl-wsboard .fl-wsask { position: absolute; top: 0; left: 0; bottom: 0; width: min(460px, 92%); box-sizing: border-box; z-index: 6;
-  display: flex; flex-direction: column; background: var(--f-surface, #1b1b1a); border-right: 1px solid var(--f-line, #444);
-  box-shadow: 8px 0 24px rgba(0,0,0,.35); padding: 10px 12px; animation: fl-slide .18s ease-out; }
-.fl-wsboard .fl-wsask[hidden] { display: none; }
-.fl-wsaskhead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
-.fl-wsaskbox { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.fl-wsmark .fl-wsaskbox { margin-top: 4px; }
