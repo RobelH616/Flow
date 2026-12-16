@@ -398,8 +398,13 @@ def _fast_card(vault: Path, st: dict, s: dict, t: dt.datetime, entry: dict, idea
             ctext = idea["label"]
     known = bool(rec.get("taught") or rec.get("state") in ("taught", "learned", "retired")) and not _open_miss(vault, idea["id"])
     proc = ex is not None and not known and (idea.get("where") in cfg["worked_first"] or bool(PROC_TOPIC.search(topic)))
-    stage = cur.get("chunk", 0) if proc else 0
-    if proc and stage == 0:
+    one = proc and _lec_mode(vault, m, entry.get("lecture", ""))   # lecture mode: worked example + idea on ONE card
+    stage = cur.get("chunk", 0) if proc and not one else 0
+    if one:
+        parts = [{"h": "Worked example", "k": "example", "text": ex["text"], "tag": ex.get("tag", "")},
+                 {"h": "The idea", "k": "claim", "text": ctext, "tag": claim.get("tag", "")}]
+        label, last, proc = "Learn", True, False
+    elif proc and stage == 0:
         parts = [{"h": "Worked example", "k": "example", "text": ex["text"], "tag": ex.get("tag", "")}]
         label, last = "Worked example", False
     else:
@@ -1771,9 +1776,9 @@ def advance(vault: Path, card_id: str, seconds: float | None = None) -> dict:
                 mastery.mark(rec, "taught", t)
                 s["current"] = None
                 s["fast_n"] = s.get("fast_n", 0) + 1
-                if s["fast_n"] % 2 == 0:
-                    s["recall"] = p["idea"]   # light retrieval after every second new card
                 entry = _entry(vault, m, topic)
+                if s["fast_n"] % 2 == 0 and not (entry and _lec_mode(vault, m, entry.get("lecture", ""))):
+                    s["recall"] = p["idea"]   # light retrieval after every second new card (lecture mode: the lecture quiz does it)
                 if entry:
                     _quiz_due(vault, st, s, m, entry, p["idea"])
             else:
