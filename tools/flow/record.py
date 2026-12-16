@@ -29,7 +29,8 @@ TYPE_MAP = {"mcq": "mcq", "predict": "short", "written": "explain", "cloze": "sh
             "trace": "trace", "truthtable": "calculation", "boolean": "calculation", "choice": "mcq",
             "faded": "calculation"}
 MODES = {"learn": ("prompted", "check"), "testout": ("unprompted", "placement"), "boss": ("unprompted", "final"),
-         "review": ("unprompted", "retest"), "cram": ("unprompted", "check"), "read": ("prompted", "check")}
+         "review": ("unprompted", "retest"), "cram": ("unprompted", "check"), "read": ("prompted", "check"),
+         "worksheet": ("unprompted", "check")}   # a worksheet question, self-marked: source flow-worksheet
 
 
 def how(mode: str, asked: bool) -> tuple[str, str, str]:
@@ -51,7 +52,7 @@ def mcq(vault: Path, module: str, qid: str, choice: str, mode: str, asked: bool 
 
 def written(vault: Path, module: str, card: dict, answer: str, g: dict, mode: str, asked: bool = False,
             confidence: str = "", seconds: float | None = None, retest_of: str = "", log_row: bool = True,
-            add_mistake: bool = True, retest_session: bool = False) -> dict:
+            add_mistake: bool = True, retest_session: bool = False, self_marked: bool = False) -> dict:
     """Log a graded written answer (g from grade.grade_written). Returns {row, mistake}.
     log_row=False: the answer's evidence goes in another log (a Flow idea review), so no results.jsonl row."""
     source, recall, check = how(mode, asked)
@@ -61,7 +62,7 @@ def written(vault: Path, module: str, card: dict, answer: str, g: dict, mode: st
         answer = " | ".join(map(str, answer or []))
     row = None if not log_row else results.add(vault, f"Flow: {card['prompt'][:90]}", [card["topic"]], TYPE_MAP[card["type"]], g["score"], g["of"],
                       module=module, source=source, confidence=confidence if confidence in results.CONFIDENCE else "",
-                      seconds=seconds, recall=recall, check=check)
+                      seconds=seconds, recall=recall, check=check, self_marked=self_marked)
     m = None
     if g["score"] < g["of"] and add_mistake:
         if not card.get("expected"):   # cloze / order cards keep their key elsewhere: write it out for the log

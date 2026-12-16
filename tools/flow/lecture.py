@@ -19,11 +19,20 @@ from pathlib import Path
 
 NOTE_SIM = 0.70        # two notes of one lecture are one note when their titles (or texts) are this alike
 IDEA_SIM_IN = 0.60     # duplicate ideas between notes of one cluster
-IDEA_SIM_ACROSS = 0.97  # ... between different notes of one lecture
+IDEA_SIM_ACROSS = 0.86  # ... between different notes of one lecture
 DEFAULTS = {"spoon_min": 20, "quiz_min": 10, "quiz_max": 12, "quiz_min_q": 8, "skim_cap": 25}
 
 _W = re.compile(r"[a-z0-9]+")
 _memo: dict = {}
+
+
+IFP = "Imperative and Functional Programming"
+SCOPE = {"Mathematics A": 11, IFP: 0}   # Maths A lectures 11-20 (1-10 are done and stay as they are); IFP: all
+BUDGET = {   # minutes per lecture: learn (spoon-feed) / quiz; worksheet questions. Override: cram.json study.lecture_budget
+    "Mathematics A": {"learn": 30, "quiz": 20},
+    IFP: {"F": {"learn": 30, "quiz": 15, "ws": 3}, "C": {"learn": 15, "quiz": 10, "ws_only": "pointer|array|string|struct|dynamic|stack|list|tree"}},
+}
+QUIZ_S = 30   # seconds per quiz question (MCQ, exam pace) when sizing the quiz to its minutes
 
 
 def on(vault: Path) -> bool:
@@ -31,9 +40,56 @@ def on(vault: Path) -> bool:
     return str(planner.settings(vault)["study"].get("unit", "lecture")) == "lecture"
 
 
-def cfg(vault: Path) -> dict:
+def lecture_no(lecture: str) -> int:
+    m = re.match(r"(\d+)", lecture or "")
+    return int(m.group(1)) if m else 0
+
+
+def scoped(vault: Path, module: str, lecture: str) -> bool:
+    """Lecture mode applies to this lecture (Maths A from lecture 11, IFP all, no other module)."""
     from . import planner
-    return DEFAULTS | (planner.settings(vault)["study"].get("lecture") or {})
+    if not on(vault):
+        return False
+    scope = SCOPE | (planner.settings(vault)["study"].get("lecture_scope") or {})
+    if module not in scope:
+        return False
+    return module == IFP or lecture_no(lecture) >= int(scope[module])
+
+
+def budget(vault: Path, module: str, lecture: str) -> dict:
+    """{"learn": min, "quiz": min, "ws": questions or None} for one lecture."""
+    from . import planner
+    b = (BUDGET | (planner.settings(vault)["study"].get("lecture_budget") or {})).get(module) or {"learn": 30, "quiz": 15}
+    if module == IFP:
+        b = b.get((lecture or "")[:1].upper()) or {"learn": 15, "quiz": 10}
+    ws_only = b.get("ws_only")
+    ws = b.get("ws")
+    if ws_only and not re.search(ws_only, lecture or "", re.I):
+        ws = 0
+    return {"learn": float(b.get("learn", 30)), "quiz": float(b.get("quiz", 15)), "ws": ws}
+
+
+PAIRS = {IFP: {"C09": "C08", "C14": "C13"}}   # the lecturers' duplicate lectures: one unit each (config study.lecture_pairs)
+
+
+def remap(vault: Path, module: str, base: list[dict]) -> list[dict]:
+    """Entries with a duplicate lecture's notes moved under the lecture it repeats (C09 -> C08, C14 -> C13)."""
+    from . import planner
+    pairs = (PAIRS | (planner.settings(vault)["study"].get("lecture_pairs") or {})).get(module) or {}
+    if not pairs:
+        return base
+    names = {lecture_code(module, e["lecture"]): e["lecture"] for e in base}
+    mv = {names[a]: names[b] for a, b in pairs.items() if a in names and b in names}
+    return [e | {"lecture": mv[e["lecture"]], "lecture_orig": e["lecture"]} if e["lecture"] in mv else e for e in base]
+
+
+def lecture_code(module: str, lecture: str) -> str:
+    m = re.match(r"(\d+)", lecture or "") if module != IFP else re.match(r"([FC]\d+)", lecture or "")
+    return m.group(1) if m else ""
+
+
+def quiz_cap(vault: Path, module: str, lecture: str) -> int:
+    return max(4, int(budget(vault, module, lecture)["quiz"] * 60 / QUIZ_S))
 
 
 def _words(s: str) -> list[str]:
@@ -52,6 +108,19 @@ def sim(a: str, b: str) -> float:
     if ka == kb:
         return 1.0
     return SequenceMatcher(None, ka, kb, autojunk=False).ratio()
+
+
+OPPOSITE = {"anti", "not", "non", "never", "no", "without", "cannot", "neq", "except", "unless", "even", "odd", "injective", "surjective",
+            "bijective", "union", "intersection", "and", "or", "mean", "variance"}
+
+
+def _same_claim(la: str, lb: str) -> bool:
+    """Alike enough to be one idea, and not opposites or different numbers (Symmetric vs Antisymmetric, R^2 vs R^3)."""
+    wa, wb = set(_words(la)), set(_words(lb))
+    diff = wa ^ wb
+    if diff & OPPOSITE:
+        return False
+    return {w for w in wa if w.isdigit()} == {w for w in wb if w.isdigit()}
 
 
 def _jac(a: set, b: set) -> float:
@@ -131,7 +200,7 @@ def _dup_groups(base: list[dict]) -> dict:
                 if _jac(bag[a], bag[b]) < 0.3:
                     continue
                 need = IDEA_SIM_IN if where[flat[a][0]] == where[flat[b][0]] else IDEA_SIM_ACROSS
-                if sim(flat[a][1]["label"], flat[b][1]["label"]) >= need:
+                if sim(flat[a][1]["label"], flat[b][1]["label"]) >= need and _same_claim(flat[a][1]["label"], flat[b][1]["label"]):
                     gr.append(a)
                     break
             else:
@@ -156,7 +225,8 @@ def _progress(rec: dict | None) -> int:
 def merge(vault: Path, module: str, base: list[dict], sti: dict | None = None) -> list[dict]:
     """The module's entries with each lecture's duplicate ideas collapsed to one and duplicate notes merged."""
     sti = sti or {}
-    groups = _dup_groups(base)
+    base = remap(vault, module, base)
+    groups = _dup_groups([e for e in base if scoped(vault, module, e["lecture"])])   # Maths A 1-10 stay as they are
     owner = {i["id"]: e for e in base for i in e["ideas"]}
     drop: set[str] = set()
     for lec, g in groups.items():
@@ -208,10 +278,10 @@ def _taught(rec: dict | None) -> bool:
 
 
 def trim(vault: Path, module: str, entries: list[dict], sti: dict, items: list[dict], open_ideas: set[str]) -> list[dict]:
-    """Per lecture: ideas already taught stay (and are tested in the quiz, not re-taught); of the rest as many as fit in
-    spoon_min minutes (idea_s each, the other ideas skimmed at skim_s) and in quiz_max questions are kept; the rest defer."""
+    """Per lecture (in scope): ideas already taught stay and are recapped in a line (and tested in the quiz); of the rest as many
+    as fit the lecture's learn minutes are taught in full (idea_s each, best first); EVERY other idea is skimmed (skim_s, the
+    claim only): nothing is skipped. The quiz then asks as many ideas as its minutes allow, full ideas first."""
     from . import cards, planner, triage
-    c = cfg(vault)
     st = planner.settings(vault)["study"]
     idea_s, skim_s = float(st.get("fast_idea_s", 80)), float(st.get("skim_s", 12))
     by: dict[str, list[dict]] = {}
@@ -220,36 +290,38 @@ def trim(vault: Path, module: str, entries: list[dict], sti: dict, items: list[d
     keep_ids: set[str] = set()
     skim_ok: set[str] = set()
     for lec, es in by.items():
-        if any((sti.get(i["id"]) or {}).get("state", "new") != "new" for e in es for i in e["ideas"] + list(e.get("deferred_ideas", []))):
-            for e in es:   # a lecture you are already in keeps its plan (only the duplicates went)
+        if not scoped(vault, module, lec):
+            for e in es:
                 keep_ids.update(i["id"] for i in e["ideas"])
-                skim_ok.update(i["id"] for i in e.get("deferred_ideas", []))
             continue
-        pool = []   # (priority, order, entry, idea) of the ideas still to teach
-        n_done = 0
+        for e in es:   # what you already learned or were taught stays (a one-line recap; the quiz asks it)
+            for i in e["ideas"] + list(e.get("deferred_ideas", [])):
+                r = sti.get(i["id"]) or {}
+                if (_taught(r) or r.get("state") in ("learned", "retired")) and r.get("taught_depth") != "skim":
+                    keep_ids.add(i["id"])
+        pool = []
         order = 0
         for e in es:
             for i in e["ideas"] + list(e.get("deferred_ideas", [])):
                 order += 1
-                rec = sti.get(i["id"])
-                if (rec or {}).get("taught_depth") == "skim":   # already skimmed: stays out
+                if i["id"] in keep_ids or (sti.get(i["id"]) or {}).get("taught_depth") == "skim":
                     continue
-                if _taught(rec) or (rec or {}).get("state") in ("learned", "retired"):
-                    n_done += 1
-                    keep_ids.add(i["id"])
-                else:
-                    pool.append((triage._prio(i, bool(cards.bank_for(items, e["topic"], i)), i["id"] in open_ideas), order, i))
+                pool.append((triage._prio(i, bool(cards.bank_for(items, e["topic"], i)), i["id"] in open_ideas), order, i))
         n = len(pool)
-        cap_k = max(3, c["quiz_max"] - n_done)   # the one quiz asks every kept idea once
+        learn_s = budget(vault, module, lec)["learn"] * 60
         k = 0
-        for kk in range(min(n, cap_k), -1, -1):   # the most full ideas that still fit the lecture's minutes
-            if kk * idea_s + min(n - kk, c["skim_cap"]) * skim_s <= c["spoon_min"] * 60:
+        for kk in range(n, -1, -1):   # the most full ideas that still fit, the rest skimmed
+            if kk * idea_s + (n - kk) * skim_s <= learn_s:
                 k = kk
                 break
+        if n * skim_s > learn_s:   # more ideas than minutes even as skims: a few in full (40% of the time), the best of the rest skimmed
+            k = min(n, max(1, int(0.4 * learn_s / idea_s)))
         ranked = [p[2]["id"] for p in sorted(pool, key=lambda p: (p[0], p[1]))]
         keep_ids.update(ranked[:k])
-        skim_ok.update(ranked[k:k + c["skim_cap"]])   # the next few are skimmed (claim only); the rest wait in the Topics drawer
-    # an idea you brought back from the drawer stays
+        # every idea is skimmed if the minutes allow it; a lecture with far more ideas than minutes skims the best first and
+        # lists the rest as not shown (the Topics drawer says how many, and can bring each back): never silently dropped
+        room = int((learn_s - k * idea_s) / skim_s)
+        skim_ok.update(ranked[k:k + max(0, room)])
     out = []
     for e in entries:
         und = set((((sti.get("__topics") or {}).get(f"{module}|{e['topic']}") or {}).get("undefer")) or [])
@@ -266,19 +338,22 @@ def lecture_entries(entries: list[dict], lecture: str) -> list[dict]:
 
 
 def quiz_ids(entries: list[dict], sti: dict, rng, cap: int) -> list[list[str]]:
-    """[[topic, idea id]]: every kept examinable idea of the lecture's entries once (if more than `cap`, the unchecked and
-    missed ones first), in mixed order."""
-    pairs = [(e["topic"], i["id"]) for e in entries for i in e["ideas"] if not i.get("nonexam")]
-    pairs.sort(key=lambda p: (bool((sti.get(p[1]) or {}).get("checked")), -((sti.get(p[1]) or {}).get("misses") or 0)))
-    pairs = pairs[:cap] if cap and len(pairs) > cap else pairs
+    """[[topic, idea id]]: the lecture's ideas, each once: the fully taught ones first (unchecked and missed before the rest),
+    then the skimmed ones, as many as `cap` (the quiz's minutes) allows; in mixed order."""
+    full = [(e["topic"], i["id"]) for e in entries for i in e["ideas"] if not i.get("nonexam")]
+    skim = [(e["topic"], i["id"]) for e in entries for i in e.get("deferred_ideas", [])
+            if (sti.get(i["id"]) or {}).get("taught_depth") == "skim" and not i.get("nonexam")]
+    full.sort(key=lambda p: (bool((sti.get(p[1]) or {}).get("checked")), -((sti.get(p[1]) or {}).get("misses") or 0)))
+    pairs = (full + skim)[:cap] if cap else full + skim
     rng.shuffle(pairs)
     return [list(p) for p in pairs]
 
 
 # ---------------------------------------------------------------- the report
 def report(vault: Path, module: str) -> list[dict]:
-    """Per lecture: notes, raw ideas, ideas after the merge, and the planned (budgeted) ideas before and after."""
-    from . import ideas, planner, triage
+    """Per lecture in scope: notes and ideas before / after the merge, the learn plan (full + skim ideas and minutes), the quiz
+    (questions and minutes) and the worksheet picks."""
+    from . import ideas, planner, triage, wsblock
     from learner import bank
     base = ideas.module_ideas(vault, module)
     st = triage._study(vault)
@@ -289,27 +364,34 @@ def report(vault: Path, module: str) -> list[dict]:
         open_ideas = {x.get("idea") for x in mistakes.load(vault) if x.get("status") != "fixed" and not x.get("held")}
     except Exception:
         open_ideas = set()
-    merged = merge(vault, module, base, sti)
+    base = remap(vault, module, base)
     q0 = planner.q_exp(vault, module, base, items)
-    before = triage.compute(vault, module, base, q0, items, sti, open_ideas, st.get("topics"))
-    q1 = planner.q_exp(vault, module, merged, items)
-    mid = triage.compute(vault, module, merged, q1, items, sti, open_ideas, st.get("topics"))
-    after = trim(vault, module, mid, sti | {"__topics": st.get("topics") or {}}, items, open_ideas)
-    c = cfg(vault)
-    idea_s, skim_s = float(planner.settings(vault)["study"].get("fast_idea_s", 80)), float(planner.settings(vault)["study"].get("skim_s", 12))
+    before = triage.compute(vault, module, base, q0, items, sti, open_ideas, st.get("topics"))   # the old per-topic plan
+    after = triage.entries(vault, module)
+    cfgp = planner.settings(vault)["study"]
+    idea_s, skim_s = float(cfgp.get("fast_idea_s", 80)), float(cfgp.get("skim_s", 12))
     rows = []
-    lecs = list(dict.fromkeys(e["lecture"] for e in base))
-    for lec in lecs:
+    for lec in dict.fromkeys(e["lecture"] for e in base):
+        if not scoped(vault, module, lec):
+            continue
         b = [e for e in base if e["lecture"] == lec]
-        m_ = [e for e in merged if e["lecture"] == lec]
+        a = [e for e in after if e["lecture"] == lec]
         bb = [e for e in before if e["lecture"] == lec]
-        aa = [e for e in after if e["lecture"] == lec]
-        taught_ = sum(1 for e in aa for i in e["ideas"] if _taught(sti.get(i["id"])))
-        new = sum(1 for e in aa for i in e["ideas"] if not _taught(sti.get(i["id"])))
-        skim = sum(len(e.get("skim_ids", [])) for e in aa)
-        rows.append({"lecture": lec, "notes_before": len(b), "notes_after": sum(1 for e in m_ if not e.get("cluster")),
-                     "raw_before": sum(len(e["ideas"]) for e in b), "raw_after": sum(len(e["ideas"]) for e in m_),
-                     "plan_before": sum(len(e["ideas"]) for e in bb), "plan_after": sum(len(e["ideas"]) for e in aa),
-                     "spoon_ideas": new, "skimmed": skim, "tested": taught_ + new,
-                     "spoon_min": round((new * idea_s + skim * skim_s) / 60, 1)})
+        raw_b = sum(len(e["ideas"]) for e in b)
+        raw_a = sum(len(e["ideas"]) + len(e.get("deferred_ideas", [])) for e in a)
+        full = sum(len(e["ideas"]) for e in a)
+        skim = sum(len(e.get("skim_ids") or []) for e in a)
+        bud = budget(vault, module, lec)
+        qn = min(full + skim, quiz_cap(vault, module, lec))
+        picks = wsblock.items(vault, module, {"code": wsblock.lecture_code(module, lec)}) if wsblock.has_picks(module, lec) else []
+        if bud["ws"]:
+            picks = picks[:int(bud["ws"])]
+        ws_min = sum(planner_min for planner_min in (2.0 if p["stars"] == 1 else 4.0 if p["stars"] == 2 else 6.0 for p in picks if not p["optional"]))
+        rows.append({"lecture": lec, "notes_before": len(b), "notes_after": sum(1 for e in a if not e.get("cluster")),
+                     "ideas_before": raw_b, "ideas_after": raw_a, "old_plan": sum(len(e["ideas"]) for e in bb),
+                     "full": full, "skim": skim, "learn_min": round((full * idea_s + skim * skim_s) / 60, 1), "learn_budget": bud["learn"],
+                     "quiz_q": qn, "quiz_min": round(qn * QUIZ_S / 60, 1), "quiz_budget": bud["quiz"],
+                     "quiz_uncovered": max(0, full + skim - qn),
+                     "ws": [p["id"] + (":" + ",".join(p["parts"]) if p["parts"] else "") + ("?" if p["optional"] else "") for p in picks],
+                     "ws_min": ws_min})
     return rows

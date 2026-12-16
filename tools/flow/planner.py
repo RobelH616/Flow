@@ -266,6 +266,8 @@ def module_plan(vault: Path, m: str, t: dt.datetime, mdl: dict | None = None) ->
     def topic_learned(e):
         if ((st.get("lectures") or {}).get(f"{m}|{e['lecture']}") or {}).get("quiz_done"):
             return True   # lecture mode: a lecture's quiz is what clears its topics for the next lecture
+        if not e["ideas"] and e.get("deferred_ideas"):
+            return True   # lecture mode: a note whose ideas are all skims has nothing to learn before the next one
         if all((sti.get(i["id"]) or {}).get("state") in LEARNED for i in e["ideas"]) and e["ideas"]:
             return True
         tm = mdl["topics"].get(e["topic"]) or {}

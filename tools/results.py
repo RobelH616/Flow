@@ -54,7 +54,8 @@ def attempt_sidecar(vault: Path, paper: str) -> dict:
 
 
 def add(vault: Path, q: str, concepts: list[str], qtype: str, marks: float, of: float, paper: str = "", module: str = "",
-        source: str = "paper", confidence: str = "", seconds: float | None = None, recall: str = "", check: str = "") -> dict:
+        source: str = "paper", confidence: str = "", seconds: float | None = None, recall: str = "", check: str = "",
+        self_marked: bool = False) -> dict:
     if qtype not in TYPES:
         raise ValueError(f"type must be one of {', '.join(TYPES)}")
     if recall not in ("", *RECALL) or check not in ("", *CHECKS):
@@ -67,7 +68,7 @@ def add(vault: Path, q: str, concepts: list[str], qtype: str, marks: float, of: 
            "concepts": concepts, "type": qtype, "marks": marks, "of": of,
            "confidence": confidence or part.get("confidence", ""),
            "seconds": seconds if seconds is not None else part.get("seconds"),
-           "attempt": len(prior) + 1} | ({"recall": recall} if recall else {}) | ({"check": check} if check else {})
+           "attempt": len(prior) + 1} | ({"recall": recall} if recall else {}) | ({"check": check} if check else {}) | ({"self_marked": True} if self_marked else {})
     f = _file(vault)
     f.parent.mkdir(exist_ok=True)
     with f.open("a", encoding="utf-8") as fh:

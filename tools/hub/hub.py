@@ -32,7 +32,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 
 import frontmatter
-from flask import Flask, abort, jsonify, request, send_from_directory
+from flask import Flask, Response, abort, jsonify, request, send_from_directory
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import srs  # noqa: E402  (spaced-repetition scheduling for the existing flashcards)
@@ -4833,7 +4833,62 @@ def api_flow_ws_mark():
 def api_flow_ws_open():
     from flow import study
     b = request.get_json(force=True) or {}
-    return jsonify(study.worksheet_open(VAULT, str(b.get("module", "")), str(b.get("sheet", ""))))
+    return jsonify(study.worksheet_open(VAULT, str(b.get("module", "")), str(b.get("sheet", "")), bool(b.get("redo"))))
+
+
+@app.post("/api/flow/study/worksheet-skip")
+def api_flow_ws_skip():
+    from flow import study
+    b = request.get_json(force=True) or {}
+    return jsonify(study.worksheet_skip(VAULT, str(b.get("card_id", ""))))
+
+
+@app.post("/api/flow/study/worksheet-park")
+def api_flow_ws_park():
+    from flow import study
+    b = request.get_json(force=True) or {}
+    return jsonify(study.worksheet_park(VAULT, str(b.get("card_id", ""))))
+
+
+@app.get("/api/flow/ws/img")
+def api_flow_ws_img():
+    """A crop of the worksheet page (k=q: the question; k=s: its official solution, only after Show answer)."""
+    from flow import study
+    png = study.worksheet_image(VAULT, request.args.get("card_id", ""), request.args.get("k", "q"), int(request.args.get("i", "0") or 0))
+    if not png:
+        abort(404)
+    return Response(png, mimetype="image/png", headers={"Cache-Control": "no-store"})
+
+
+def _xboard_file(key: str) -> Path:
+    import re as _re
+    return VAULT / ".hub" / "flow" / "boards" / (_re.sub(r"[^\w.-]", "_", key)[:120] + ".excalidraw")
+
+
+@app.get("/api/flow/xboard")
+def api_flow_xboard_get():
+    f = _xboard_file(request.args.get("key", ""))
+    try:
+        return jsonify({"scene": json.loads(f.read_text(encoding="utf-8"))})
+    except (OSError, ValueError):
+        return jsonify({"scene": None})
+
+
+@app.post("/api/flow/xboard")
+def api_flow_xboard_save():
+    """Auto-save of a worksheet question's Excalidraw scene (one file per question, .hub/flow/boards/)."""
+    if (request.content_length or 0) > BOARD_MAX:
+        abort(413, "Board too large")
+    b = request.get_json(force=True) or {}
+    scene = b.get("scene") or {}
+    if not b.get("key") or not isinstance(scene.get("elements"), list):
+        abort(400, "not an Excalidraw scene")
+    f = _xboard_file(str(b["key"]))
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"type": "excalidraw", "version": 2, "source": "study-hub-flow", "elements": scene["elements"],
+                             "appState": {"viewBackgroundColor": (scene.get("appState") or {}).get("viewBackgroundColor", "#ffffff")},
+                             "files": scene.get("files") or {}, "notes": str(scene.get("notes", ""))[:20000]}), encoding="utf-8")
+    return jsonify({"ok": True})
 
 
 @app.get("/api/flow/board")

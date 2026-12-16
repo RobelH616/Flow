@@ -25,7 +25,8 @@ export function createTopics({ onStudy }) {
         ${m.lectures.map((L) => {
           const ts = L.topics.filter(hit);
           if (!ts.length) return "";
-          return `<h4>${esc(L.lecture)}${L.unit ? ` <span class="fl-hint">${L.unit.ideas} ideas${L.unit.merged ? ` · ${L.unit.merged} duplicate note${L.unit.merged > 1 ? "s" : ""} merged` : ""} · spoon-feed ~${L.unit.spoon_min} min · ${L.unit.quiz_done ? `quiz ${esc(L.unit.quiz)}` : "quiz not taken"}</span>` : ""}</h4><ul class="fl-tlist">${ts.map((t) => `<li class="st-${t.status.replace(/ /g, "-")}">
+          const U = L.unit, W = U?.ws;
+          return `<h4>${esc(L.lecture)}${U ? ` <span class="fl-hint">${U.ideas} ideas${U.merged ? ` · ${U.merged} duplicate note${U.merged > 1 ? "s" : ""} merged` : ""} · learn ${U.learn_done ? "✓" : `~${U.spoon_min} min`} · quiz ${U.quiz_done ? esc(U.quiz) : "–"}${U.flag ? " ⚑ review session" : ""}${W ? ` · worksheet ${W.finished ? "✓ " : ""}${W.done}/${W.total}${W.parked ? " (parked)" : ""} <button class="fl-btn" data-ws="${esc(m.module)}|${esc(W.id)}">${W.finished ? "Redo" : W.done ? "Resume" : "Open"}</button>` : ""}</span>` : ""}</h4><ul class="fl-tlist">${ts.map((t) => `<li class="st-${t.status.replace(/ /g, "-")}">
             <details><summary><span class="fl-tname">${esc(t.display || t.topic)}</span> <span class="fl-chip">${esc(t.status)}</span>${t.flag ? `<span class="fl-chip warn">${esc(CODE[t.flag] || t.flag)}</span>` : ""}
             <span class="fl-hint" title="${esc(t.stages?.header || "")}">${t.stages?.dot || ""} ${t.ideas.learned}/${t.ideas.total}${t.pct != null && t.pct < 100 ? ` · ${t.pct}% mapped` : ""}</span>
             <span class="fl-tact"><button class="fl-btn" data-study="${esc(m.module)}|${esc(t.topic)}">Study</button>
@@ -34,7 +35,7 @@ export function createTopics({ onStudy }) {
             ${t.gaps?.length ? `<div class="fl-tgaps"><b>Not yet an idea:</b> ${t.gaps.map((g) => `<button class="fl-btn" data-fix="${esc(m.module)}|${esc(t.topic)}|${esc(g)}">${esc(g.includes("#p=") ? g.split("/").pop().replace("#p=", " p.") : "note line")}</button>`).join(" ")}</div>` : ""}
             <ol class="fl-tideas">${t.idea_list.map((i) => `<li class="s-${i.state}"><span data-md="${esc(i.label.replace(/\*\*/g, ""))}"></span></li>`).join("")}</ol>
             ${t.deferred?.length ? `<div class="fl-tdef"><b>Deferred, low weight (${t.deferred.length}):</b> <ul>${t.deferred.map((i) => `<li><span data-md="${esc(i.label.replace(/\*\*/g, ""))}"></span> <button class="fl-btn" data-undefer="${esc(m.module)}|${esc(t.topic)}|${esc(i.id)}">Bring back</button></li>`).join("")}</ul></div>` : ""}</details></li>`).join("")}</ul>`;
-        }).join("")}${m.worksheets?.length ? `<h4>Worksheets</h4><ul class="fl-tlist">${m.worksheets.map((w) => `<li><span class="fl-tname">${esc(w.name)}</span> <span class="fl-chip">${w.done ? "done" : w.answered ? `${w.answered} answered` : w.ready ? "ready" : "waits for its lecture"}</span>${w.answered ? ` <span class="fl-hint">${w.right} right</span>` : ""} <span class="fl-hint">core ~${w.core_min} min${w.optional_min ? `, optional ~${w.optional_min} min` : ""}</span> <button class="fl-btn" data-ws="${esc(m.module)}|${esc(w.id)}">${w.done || w.answered ? "Redo" : "Open"}</button></li>`).join("")}</ul>` : ""}</section>`;
+        }).join("")}${m.worksheets?.filter((w) => !w.picks).length ? `<h4>Worksheets</h4><ul class="fl-tlist">${m.worksheets.filter((w) => !w.picks).map((w) => `<li><span class="fl-tname">${esc(w.name)}</span> <span class="fl-chip">${w.done ? "done" : w.answered ? `${w.answered} answered` : w.ready ? "ready" : "waits for its lecture"}</span>${w.answered ? ` <span class="fl-hint">${w.right} right</span>` : ""} <span class="fl-hint">core ~${w.core_min} min${w.optional_min ? `, optional ~${w.optional_min} min` : ""}</span> <button class="fl-btn" data-ws="${esc(m.module)}|${esc(w.id)}">${w.done || w.answered ? "Redo" : "Open"}</button></li>`).join("")}</ul>` : ""}</section>`;
       }).join("");
     body.querySelectorAll("[data-md]").forEach((x) => window.renderMd(x.dataset.md, x));   // idea labels: maths rendered, never cut
     const pair = (s) => s.split("|");
@@ -45,7 +46,7 @@ export function createTopics({ onStudy }) {
       await window.api("/api/flow/topics/skip", { module: m, topic: t, reason: "skipped by you" });
       window.toast?.(`Skipped ${t}. Undo: Unskip in Topics (G).`, 10000); load();
     }));
-    body.querySelectorAll("[data-ws]").forEach((b) => (b.onclick = async () => { const [m, id] = pair(b.dataset.ws); await window.api("/api/flow/study/worksheet-open", { module: m, sheet: id }); close(); onStudy(m, ""); }));
+    body.querySelectorAll("[data-ws]").forEach((b) => (b.onclick = async () => { const [m, id] = pair(b.dataset.ws); await window.api("/api/flow/study/worksheet-open", { module: m, sheet: id, redo: /^Redo/.test(b.textContent.trim()) }); close(); onStudy(m, ""); }));
     body.querySelectorAll("[data-undefer]").forEach((b) => (b.onclick = async (e) => {
       e.preventDefault(); const [m, t, iid] = b.dataset.undefer.split("|");
       await window.api("/api/flow/study/undefer", { module: m, topic: t, iid });

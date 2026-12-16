@@ -317,6 +317,7 @@ export async function mountFlow(view) {
       if (dr) return dr.close();
       if (drawer.classList.contains("open")) return openSettings(false);
       if ($(".fl-ask").open) { $(".fl-ask").open = false; return; }
+      if (player.park?.()) return;   // a worksheet question: Esc parks the worksheet (the Topics drawer reopens it)
       return;
     }
     if (drawer.classList.contains("open") || topics.isOpen() || find.isOpen() || drawers().some((d) => d.isOpen())) return;

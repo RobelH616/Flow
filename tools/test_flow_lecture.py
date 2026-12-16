@@ -19,20 +19,31 @@ def _ents(lec):
     return [e for e in triage.entries(V, M) if e["lecture"] == lec]
 
 
-def test_lecture_10_duplicate_notes_collapse():
+def test_lectures_1_to_10_are_untouched():
     raw = [e for e in ideas.module_ideas(V, M) if e["lecture"] == L10]
     ents = _ents(L10)
-    assert len(raw) == 8
-    leads = [e for e in ents if not e.get("cluster")]
-    assert len(leads) == 5                       # 8 notes -> 5 (three pairs merged)
-    names = {e["topic"]: e.get("merged_n") for e in leads}
-    assert names["Equivalence Relations and Equivalence Classes"] == 2
-    assert sum(len(e["ideas"]) + len(e["deferred_ideas"]) for e in ents) < sum(len(e["ideas"]) for e in raw)
+    assert not lecture.scoped(V, M, L10) and len(ents) == len(raw)
+    assert all(not e.get("cluster") and not e.get("skim_ids") for e in ents)
+
+
+def test_lecture_11_is_one_unit_and_every_idea_is_taught_or_skimmed():
+    raw = [e for e in ideas.module_ideas(V, M) if e["lecture"] == L11]
+    ents = _ents(L11)
+    assert lecture.scoped(V, M, L11)
+    full = {i["id"] for e in ents for i in e["ideas"]}
+    skim = {i for e in ents for i in (e.get("skim_ids") or [])}
+    assert full and not (full & skim)
+    deferred = {i["id"] for e in ents for i in e["deferred_ideas"]}
+    assert skim <= deferred
+    total = sum(len(e["ideas"]) + len(e["deferred_ideas"]) for e in ents)
+    assert total <= sum(len(e["ideas"]) for e in raw)          # merging never adds
+    cfg = lecture.budget(V, M, L11)
+    assert (len(full) * 80 + len(skim) * 12) / 60 <= cfg["learn"] + 1
 
 
 def test_merge_keeps_one_of_each_duplicate_and_prefers_progress():
-    base = [{"topic": "Reflexive relations", "lecture": "L", "hash": "1", "ideas": [{"id": "a1", "label": "A relation is reflexive when every element relates to itself", "topic": "Reflexive relations"}]},
-            {"topic": "Reflexive relations notes", "lecture": "L", "hash": "2", "ideas": [{"id": "b1", "label": "A relation is reflexive when each element relates to itself", "topic": "Reflexive relations notes"},
+    base = [{"topic": "Reflexive relations", "lecture": L11, "hash": "1", "ideas": [{"id": "a1", "label": "A relation is reflexive when every element relates to itself", "topic": "Reflexive relations"}]},
+            {"topic": "Reflexive relations notes", "lecture": L11, "hash": "2", "ideas": [{"id": "b1", "label": "A relation is reflexive when each element relates to itself", "topic": "Reflexive relations notes"},
                                                                           {"id": "b2", "label": "Something else entirely about orders", "topic": "Reflexive relations notes"}]}]
     both = lecture.merge(V, M, base, {})
     assert sum(len(e["ideas"]) for e in both) == 2
@@ -40,19 +51,21 @@ def test_merge_keeps_one_of_each_duplicate_and_prefers_progress():
     assert [i["id"] for e in kept for i in e["ideas"] if i["id"] in ("a1", "b1")] == ["b1"]
 
 
-def test_spoon_feed_fits_about_20_minutes_and_the_quiz_asks_each_idea_once():
+def test_quiz_covers_each_idea_once_up_to_its_minutes():
     ents = _ents(L11)
-    cfg = lecture.cfg(V)
-    kept = [i for e in ents for i in e["ideas"]]
-    skim = sum(len(e.get("skim_ids") or []) for e in ents)
-    assert 0 < len(kept) <= cfg["quiz_max"]
-    assert (len(kept) * 80 + skim * 12) / 60 <= cfg["spoon_min"] + 1
-    ids = lecture.quiz_ids(ents, {}, random.Random(1), cfg["quiz_max"])
-    assert sorted(i for _, i in ids) == sorted(i["id"] for i in kept) and len({i for _, i in ids}) == len(ids)
+    sti = {i: {"state": "taught", "taught_depth": "skim"} for e in ents for i in (e.get("skim_ids") or [])}
+    cap = lecture.quiz_cap(V, M, L11)
+    ids = lecture.quiz_ids(ents, sti, random.Random(1), cap)
+    every = {i["id"] for e in ents for i in e["ideas"]} | set(sti)
+    got = [i for _, i in ids]
+    assert len(got) == len(set(got)) == min(cap, len(every)) and set(got) <= every
+    # the full ideas come first when the quiz has to leave some out
+    full = {i["id"] for e in ents for i in e["ideas"]}
+    assert len(full) <= cap and full <= set(got)
 
 
 def test_a_started_lecture_keeps_its_plan_and_learned_ideas_are_still_quizzed():
-    ents = _ents(L10)
+    ents = _ents(L11)
     sti = {i["id"]: {"state": "learned", "taught": "x", "checked": True} for e in ents for i in e["ideas"]}
     ids = lecture.quiz_ids(ents, sti, random.Random(2), 12)
     assert len(ids) <= 12 and all(i in sti for _, i in ids)
@@ -65,26 +78,57 @@ def test_the_lecture_quiz_runs_once_after_the_whole_lecture_is_taught(monkeypatc
     for e in ents:
         for i in e["ideas"]:
             st["ideas"][i["id"]] = {"module": M, "topic": e["topic"], "state": "taught", "taught": "2026-12-15", "ok": 0, "seen": []}
+    for e in ents:
+        for i in e.get("skim_ids") or []:
+            st["ideas"][i] = {"module": M, "topic": e["topic"], "state": "taught", "taught": "2026-12-15", "taught_depth": "skim", "ok": 0, "seen": []}
     s = {"last_topic": ents[-1]["topic"], "requeue": []}
     asked, last = [], None
-    for _ in range(40):
+    for _ in range(120):
         c = study._lecturequiz(V, st, s, t, M, "auto", [])
         if not c or c.get("kind") == "endquiz-done":
             last = c
             break
         assert c["role"] == "lquiz"
         asked.append(c["iid"])
-    kept = {i["id"] for e in ents for i in e["ideas"]}
+    kept = {i["id"] for e in ents for i in e["ideas"]} | {i for e in ents for i in (e.get("skim_ids") or [])}
     assert len(asked) == len(set(asked)) and set(asked) <= kept
     assert last is None or (last["lecture"] and "review" in last)
-    assert st["lectures"][f"{M}|{L11}"]["quiz_done"] or not asked
+    assert asked, "the quiz asked nothing"
+    assert st["lectures"][f"{M}|{L11}"].get("quiz_done")
     assert study._lecturequiz(V, st, s, t, M, "auto", []) is None   # once per lecture
 
 
-def test_topics_drawer_groups_by_lecture_with_merged_names():
+def test_topics_drawer_groups_by_lecture_with_worksheet_progress():
     v = study.topics_view(V, M)
     lecs = {L["lecture"]: L for L in v["modules"][0]["lectures"]}
-    names = [t["display"] for t in lecs[L10]["topics"]]
-    assert "Equivalence Relations and Equivalence Classes (2 notes merged)" in names
-    assert lecs[L10]["unit"]["merged"] == 3
-    assert "spoon_min" in lecs[L11]["unit"]
+    u = lecs[L11]["unit"]
+    assert "spoon_min" in u and u["ws"]["total"] == 5 and u["ws"]["done"] == 0
+    assert "unit" not in lecs[L10] or not lecs[L10].get("unit")
+
+
+def test_w11_picks_appear_with_images_and_solutions_are_held_back():
+    from flow import wsblock
+    sh = [s for s in study._ws_sheets(V, M) if s.get("lecture") == L11 and s.get("picks")][0]
+    its = wsblock.items(V, M, sh)
+    assert [i["n"] for i in its] == [1, 3, 5, 6, 7] or [str(i["n"]) for i in its] == ["1", "3", "5", "6", "7"]
+    assert all(i["qspec"] is not None for i in its)
+    # the card payload never carries the solution; the images route refuses it before Show answer
+    card = study._worksheet(V, {"ideas": {}, "topics": {}, "session": {"ws": sh["id"]}, "worksheets": {}},
+                            {"ws": sh["id"]}, dt.datetime(2026, 12, 15, 10, 0), M, sh)
+    blob = str(card)
+    assert it_sol_free(blob, its)
+    assert study.worksheet_image(V, card["card_id"], "s", 0) is None
+
+
+def it_sol_free(blob, its):
+    return not any(i["solution"] and i["solution"][:40] in blob for i in its if i["solution"])
+
+
+def test_ifp_lecture_ids_and_pairs():
+    ifp = "Imperative and Functional Programming"
+    base = [{"topic": "x", "lecture": "C08 Searching", "ideas": []}, {"topic": "y", "lecture": "C09 Searching 2", "ideas": []}]
+    out = lecture.remap(V, ifp, base)
+    assert {e["lecture"] for e in out} == {"C08 Searching"}
+    assert lecture.lecture_code(ifp, "F05 Higher-Order") == "F05"
+    assert lecture.budget(V, ifp, "C03 Decisions & Recursion in C")["ws"] == 0 and lecture.budget(V, ifp, "C11 Pointers in C")["ws"] != 0
+    assert lecture.budget(V, ifp, "F05 Higher-Order Functions")["ws"] == 3

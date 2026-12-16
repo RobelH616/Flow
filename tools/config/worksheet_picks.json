@@ -1,0 +1,115 @@
+{
+  "_format": "module -> lecture code -> [pick]. A pick is `[sheet:]question[:parts][?]`. Maths A: the sheet is the lecture's own wNN; IFP picks name the sheet (sheet03 = Haskell problem sheet 3, answer03 holds the solutions). `parts` are the top-level parts to show (1,3 or b,f,g,j). A trailing ? marks the pick optional. `notes` (sheet-id:question) are shown with the official solution; `answers` give a verified answer for a question the sheet has no solution for.",
+  "Mathematics A": {
+    "11": [
+      "1",
+      "3",
+      "5:1",
+      "6",
+      "7"
+    ],
+    "12": [
+      "1:1,3",
+      "2:2",
+      "3",
+      "4",
+      "5:1,2"
+    ],
+    "13": [
+      "1:1,2,4",
+      "2:2,4,6",
+      "3",
+      "4",
+      "5:1"
+    ],
+    "14": [
+      "1:2,3,5",
+      "2",
+      "3:1,2,4",
+      "5",
+      "6",
+      "7"
+    ],
+    "15": [
+      "1",
+      "2:b,f,g,j",
+      "4:a",
+      "5:a,b"
+    ],
+    "16": [
+      "1:a,b",
+      "2:a,c",
+      "3:a,b",
+      "4",
+      "5:a"
+    ],
+    "17": [
+      "1",
+      "2:a",
+      "3",
+      "4"
+    ],
+    "18": [
+      "1",
+      "2:a",
+      "4",
+      "5:a",
+      "6"
+    ],
+    "19": [
+      "1:a,b",
+      "2",
+      "3:a,c,d",
+      "4:a,c"
+    ],
+    "20": [
+      "1",
+      "2:a,b",
+      "3",
+      "4:a?"
+    ]
+  },
+  "Imperative and Functional Programming": {
+    "F01": [
+      "sheet01:2.3",
+      "sheet01:2.4",
+      "sheet01:3.8"
+    ],
+    "F02": [
+      "sheet02:1.1:a",
+      "sheet02:1.2:a",
+      "sheet02:2.3"
+    ],
+    "F05": [
+      "sheet04:6.1",
+      "sheet04:6.2",
+      "sheet04:6.3"
+    ],
+    "F06": [
+      "sheet04:6.5",
+      "sheet04:6.6"
+    ],
+    "F07": [
+      "sheet03:1.4",
+      "sheet03:3.1:b,d"
+    ],
+    "F08": [
+      "sheet03:4.1:a"
+    ],
+    "F10": [
+      "sheet05:3.1"
+    ],
+    "F11": [
+      "sheet06:1.2",
+      "sheet06:2.1"
+    ]
+  },
+  "notes": {
+    "w16:4": "Correction: the official answer to this question is wrong. The correct value is about 0.078 (= 0.008 / 0.10304).",
+    "w18:5": "Correction: in part (c), 7^7 = 823543 (the official solution has it wrong)."
+  },
+  "answers": {
+    "sheet01:2.3": "Run in GHC (WSL runghc):\n\n- `2 + 2` = 4\n- `2 - 2` = 0\n- `2 - (-2)` = 4\n- `2 * 0.2` = 0.4\n- `div 5 2` = 2\n- `2 == 2` = True\n- `max 2 3 == 3` = True\n- `2 == 2 || not (2 == 3)` = True\n- `if 2 == 3 then 0 else 1` = 1\n- `if even 2 then 0 else 1` = 0\n\nThe sheet has no official answer for this one.",
+    "sheet05:3.1": "Run in GHC (WSL runghc):\n\n- `2 + undefined` crashes (`+` needs both numbers)\n- `True || undefined` = True (`||` stops at a True left side)\n- `False || undefined` crashes (the right side is needed)\n- `undefined || False` crashes (the left side is always evaluated first)\n- `if even 2 then 0 else undefined` = 0 (the else branch is never evaluated)\n- `if undefined then 0 else 0` crashes (the condition is evaluated)\n- `length [undefined, undefined, undefined]` = 3 (the elements are never evaluated)\n- `sum [1, 2, undefined]` crashes (sum needs every element)\n\nThe sheet has no official answer for this one."
+  }
+}
