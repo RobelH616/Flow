@@ -29,12 +29,24 @@ _memo: dict = {}
 
 IFP = "Imperative and Functional Programming"
 SCOPE = {"Mathematics A": 11, IFP: 0}   # Maths A lectures 11-20 (1-10 are done and stay as they are); IFP: all
-BUDGET = {   # minutes per lecture: learn (spoon-feed) / quiz; worksheet questions. Override: cram.json study.lecture_budget
-    "Mathematics A": {"learn": 30, "quiz": 20},
-    IFP: {"F": {"learn": 30, "quiz": 15, "ws": 3}, "C": {"learn": 15, "quiz": 10, "ws_only": "pointer|array|string|struct|dynamic|stack|list|tree"}},
+HOURS = {   # the hours you actually have per module (cram.json study.module_hours overrides): shared out over its lectures
+    "Mathematics A": 12,
+    IFP: {"F": 8, "C": 4},   # by exam weight: 16 Haskell / 9 C questions
 }
-CORE_PER_NOTE = 2   # each note's definition/claim ideas taught in full whatever the budget
+LEARN_SHARE = 0.6   # of a lecture's minutes after its worksheet: 60% learn, 40% quiz
+WS_MIN = {"Mathematics A": 3.5, IFP: 4.0}   # minutes per worksheet question
+WS_MAX = {"Mathematics A": None, IFP: {"F": 2, "C": 0}}
+CORE_PER_NOTE = 2   # at most this many of a note's ideas taught in full (definitions / claims first)
 QUIZ_S = 30   # seconds per quiz question (MCQ, exam pace) when sizing the quiz to its minutes
+# not taught as their own card: common-mistake lines, flashcard copies of an idea, table rows, slide crumbs, headings, code lines
+JUNK_WHERE = {"common mistakes", "flashcard", "table_row", "slide"}
+
+
+def junk(idea: dict) -> bool:
+    w = (idea.get("where") or "").lower()
+    sec = (idea.get("section") or "").lower()
+    lab = (idea.get("label") or "").lstrip()
+    return w in JUNK_WHERE or sec.startswith("common mistake") or lab.startswith("Code:") or _header(lab)
 
 
 def on(vault: Path) -> bool:
@@ -58,17 +70,41 @@ def scoped(vault: Path, module: str, lecture: str) -> bool:
     return module == IFP or lecture_no(lecture) >= int(scope[module])
 
 
+def _strand(module: str, lecture: str) -> str:
+    return (lecture or "")[:1].upper() if module == IFP else ""
+
+
+def _lectures(vault: Path, module: str) -> list[str]:
+    from . import ideas
+    base = remap(vault, module, ideas.module_ideas(vault, module))
+    return [l for l in dict.fromkeys(e["lecture"] for e in base) if scoped(vault, module, l)]
+
+
 def budget(vault: Path, module: str, lecture: str) -> dict:
-    """{"learn": min, "quiz": min, "ws": questions or None} for one lecture."""
-    from . import planner
-    b = (BUDGET | (planner.settings(vault)["study"].get("lecture_budget") or {})).get(module) or {"learn": 30, "quiz": 15}
-    if module == IFP:
-        b = b.get((lecture or "")[:1].upper()) or {"learn": 15, "quiz": 10}
-    ws_only = b.get("ws_only")
-    ws = b.get("ws")
-    if ws_only and not re.search(ws_only, lecture or "", re.I):
-        ws = 0
-    return {"learn": float(b.get("learn", 30)), "quiz": float(b.get("quiz", 15)), "ws": ws}
+    """{"learn": min, "quiz": min, "ws": questions (None = all picks), "total": min} for one lecture: the module's hours
+    (by strand for IFP) shared equally over its lectures in scope; the worksheet's minutes first, then 60/40 learn/quiz.
+    cram.json study.lecture_budget {module: {learn, quiz, ws}} still fixes them by hand."""
+    from . import planner, wsblock
+    stg = planner.settings(vault)["study"]
+    fixed = (stg.get("lecture_budget") or {}).get(module)
+    if fixed:
+        b = fixed.get(_strand(module, lecture)) or fixed if module == IFP else fixed
+        return {"learn": float(b.get("learn", 30)), "quiz": float(b.get("quiz", 15)), "ws": b.get("ws"), "total": None}
+    h = (HOURS | (stg.get("module_hours") or {})).get(module, 10)
+    sk = _strand(module, lecture)
+    if isinstance(h, dict):
+        h = h.get(sk, 0)
+    lecs = [l for l in _lectures(vault, module) if _strand(module, l) == sk]
+    total = float(h) * 60 / max(1, len(lecs))
+    cap = WS_MAX.get(module)
+    cap = cap.get(sk) if isinstance(cap, dict) else cap
+    picks = [p for p in ((wsblock.load_picks().get(module) or {}).get(wsblock.lecture_code(module, lecture)) or []) if not str(p).endswith("?")]
+    nws = len(picks) if cap is None else min(cap, len(picks))
+    ws_min = min(nws * WS_MIN.get(module, 4.0), 0.4 * total)
+    if WS_MIN.get(module):
+        nws = min(nws, int(ws_min / WS_MIN[module]))
+    rest = total - nws * WS_MIN.get(module, 4.0)
+    return {"learn": round(rest * LEARN_SHARE, 1), "quiz": round(rest * (1 - LEARN_SHARE), 1), "ws": nws, "total": round(total, 1)}
 
 
 PAIRS = {IFP: {"C09": "C08", "C14": "C13"}}   # the lecturers' duplicate lectures: one unit each (config study.lecture_pairs)
@@ -333,36 +369,45 @@ def trim(vault: Path, module: str, entries: list[dict], sti: dict, items: list[d
                 r = sti.get(i["id"]) or {}
                 if (_taught(r) or r.get("state") in ("learned", "retired")) and r.get("taught_depth") != "skim":
                     keep_ids.add(i["id"])
-        pool = []
-        order = 0
-        core: list[str] = []
+        # the real ideas of each note, best first (definitions / claims, then note order); junk is never its own card
+        per_note: list[list[str]] = []
         for e in es:
-            mine = []
-            for i in e["ideas"] + list(e.get("deferred_ideas", [])):
-                order += 1
-                if (sti.get(i["id"]) or {}).get("taught_depth") == "skim" and i["id"] not in keep_ids:
+            mine, spare = [], []
+            for n_, i in enumerate(e["ideas"] + list(e.get("deferred_ideas", []))):
+                r = sti.get(i["id"]) or {}
+                if r.get("taught_depth") == "skim" and i["id"] not in keep_ids:
                     skim_ok.add(i["id"])   # already given as a skim card: stays one (recap + quiz)
                     continue
                 if i["id"] in keep_ids:
                     continue
                 pr = triage._prio(i, bool(cards.bank_for(items, e["topic"], i)), i["id"] in open_ideas)
-                pool.append((pr, order, i))
-                if not _header(i["label"]):
-                    mine.append((pr[1], order, i["id"]))   # definition / claim ideas first, then note order
-            have = sum(1 for i in e["ideas"] + list(e.get("deferred_ideas", [])) if i["id"] in keep_ids)
-            core += [x[2] for x in sorted(mine)[:max(0, CORE_PER_NOTE - have)]]   # every note keeps its core ideas in full
-        keep_ids.update(core)
-        rest = [p for p in pool if p[2]["id"] not in set(core)]
-        n = len(rest)
-        learn_s = budget(vault, module, lec)["learn"] * 60 - len(core) * idea_s
-        k = 0
-        for kk in range(n, -1, -1):   # the most extra full ideas that still fit; EVERY other idea is a skim card
-            if kk * idea_s + (n - kk) * skim_s <= learn_s:
-                k = kk
-                break
-        ranked = [p[2]["id"] for p in sorted(rest, key=lambda p: (p[0], p[1]))]
-        keep_ids.update(ranked[:k])
-        skim_ok.update(ranked[k:])   # nothing is dropped: an over-budget lecture just runs over (report() says by how much)
+                if junk(i):
+                    if not _header(i["label"]) and not i["label"].lstrip().startswith("Code:"):
+                        spare.append((pr, n_, i["id"]))
+                    continue
+                mine.append((pr, n_, i["id"]))
+            done = any(i["id"] in keep_ids or i["id"] in skim_ok for i in e["ideas"] + list(e.get("deferred_ideas", [])))
+            if not mine and not done and spare:   # a note made only of flashcards / mistake lines still gets its best one
+                mine = sorted(spare)[:1]
+            per_note.append([x[2] for x in sorted(mine)])
+        learn_s = budget(vault, module, lec)["learn"] * 60
+        # round robin over the notes: each note's best idea first (so no note is left out), then each note's second ...
+        order_: list[tuple[int, str]] = []
+        for rnd in range(max((len(x) for x in per_note), default=0)):
+            order_ += [(rnd, x[rnd]) for x in per_note if rnd < len(x)]
+        firsts_left = sum(1 for x in per_note if x)
+        cost = 0.0
+        for rnd, iid in order_:
+            if rnd == 0:
+                firsts_left -= 1
+            reserve = firsts_left * skim_s   # room kept for every note's first idea at least as a skim
+            if rnd < CORE_PER_NOTE and cost + idea_s + reserve <= learn_s:
+                keep_ids.add(iid)
+                cost += idea_s
+            elif rnd == 0 or cost + skim_s + reserve <= learn_s:
+                skim_ok.add(iid)
+                cost += skim_s
+            # else: left out (over the hours); the report counts them
     out = []
     for e in entries:
         und = set((((sti.get("__topics") or {}).get(f"{module}|{e['topic']}") or {}).get("undefer")) or [])
@@ -385,7 +430,7 @@ def quiz_ids(entries: list[dict], sti: dict, rng, cap: int) -> list[list[str]]:
     skim = [(e["topic"], i["id"]) for e in entries for i in e.get("deferred_ideas", [])
             if (sti.get(i["id"]) or {}).get("taught_depth") == "skim" and not i.get("nonexam")]
     full.sort(key=lambda p: (bool((sti.get(p[1]) or {}).get("checked")), -((sti.get(p[1]) or {}).get("misses") or 0)))
-    pairs = full + skim   # every surviving idea once; a lecture with more ideas than quiz minutes runs over (see report())
+    pairs = (full + skim)[:cap] if cap else full + skim   # as many as the quiz minutes allow; a miss goes into Review
     rng.shuffle(pairs)
     return [list(p) for p in pairs]
 
@@ -423,16 +468,19 @@ def report(vault: Path, module: str) -> list[dict]:
         full = sum(len(e["ideas"]) for e in a)
         skim = sum(len(e.get("skim_ids") or []) for e in a)
         bud = budget(vault, module, lec)
-        qn = full + skim   # the quiz asks every surviving idea
+        qn = min(full + skim, quiz_cap(vault, module, lec))
         picks = wsblock.items(vault, module, {"code": wsblock.lecture_code(module, lec)}) if wsblock.has_picks(module, lec) else []
-        if bud["ws"]:
+        if bud["ws"] is not None:
             picks = picks[:int(bud["ws"])]
-        ws_min = sum(planner_min for planner_min in (2.0 if p["stars"] == 1 else 4.0 if p["stars"] == 2 else 6.0 for p in picks if not p["optional"]))
+        ws_min = len([p for p in picks if not p["optional"]]) * WS_MIN.get(module, 4.0)
+        left_out = sum(1 for e in a for i in e["ideas"] + e.get("deferred_ideas", [])
+                       if i["id"] not in set(e.get("skim_ids") or []) and i not in e["ideas"])
+        junk_n = sum(1 for e in a for i in e.get("deferred_ideas", []) if junk(i))
         rows.append({"lecture": lec, "notes_before": len(b), "notes_after": sum(1 for e in a if not e.get("cluster")),
                      "ideas_before": raw_b, "ideas_after": raw_a, "old_plan": sum(len(e["ideas"]) for e in bb),
                      "full": full, "skim": skim, "learn_min": round((full * idea_s + skim * skim_s) / 60, 1), "learn_budget": bud["learn"],
                      "quiz_q": qn, "quiz_min": round(qn * QUIZ_S / 60, 1), "quiz_budget": bud["quiz"],
-                     "quiz_uncovered": 0, "zero": [e["topic"] for e in a if not e["ideas"] and not e.get("skim_ids")],
+                     "quiz_uncovered": max(0, full + skim - qn), "junk": junk_n, "left_out": left_out - junk_n, "total_budget": bud.get("total"), "zero": [e["topic"] for e in a if not e["ideas"] and not e.get("skim_ids")],
                      "merged_into": {e["topic"]: e["merged_into"] for e in a if e.get("merged_into")},
                      "notes_full": {e["topic"]: len(e["ideas"]) for e in a},
                      "ws": [p["id"] + (":" + ",".join(p["parts"]) if p["parts"] else "") + ("?" if p["optional"] else "") for p in picks],

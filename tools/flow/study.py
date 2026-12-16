@@ -622,7 +622,8 @@ def _ws_sheets(vault: Path, m: str) -> list[dict]:
     the other lectures keep the lecturers' whole sheet as before."""
     from . import worksheets, wsblock
     lecs = list(dict.fromkeys(e["lecture"] for e in ideas.module_ideas(vault, m)))
-    virtual = [x for x in wsblock.sheets(vault, m, lecs) if lecture.scoped(vault, m, x["lecture"])]
+    virtual = [x for x in wsblock.sheets(vault, m, lecs) if lecture.scoped(vault, m, x["lecture"])
+               and lecture.budget(vault, m, x["lecture"])["ws"] != 0]   # no minutes for it: no worksheet
     have = {x["lecture"] for x in virtual}
     old = [x for x in worksheets.sheets(vault, m) if not x.get("unparsed") and x["lecture"] not in have
            and not lecture.scoped(vault, m, x["lecture"])]
@@ -672,7 +673,7 @@ def _worksheet(vault: Path, st: dict, s: dict, t: dt.datetime, m: str, plan: dic
     if picked:
         its = wsblock.items(vault, m, sh)
         cap = lecture.budget(vault, m, sh["lecture"]).get("ws")
-        if cap:
+        if cap is not None:
             its = its[:int(cap)]
         full = [e | {"ideas": e["ideas"] + e.get("deferred_ideas", [])} for e in ents]
         keep = [({"n": it["n"], "stars": it["stars"], "text": it["text"], "solution": it["solution"], "item": it},
@@ -842,7 +843,7 @@ def _ws_minutes(vault: Path, m: str, sh: dict) -> tuple[float, float]:
     if sh.get("picks"):
         its = wsblock.items(vault, m, sh)
         cap = lecture.budget(vault, m, sh["lecture"]).get("ws")
-        its = its[:int(cap)] if cap else its
+        its = its[:int(cap)] if cap is not None else its
         mins = lambda xs: sum(worksheets.MIN_BY_STARS.get(i["stars"], 3.0) for i in xs)
         return mins([i for i in its if not i["optional"]]), mins([i for i in its if i["optional"]])
     ents = [e for e in triage.entries(vault, m) if e["lecture"] == sh["lecture"]]

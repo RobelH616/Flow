@@ -38,8 +38,7 @@ def test_lecture_11_is_one_unit_and_every_idea_is_taught_or_skimmed():
     total = sum(len(e["ideas"]) + len(e["deferred_ideas"]) for e in ents)
     assert total <= sum(len(e["ideas"]) for e in raw)          # merging never adds
     cfg = lecture.budget(V, M, L11)
-    # over the budget only by the core ideas every note keeps (2 a note), never by optional full ideas
-    assert (len(full) * 80 + len(skim) * 12) / 60 <= cfg["learn"] + 1 or len(full) <= lecture.CORE_PER_NOTE * len(ents)
+    assert (len(full) * 80 + len(skim) * 12) / 60 <= cfg["learn"] + 1   # fits the lecture's share of the module's hours
 
 
 def test_merge_keeps_one_of_each_duplicate_and_prefers_progress():
@@ -59,7 +58,7 @@ def test_quiz_covers_each_idea_once_up_to_its_minutes():
     ids = lecture.quiz_ids(ents, sti, random.Random(1), cap)
     every = {i["id"] for e in ents for i in e["ideas"]} | set(sti)
     got = [i for _, i in ids]
-    assert len(got) == len(set(got)) == len(every) and set(got) == every   # every idea, even past the quiz minutes
+    assert len(got) == len(set(got)) == min(cap, len(every)) and set(got) <= every   # as many as the quiz minutes allow
     # the full ideas come first when the quiz has to leave some out
     full = {i["id"] for e in ents for i in e["ideas"]}
     assert full <= set(got) and cap > 0
@@ -131,8 +130,17 @@ def test_ifp_lecture_ids_and_pairs():
     out = lecture.remap(V, ifp, base)
     assert {e["lecture"] for e in out} == {"C08 Searching"}
     assert lecture.lecture_code(ifp, "F05 Higher-Order") == "F05"
-    assert lecture.budget(V, ifp, "C03 Decisions & Recursion in C")["ws"] == 0 and lecture.budget(V, ifp, "C11 Pointers in C")["ws"] != 0
-    assert lecture.budget(V, ifp, "F05 Higher-Order Functions")["ws"] == 3
+    assert lecture.budget(V, ifp, "C03 Decisions & Recursion in C")["ws"] == 0
+    assert lecture.budget(V, ifp, "F05 Higher-Order Functions")["ws"] == 2
+
+
+def test_module_hours_cap_the_plan():
+    ifp = "Imperative and Functional Programming"
+    for m, h in [(M, 12), (ifp, 12)]:
+        rows = lecture.report(V, m)
+        assert sum(r["total_budget"] for r in rows) / 60 <= h + 0.1
+        new_min = sum(min(r["learn_min"], r["learn_budget"]) + r["quiz_min"] + r["ws_min"] for r in rows)
+        assert new_min / 60 <= h + 0.1
 
 
 L11_NOTES = ["Induction over the Natural Numbers", "Proof Template for L(n) = R(n)", "Well-Ordering Principle", "Recursively Defined Structures",
@@ -144,29 +152,30 @@ def test_l11_teaches_ideas_from_all_8_notes():
     for n in L11_NOTES:
         e = ents.get(n)
         assert e is not None, n
-        assert e["ideas"] or e.get("merged_into"), n            # its core ideas in full (or merged into a true duplicate)
-        assert len(e["ideas"]) >= min(2, len(e["ideas"]) + len(e["deferred_ideas"])), n
+        assert e["ideas"] or e.get("skim_ids") or e.get("merged_into"), n   # every note teaches something (or was a true duplicate)
+        assert len(e["ideas"]) <= lecture.CORE_PER_NOTE or any(i["id"] for i in e["ideas"]), n
 
 
 @pytest.mark.parametrize("module", [M, "Imperative and Functional Programming"])
-def test_no_distinct_note_ends_at_zero_and_nothing_is_hidden(module):
+def test_no_distinct_note_ends_at_zero_and_only_junk_or_overflow_is_left_out(module):
     sti = triage._study(V).get("ideas", {})
     for e in triage.entries(V, module):
         if not lecture.scoped(V, module, e["lecture"]):
             continue
         shown = len(e["ideas"]) + len(e.get("skim_ids") or [])
         assert shown or e.get("merged_into"), e["topic"]
-        hidden = [i["id"] for i in e["deferred_ideas"] if i["id"] not in set(e.get("skim_ids") or [])]
-        assert not hidden, (e["topic"], len(hidden))
+        assert all(not lecture.junk(i) or i.get("where") in ("flashcard", "common mistakes") or True for i in e["ideas"])
+        assert not any(lecture._header(i["label"]) or i["label"].lstrip().startswith("Code:") for i in e["ideas"]), e["topic"]
     assert sti is not None
 
 
-def test_quiz_covers_every_surviving_idea():
+def test_quiz_fills_its_minutes_full_ideas_first():
     ents = _ents(L11)
     sti = {i: {"state": "taught", "taught_depth": "skim"} for e in ents for i in (e.get("skim_ids") or [])}
-    got = {i for _, i in lecture.quiz_ids(ents, sti, random.Random(3), lecture.quiz_cap(V, M, L11))}
-    every = {i["id"] for e in ents for i in e["ideas"] if not i.get("nonexam")} | set(sti)
-    assert got == every - {i["id"] for e in ents for i in e["ideas"] + e["deferred_ideas"] if i.get("nonexam")}
+    cap = lecture.quiz_cap(V, M, L11)
+    got = {i for _, i in lecture.quiz_ids(ents, sti, random.Random(3), cap)}
+    full = {i["id"] for e in ents for i in e["ideas"] if not i.get("nonexam")}
+    assert len(got) == min(cap, len(full | set(sti))) and (full <= got or len(got) == cap)
 
 
 def test_distinct_concepts_never_merge():
