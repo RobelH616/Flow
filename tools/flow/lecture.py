@@ -404,10 +404,9 @@ def trim(vault: Path, module: str, entries: list[dict], sti: dict, items: list[d
             if rnd < CORE_PER_NOTE and cost + idea_s + reserve <= learn_s:
                 keep_ids.add(iid)
                 cost += idea_s
-            elif rnd == 0 or cost + skim_s + reserve <= learn_s:
+            else:   # every real idea is shown: past the hours it is a skim card (the claim only), never left out
                 skim_ok.add(iid)
                 cost += skim_s
-            # else: left out (over the hours); the report counts them
     out = []
     for e in entries:
         und = set((((sti.get("__topics") or {}).get(f"{module}|{e['topic']}") or {}).get("undefer")) or [])
@@ -475,7 +474,7 @@ def report(vault: Path, module: str) -> list[dict]:
         ws_min = len([p for p in picks if not p["optional"]]) * WS_MIN.get(module, 4.0)
         left_out = sum(1 for e in a for i in e["ideas"] + e.get("deferred_ideas", [])
                        if i["id"] not in set(e.get("skim_ids") or []) and i not in e["ideas"])
-        junk_n = sum(1 for e in a for i in e.get("deferred_ideas", []) if junk(i))
+        junk_n = sum(1 for e in a for i in e.get("deferred_ideas", []) if junk(i) and i["id"] not in set(e.get("skim_ids") or []))
         rows.append({"lecture": lec, "notes_before": len(b), "notes_after": sum(1 for e in a if not e.get("cluster")),
                      "ideas_before": raw_b, "ideas_after": raw_a, "old_plan": sum(len(e["ideas"]) for e in bb),
                      "full": full, "skim": skim, "learn_min": round((full * idea_s + skim * skim_s) / 60, 1), "learn_budget": bud["learn"],
