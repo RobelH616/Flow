@@ -2413,7 +2413,9 @@ def topics_view(vault: Path, module: str = "*") -> dict:
                 e = e | {"ideas": e["ideas"] + [i for f in follow[n] for i in f["ideas"]],
                          "deferred_ideas": list(e.get("deferred_ideas", [])) + [i for f in follow[n] for i in f.get("deferred_ideas", [])]}
             st_t = (st.get("topics") or {}).get(f"{m}|{n}") or {}
-            states = [(sti.get(i["id"]) or {}).get("state", "new") for i in e["ideas"]]
+            skim_set = set(e.get("skim_ids") or []) | {i for f in follow.get(n, []) for i in (f.get("skim_ids") or [])}
+            shown = e["ideas"] + [i for i in e.get("deferred_ideas", []) if i["id"] in skim_set]   # skim cards count: they are taught
+            states = [(sti.get(i["id"]) or {}).get("state", "new") for i in shown]
             c = {"total": len(states), "taught": sum(s in guard.TAUGHT for s in states),
                  "learned": sum(s in ("learned", "retired") for s in states), "retired": sum(s == "retired" for s in states)}
             for k in ("taught", "learned", "retired"):
@@ -2421,6 +2423,8 @@ def topics_view(vault: Path, module: str = "*") -> dict:
             bar["ideas"] += c["total"]
             if st_t.get("skip"):
                 status = "skipped"
+            elif not c["total"] and e.get("merged_into"):
+                status = "merged into " + ", ".join(e["merged_into"])
             elif not c["total"]:
                 status = "gap"
             elif c["retired"] == c["total"] or (cov and e.get("ideas") and mastery.topic_status(e, st, cov)["fully_learned"]):

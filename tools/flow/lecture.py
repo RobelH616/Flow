@@ -18,8 +18,9 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 NOTE_SIM = 0.70        # two notes of one lecture are one note when their titles (or texts) are this alike
-IDEA_SIM_IN = 0.60     # duplicate ideas between notes of one cluster
-IDEA_SIM_ACROSS = 0.86  # ... between different notes of one lecture
+IDEA_SIM_IN = 0.90     # duplicate ideas: the same sentence almost word for word (text similarity) ...
+IDEA_TERMS = 0.60      # ... sharing most of their terms, and saying the same claim (_same_claim); never a short header
+IDEA_SIM_ACROSS = 0.90  # ... between different notes of one lecture
 DEFAULTS = {"spoon_min": 20, "quiz_min": 10, "quiz_max": 12, "quiz_min_q": 8, "skim_cap": 25}
 
 _W = re.compile(r"[a-z0-9]+")
@@ -32,6 +33,7 @@ BUDGET = {   # minutes per lecture: learn (spoon-feed) / quiz; worksheet questio
     "Mathematics A": {"learn": 30, "quiz": 20},
     IFP: {"F": {"learn": 30, "quiz": 15, "ws": 3}, "C": {"learn": 15, "quiz": 10, "ws_only": "pointer|array|string|struct|dynamic|stack|list|tree"}},
 }
+CORE_PER_NOTE = 2   # each note's definition/claim ideas taught in full whatever the budget
 QUIZ_S = 30   # seconds per quiz question (MCQ, exam pace) when sizing the quiz to its minutes
 
 
@@ -123,6 +125,11 @@ def _same_claim(la: str, lb: str) -> bool:
     return {w for w in wa if w.isdigit()} == {w for w in wb if w.isdigit()}
 
 
+def _header(label: str) -> bool:
+    """A bare heading ("**Method:**") is not a claim: never merged, never a core idea."""
+    return len(_words(re.sub(r"[*_$`]", " ", label or ""))) < 4 or (label or "").rstrip("* ").endswith(":")
+
+
 def _jac(a: set, b: set) -> float:
     return len(a & b) / len(a | b) if a and b else 0.0
 
@@ -191,23 +198,28 @@ def _dup_groups(base: list[dict]) -> dict:
                 where[es[k]["topic"]] = c_i
         flat = [(e["topic"], i) for e in es for i in e["ideas"]]
         bag = [set(_words(i["label"])) for _, i in flat]
+        sims: dict = {}
         groups_: list[list[int]] = []   # each idea joins the first group whose FIRST idea it matches (no chaining)
         for a in range(len(flat)):
             for gr in groups_:
                 b = gr[0]
                 if flat[a][0] == flat[b][0] or any(flat[a][0] == flat[x][0] for x in gr):
                     continue
-                if _jac(bag[a], bag[b]) < 0.3:
+                if _jac(bag[a], bag[b]) < IDEA_TERMS or _header(flat[a][1]["label"]) or _header(flat[b][1]["label"]):
                     continue
                 need = IDEA_SIM_IN if where[flat[a][0]] == where[flat[b][0]] else IDEA_SIM_ACROSS
-                if sim(flat[a][1]["label"], flat[b][1]["label"]) >= need and _same_claim(flat[a][1]["label"], flat[b][1]["label"]):
+                r = sim(flat[a][1]["label"], flat[b][1]["label"])
+                if any(flat[x][1]["label"].lstrip().startswith("Code:") for x in (a, b)):
+                    need = 0.995   # two lines of code are one idea only when they are the same line
+                if r >= need and _same_claim(flat[a][1]["label"], flat[b][1]["label"]):
                     gr.append(a)
+                    sims[(flat[b][1]["id"], flat[a][1]["id"])] = r
                     break
             else:
                 groups_.append([a])
         g = {k: [flat[x][1]["id"] for x in gr] for k, gr in enumerate(groups_)}
         out[lec] = {"clusters": [[es[k]["topic"] for k in c] for c in cl if len(c) > 1],
-                    "dups": [ids for ids in g.values() if len(ids) > 1]}
+                    "dups": [ids for ids in g.values() if len(ids) > 1], "sims": sims}
     _memo["dups"] = (key, out)
     return out
 
@@ -228,19 +240,28 @@ def merge(vault: Path, module: str, base: list[dict], sti: dict | None = None) -
     base = remap(vault, module, base)
     groups = _dup_groups([e for e in base if scoped(vault, module, e["lecture"])])   # Maths A 1-10 stay as they are
     owner = {i["id"]: e for e in base for i in e["ideas"]}
+    label = {i["id"]: i["label"] for e in base for i in e["ideas"]}
     drop: set[str] = set()
+    into: dict[str, str] = {}
+    log = []
     for lec, g in groups.items():
         for ids in g["dups"]:
             def score(iid):
                 e = owner[iid]
-                idea = next(i for i in e["ideas"] if i["id"] == iid)
-                return (_progress(sti.get(iid)), _cached(vault, module, e, iid), min(len(idea["label"]), 400))
+                return (_progress(sti.get(iid)), _cached(vault, module, e, iid), min(len(label[iid]), 400))
             keep = max(ids, key=score)
-            drop |= {iid for iid in ids if iid != keep}
+            for iid in ids:
+                if iid != keep:
+                    drop.add(iid)
+                    into[iid] = keep
+                    r = g.get("sims", {}).get((ids[0], iid)) or g.get("sims", {}).get((ids[0], keep)) or sim(label[keep], label[iid])
+                    log.append(f"{module} | {lec} | [{owner[keep]['topic']}] {label[keep][:90]!r} <- [{owner[iid]['topic']}] {label[iid][:90]!r} ({r:.2f})")
+    _write_log(vault, module, log)
     out = []
     for e in base:
         left = [i for i in e["ideas"] if i["id"] not in drop]
-        e2 = e | {"ideas": left, "raw_ideas": len(e["ideas"]), "dup_ideas": len(e["ideas"]) - len(left)}
+        gone_to = sorted({owner[into[i["id"]]]["topic"] for i in e["ideas"] if i["id"] in into} - {e["topic"]})
+        e2 = e | {"ideas": left, "raw_ideas": len(e["ideas"]), "dup_ideas": len(e["ideas"]) - len(left), "merged_into": gone_to}
         out.append(e2)
     # near-duplicate notes: the one that kept the most leads ("X (2 notes merged)"); the others stay (their own ideas) but
     # are shown under it; a note left with no idea at all disappears
@@ -263,6 +284,19 @@ def merge(vault: Path, module: str, base: list[dict], sti: dict | None = None) -
             e = e | {"cluster": lead}
         res.append(e)
     return res
+
+
+def _write_log(vault: Path, module: str, lines: list[str]) -> None:
+    """.hub/flow/dedupe.log: every idea merge as "kept <- dropped (similarity)", rewritten for the module when it changes."""
+    f = vault / ".hub" / "flow" / "dedupe.log"
+    try:
+        old = f.read_text(encoding="utf-8").splitlines() if f.exists() else []
+        new = [x for x in old if not x.startswith(module + " | ")] + lines
+        if new != old:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("\n".join(new) + "\n", encoding="utf-8")
+    except OSError:
+        pass
 
 
 def merged_notes(vault: Path, module: str) -> dict[str, list[str]]:
@@ -301,27 +335,34 @@ def trim(vault: Path, module: str, entries: list[dict], sti: dict, items: list[d
                     keep_ids.add(i["id"])
         pool = []
         order = 0
+        core: list[str] = []
         for e in es:
+            mine = []
             for i in e["ideas"] + list(e.get("deferred_ideas", [])):
                 order += 1
-                if i["id"] in keep_ids or (sti.get(i["id"]) or {}).get("taught_depth") == "skim":
+                if (sti.get(i["id"]) or {}).get("taught_depth") == "skim" and i["id"] not in keep_ids:
+                    skim_ok.add(i["id"])   # already given as a skim card: stays one (recap + quiz)
                     continue
-                pool.append((triage._prio(i, bool(cards.bank_for(items, e["topic"], i)), i["id"] in open_ideas), order, i))
-        n = len(pool)
-        learn_s = budget(vault, module, lec)["learn"] * 60
+                if i["id"] in keep_ids:
+                    continue
+                pr = triage._prio(i, bool(cards.bank_for(items, e["topic"], i)), i["id"] in open_ideas)
+                pool.append((pr, order, i))
+                if not _header(i["label"]):
+                    mine.append((pr[1], order, i["id"]))   # definition / claim ideas first, then note order
+            have = sum(1 for i in e["ideas"] + list(e.get("deferred_ideas", [])) if i["id"] in keep_ids)
+            core += [x[2] for x in sorted(mine)[:max(0, CORE_PER_NOTE - have)]]   # every note keeps its core ideas in full
+        keep_ids.update(core)
+        rest = [p for p in pool if p[2]["id"] not in set(core)]
+        n = len(rest)
+        learn_s = budget(vault, module, lec)["learn"] * 60 - len(core) * idea_s
         k = 0
-        for kk in range(n, -1, -1):   # the most full ideas that still fit, the rest skimmed
+        for kk in range(n, -1, -1):   # the most extra full ideas that still fit; EVERY other idea is a skim card
             if kk * idea_s + (n - kk) * skim_s <= learn_s:
                 k = kk
                 break
-        if n * skim_s > learn_s:   # more ideas than minutes even as skims: a few in full (40% of the time), the best of the rest skimmed
-            k = min(n, max(1, int(0.4 * learn_s / idea_s)))
-        ranked = [p[2]["id"] for p in sorted(pool, key=lambda p: (p[0], p[1]))]
+        ranked = [p[2]["id"] for p in sorted(rest, key=lambda p: (p[0], p[1]))]
         keep_ids.update(ranked[:k])
-        # every idea is skimmed if the minutes allow it; a lecture with far more ideas than minutes skims the best first and
-        # lists the rest as not shown (the Topics drawer says how many, and can bring each back): never silently dropped
-        room = int((learn_s - k * idea_s) / skim_s)
-        skim_ok.update(ranked[k:k + max(0, room)])
+        skim_ok.update(ranked[k:])   # nothing is dropped: an over-budget lecture just runs over (report() says by how much)
     out = []
     for e in entries:
         und = set((((sti.get("__topics") or {}).get(f"{module}|{e['topic']}") or {}).get("undefer")) or [])
@@ -344,7 +385,7 @@ def quiz_ids(entries: list[dict], sti: dict, rng, cap: int) -> list[list[str]]:
     skim = [(e["topic"], i["id"]) for e in entries for i in e.get("deferred_ideas", [])
             if (sti.get(i["id"]) or {}).get("taught_depth") == "skim" and not i.get("nonexam")]
     full.sort(key=lambda p: (bool((sti.get(p[1]) or {}).get("checked")), -((sti.get(p[1]) or {}).get("misses") or 0)))
-    pairs = (full + skim)[:cap] if cap else full + skim
+    pairs = full + skim   # every surviving idea once; a lecture with more ideas than quiz minutes runs over (see report())
     rng.shuffle(pairs)
     return [list(p) for p in pairs]
 
@@ -382,7 +423,7 @@ def report(vault: Path, module: str) -> list[dict]:
         full = sum(len(e["ideas"]) for e in a)
         skim = sum(len(e.get("skim_ids") or []) for e in a)
         bud = budget(vault, module, lec)
-        qn = min(full + skim, quiz_cap(vault, module, lec))
+        qn = full + skim   # the quiz asks every surviving idea
         picks = wsblock.items(vault, module, {"code": wsblock.lecture_code(module, lec)}) if wsblock.has_picks(module, lec) else []
         if bud["ws"]:
             picks = picks[:int(bud["ws"])]
@@ -391,7 +432,9 @@ def report(vault: Path, module: str) -> list[dict]:
                      "ideas_before": raw_b, "ideas_after": raw_a, "old_plan": sum(len(e["ideas"]) for e in bb),
                      "full": full, "skim": skim, "learn_min": round((full * idea_s + skim * skim_s) / 60, 1), "learn_budget": bud["learn"],
                      "quiz_q": qn, "quiz_min": round(qn * QUIZ_S / 60, 1), "quiz_budget": bud["quiz"],
-                     "quiz_uncovered": max(0, full + skim - qn),
+                     "quiz_uncovered": 0, "zero": [e["topic"] for e in a if not e["ideas"] and not e.get("skim_ids")],
+                     "merged_into": {e["topic"]: e["merged_into"] for e in a if e.get("merged_into")},
+                     "notes_full": {e["topic"]: len(e["ideas"]) for e in a},
                      "ws": [p["id"] + (":" + ",".join(p["parts"]) if p["parts"] else "") + ("?" if p["optional"] else "") for p in picks],
                      "ws_min": ws_min})
     return rows

@@ -38,7 +38,8 @@ def test_lecture_11_is_one_unit_and_every_idea_is_taught_or_skimmed():
     total = sum(len(e["ideas"]) + len(e["deferred_ideas"]) for e in ents)
     assert total <= sum(len(e["ideas"]) for e in raw)          # merging never adds
     cfg = lecture.budget(V, M, L11)
-    assert (len(full) * 80 + len(skim) * 12) / 60 <= cfg["learn"] + 1
+    # over the budget only by the core ideas every note keeps (2 a note), never by optional full ideas
+    assert (len(full) * 80 + len(skim) * 12) / 60 <= cfg["learn"] + 1 or len(full) <= lecture.CORE_PER_NOTE * len(ents)
 
 
 def test_merge_keeps_one_of_each_duplicate_and_prefers_progress():
@@ -58,17 +59,17 @@ def test_quiz_covers_each_idea_once_up_to_its_minutes():
     ids = lecture.quiz_ids(ents, sti, random.Random(1), cap)
     every = {i["id"] for e in ents for i in e["ideas"]} | set(sti)
     got = [i for _, i in ids]
-    assert len(got) == len(set(got)) == min(cap, len(every)) and set(got) <= every
+    assert len(got) == len(set(got)) == len(every) and set(got) == every   # every idea, even past the quiz minutes
     # the full ideas come first when the quiz has to leave some out
     full = {i["id"] for e in ents for i in e["ideas"]}
-    assert len(full) <= cap and full <= set(got)
+    assert full <= set(got) and cap > 0
 
 
 def test_a_started_lecture_keeps_its_plan_and_learned_ideas_are_still_quizzed():
     ents = _ents(L11)
     sti = {i["id"]: {"state": "learned", "taught": "x", "checked": True} for e in ents for i in e["ideas"]}
     ids = lecture.quiz_ids(ents, sti, random.Random(2), 12)
-    assert len(ids) <= 12 and all(i in sti for _, i in ids)
+    assert ids and all(i in sti for _, i in ids)
 
 
 def test_the_lecture_quiz_runs_once_after_the_whole_lecture_is_taught(monkeypatch):
@@ -132,3 +133,51 @@ def test_ifp_lecture_ids_and_pairs():
     assert lecture.lecture_code(ifp, "F05 Higher-Order") == "F05"
     assert lecture.budget(V, ifp, "C03 Decisions & Recursion in C")["ws"] == 0 and lecture.budget(V, ifp, "C11 Pointers in C")["ws"] != 0
     assert lecture.budget(V, ifp, "F05 Higher-Order Functions")["ws"] == 3
+
+
+L11_NOTES = ["Induction over the Natural Numbers", "Proof Template for L(n) = R(n)", "Well-Ordering Principle", "Recursively Defined Structures",
+             "Structural Induction", "Natural Numbers as a Recursively Defined Structure", "Well-Ordering for Structural Induction", "Loop Invariants"]
+
+
+def test_l11_teaches_ideas_from_all_8_notes():
+    ents = {e["topic"]: e for e in _ents(L11)}
+    for n in L11_NOTES:
+        e = ents.get(n)
+        assert e is not None, n
+        assert e["ideas"] or e.get("merged_into"), n            # its core ideas in full (or merged into a true duplicate)
+        assert len(e["ideas"]) >= min(2, len(e["ideas"]) + len(e["deferred_ideas"])), n
+
+
+@pytest.mark.parametrize("module", [M, "Imperative and Functional Programming"])
+def test_no_distinct_note_ends_at_zero_and_nothing_is_hidden(module):
+    sti = triage._study(V).get("ideas", {})
+    for e in triage.entries(V, module):
+        if not lecture.scoped(V, module, e["lecture"]):
+            continue
+        shown = len(e["ideas"]) + len(e.get("skim_ids") or [])
+        assert shown or e.get("merged_into"), e["topic"]
+        hidden = [i["id"] for i in e["deferred_ideas"] if i["id"] not in set(e.get("skim_ids") or [])]
+        assert not hidden, (e["topic"], len(hidden))
+    assert sti is not None
+
+
+def test_quiz_covers_every_surviving_idea():
+    ents = _ents(L11)
+    sti = {i: {"state": "taught", "taught_depth": "skim"} for e in ents for i in (e.get("skim_ids") or [])}
+    got = {i for _, i in lecture.quiz_ids(ents, sti, random.Random(3), lecture.quiz_cap(V, M, L11))}
+    every = {i["id"] for e in ents for i in e["ideas"] if not i.get("nonexam")} | set(sti)
+    assert got == every - {i["id"] for e in ents for i in e["ideas"] + e["deferred_ideas"] if i.get("nonexam")}
+
+
+def test_distinct_concepts_never_merge():
+    base = [{"topic": "Structural Induction", "lecture": L11, "hash": "1", "ideas": [
+                {"id": "s1", "label": "Structural induction proves P for every element built by the basic and recursive rules", "topic": "Structural Induction"}]},
+            {"topic": "Induction over the Natural Numbers", "lecture": L11, "hash": "2", "ideas": [
+                {"id": "n1", "label": "Ordinary induction proves P(n) for every natural number n from a base case and a step", "topic": "Induction over the Natural Numbers"}]},
+            {"topic": "Loop Invariants", "lecture": L11, "hash": "3", "ideas": [
+                {"id": "l1", "label": "A loop invariant is a statement true before and after every iteration of the loop", "topic": "Loop Invariants"},
+                {"id": "l2", "label": "**Method:**", "topic": "Loop Invariants"}]},
+            {"topic": "Recursively Defined Structures", "lecture": L11, "hash": "4", "ideas": [
+                {"id": "r1", "label": "**Method:**", "topic": "Recursively Defined Structures"}]}]
+    out = lecture.merge(V, M, base, {})
+    assert sum(len(e["ideas"]) for e in out) == 5

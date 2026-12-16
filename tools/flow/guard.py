@@ -52,7 +52,7 @@ def invariants(vault: Path, st: dict | None = None, t: dt.datetime | None = None
             if n in skipped:
                 continue
             e = entries.get(n)
-            if e is not None and not e["ideas"]:
+            if e is not None and not e["ideas"] and not e.get("skim_ids") and not e.get("merged_into"):   # skims are taught too
                 out.append({"code": "ZERO_IDEAS", "module": m, "topic": n, "iids": [], "detail": f"{lec}: the note gave no ideas"})
         folder = vault / "Modules" / m / "Concepts"
         for p in sorted(folder.rglob("*.md")) if folder.exists() else []:
