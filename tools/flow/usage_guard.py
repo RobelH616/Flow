@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import threading
 import time
 from pathlib import Path
@@ -20,7 +21,7 @@ DEFAULTS = {"bg_window_usd": 2.0, "bg_daily_usd": 8.0, "bg_share": 0.5, "bg_paus
 WARN_OFF_S = 12 * 3600
 WINDOW_S = 5 * 3600
 _lock = threading.RLock()
-STATE: dict = {"rate": {}, "off_until": 0.0, "off_reason": "", "paused": False, "last_bg": 0.0, "last_tick": 0.0}
+STATE: dict = {"rate": {}, "hard_until": 0.0, "hard_reason": "", "off_until": 0.0, "off_reason": "", "paused": False, "last_bg": 0.0, "last_tick": 0.0}
 _loaded: set = set()
 VAULT: Path | None = None
 
@@ -39,7 +40,7 @@ def _load(vault: Path):
     _loaded.add(str(vault))
     try:
         d = json.loads(_state_file(vault).read_text(encoding="utf-8"))
-        STATE.update({k: d[k] for k in ("off_until", "off_reason", "paused", "rate") if k in d})
+        STATE.update({k: d[k] for k in ("off_until", "off_reason", "paused", "rate", "hard_until", "hard_reason") if k in d})
     except (OSError, ValueError):
         pass
 
@@ -48,7 +49,7 @@ def _save(vault: Path):
     try:
         f = _state_file(vault)
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(json.dumps({k: STATE[k] for k in ("off_until", "off_reason", "paused", "rate")}), encoding="utf-8")
+        f.write_text(json.dumps({k: STATE[k] for k in ("off_until", "off_reason", "paused", "rate", "hard_until", "hard_reason")}), encoding="utf-8")
     except OSError:
         pass
 
@@ -88,6 +89,11 @@ def observe(ev: dict, vault: Path | None = None):
         if vault:
             _load(vault)
         STATE["rate"][typ] = {"status": status, "resetsAt": reset or None, "at": time.time(), "utilization": info.get("utilization")}
+        if status.startswith(("reject", "block", "denied", "exceed")):   # the API itself refuses: even the current card waits
+            STATE["hard_until"] = max(reset or 0, time.time() + 300)
+            STATE["hard_reason"] = f"usage limit ({typ})"
+        elif status.startswith("allowed") and STATE["hard_until"]:   # it let a call through: the window has reset
+            STATE["hard_until"] = 0.0
         if status and status != "allowed":
             until = max(time.time() + WARN_OFF_S, reset or 0)
             if until > STATE["off_until"]:
@@ -97,6 +103,42 @@ def observe(ev: dict, vault: Path | None = None):
                 log(vault, f"usage guard: {status} on {typ}: background off until {dt.datetime.fromtimestamp(STATE['off_until']):%a %H:%M}")
         if vault:
             _save(vault)
+
+
+def hard(reset: float = 0.0, reason: str = "usage limit", vault: Path | None = None):
+    """A call was refused because the plan's usage limit is reached: block even the current card until the reset."""
+    vault = _vault(vault)
+    with _lock:
+        if vault:
+            _load(vault)
+        STATE["hard_until"] = max(reset or 0, time.time() + 300) if reset else time.time() + 1800
+        STATE["hard_reason"] = reason
+        if vault:
+            _save(vault)
+            log(vault, f"usage guard: refused ({reason}); all AI off until {dt.datetime.fromtimestamp(STATE['hard_until']):%H:%M}")
+
+
+def refusal_reset(text: str) -> float:
+    """'... limit reached ∙ resets 9:20am' -> epoch seconds of the next such time (0 if none is named)."""
+    m = re.search(r"resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)?", text or "", re.I)
+    if not m:
+        return 0.0
+    h, mi, ap = int(m.group(1)), int(m.group(2) or 0), (m.group(3) or "").lower()
+    if ap == "pm" and h < 12:
+        h += 12
+    if ap == "am" and h == 12:
+        h = 0
+    now = dt.datetime.now()
+    t = now.replace(hour=h % 24, minute=mi, second=0, microsecond=0)
+    if t <= now:
+        t += dt.timedelta(days=1)
+    return t.timestamp()
+
+
+def hard_message() -> str:
+    with _lock:
+        u = STATE["hard_until"]
+    return f"AI paused until {dt.datetime.fromtimestamp(u):%H:%M} ({STATE['hard_reason'] or 'usage limit'})" if time.time() < u else ""
 
 
 def last_status() -> str:
@@ -187,6 +229,8 @@ def allow(vault: Path, role: str = "fg", prio: float = 0, now: dt.datetime | Non
     cap = spend.cap(vault)
     if spend.capped(vault):
         return False, "Paused: daily AI cap reached"
+    if time.time() < STATE["hard_until"]:   # the only thing that blocks the current card besides the daily cap
+        return False, hard_message()
     if role == "fg":
         if prio >= 1 and warned():
             return False, "Paused: usage guard (rate-limit warning: current card only)"
@@ -241,4 +285,4 @@ def status(vault: Path | None = None) -> dict:
             "today_fg": round(spent(vault, "fg", _midnight()), 2), "today_bg": round(spent(vault, "bg", _midnight()), 2),
             "window_usd": round(spent(vault, None, t - WINDOW_S), 2), "window_bg": round(spent(vault, "bg", t - WINDOW_S), 2),
             "rate": last_status(), "bg_running": ok, "bg_why": why or "running", "paused": STATE["paused"],
-            "off_until": STATE["off_until"] if warned() else 0, "limits": {k: s[k] for k in ("bg_window_usd", "bg_daily_usd")}}
+            "hard": hard_message(), "off_until": STATE["off_until"] if warned() else 0, "limits": {k: s[k] for k in ("bg_window_usd", "bg_daily_usd")}}

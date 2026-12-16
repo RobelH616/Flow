@@ -141,10 +141,14 @@ def _accuracy(s: dict) -> float | None:
 
 def _head(vault: Path, m: str, topic: str, entry: dict | None, st: dict) -> dict:
     cov = []
+    try:   # an idea's stored label is cut at 160 chars (its id depends on it): show the note's whole passage
+        ntext = (vault / entry["note"]).read_text(encoding="utf-8", errors="replace") if entry and entry.get("note") else ""
+    except OSError:
+        ntext = ""
     for i in (entry or {}).get("ideas", []):
         rec = st["ideas"].get(i["id"]) or {}
         state = {"learned": "done", "retired": "done", "taught": "doing", "pretested": "doing"}.get(rec.get("state", ""), "todo")
-        cov.append({"id": i["id"], "label": i["label"], "state": state})
+        cov.append({"id": i["id"], "label": cards.full_text(i["label"], ntext) if ntext else i["label"], "state": state})
     return {"engine": "study", "module": m, "topic": topic, "note": (entry or {}).get("note", ""),
             "lecture": (entry or {}).get("lecture", ""), "coverage": cov, "dots": dots(entry, st), "ai": spend.status(vault)}
 

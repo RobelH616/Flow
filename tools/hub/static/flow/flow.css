@@ -55,12 +55,12 @@ body.flow-on main#view { margin: 0; max-width: none; padding: 0; }
 .fl-dots i { width: 9px; height: 9px; border-radius: 50%; background: var(--f-line); display: inline-block; cursor: help; }
 .fl-dots i.doing { background: color-mix(in srgb, var(--f-accent) 45%, var(--f-line)); }
 .fl-dots i.done { background: var(--f-good); }
-.fl-card { width: min(720px, 100%); background: var(--f-surface); border: 1px solid var(--f-line); border-radius: var(--f-r);
+.fl-card { width: min(960px, 100%); background: var(--f-surface); border: 1px solid var(--f-line); border-radius: var(--f-r);
   padding: 28px 30px; box-shadow: 0 10px 40px rgba(0,0,0,.18); animation: fl-in var(--f-t) var(--f-ease); }
 @keyframes fl-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .fl-kind { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--f-faint); margin-bottom: 10px; display: flex; gap: 8px; align-items: center; }
 .fl-kind .pill { text-transform: none; letter-spacing: 0; background: var(--f-raised); border: 1px solid var(--f-line); border-radius: 999px; padding: 1px 8px; color: var(--f-dim); }
-.fl-body { font-size: 17px; line-height: 1.6; max-width: var(--f-measure); }
+.fl-body { font-size: 20px; line-height: 1.5; max-width: none; }
 .fl-body code { font-family: var(--f-mono); font-size: .92em; background: var(--f-raised); padding: 1px 5px; border-radius: 5px; }
 .fl-body pre { background: var(--f-raised); padding: 12px 14px; border-radius: var(--f-r-s); overflow: auto; font-size: 14px; }
 .fl-body ul { padding-left: 1.2em; margin: .3em 0; }
@@ -313,3 +313,15 @@ body.flow-on .fl-askbox .msg { color: var(--f-text); }
 .fl-slabel { max-height: 30vh; overflow-y: auto; }
 
 .fl-ctxsum, .fl-ctxname, .fl-earlier { max-height: 11em; overflow-y: auto; }
+
+/* roomy cards: nothing is cut, long formulas scroll sideways, the buttons stay in view */
+.fl-card { max-width: 100%; box-sizing: border-box; }
+.fl-body, .fl-body * { text-overflow: clip; }
+.fl-body .katex-display, .fl-ctx .katex-display, .fl-cov .katex-display { display: block; margin: .6em 0; text-align: center; overflow-x: auto; overflow-y: hidden; max-width: 100%; padding: 2px 0; }
+.fl-body .katex-display > .katex { white-space: nowrap; }
+.fl-cov { font-size: 17px; line-height: 1.5; }
+.fl-cov li > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.fl-actions { position: sticky; bottom: 0; z-index: 3; background: var(--f-surface); padding: 12px 0 14px; margin-top: 16px; }
+@media (max-width: 900px) { .fl-card { padding: 20px 16px; border-radius: 0; } .fl-body { font-size: 18px; } }
+.fl-exp:not(.open) { max-height: none; overflow: visible; -webkit-mask-image: none; mask-image: none; }
+.fl-ctxsum, .fl-ctxname, .fl-earlier { max-height: none; overflow: visible; }

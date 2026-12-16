@@ -271,6 +271,8 @@ def stream_claude(system: str, prompt: str, timeout: int = 600, model: str = "",
                 if d.get("type") == "text_delta":
                     yield d.get("text", "")
             elif ev.get("type") == "result":
+                if ev.get("is_error") and re.search(r"limit|quota|resets", str(ev.get("result", "")), re.I):   # the API refused
+                    usage_guard.hard(usage_guard.refusal_reset(str(ev.get("result", ""))), "usage limit", vault)
                 if vault:
                     usage_guard.record(vault, getattr(_ctx, "kind", "explain"), model, ev.get("total_cost_usd"), role)
                 yield ev

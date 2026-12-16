@@ -59,25 +59,51 @@ def _overlap(idea: dict, text: str) -> float:
     return hits / max(1, len(words)) if hits >= 2 else 0.0
 
 
+def _sentence_end(text: str, start: int, least: int = 0) -> int:
+    """Index where the sentence ends: the first . ! ? followed by space/end, outside any $...$, $$...$$, \\[...\\] or
+    \\(...\\) span. Maths that follows a colon belongs to the sentence."""
+    k, n, inm = start, len(text), None
+    while k < n:
+        two = text[k:k + 2]
+        if inm:
+            if text.startswith(inm, k):
+                closed = text[k - 1] in ".!?"   # a full stop inside the maths ends the sentence at its close
+                k += len(inm)
+                inm = None
+                if closed and k >= least and (k >= n or text[k].isspace()):
+                    return k
+                continue
+        elif two == "$$":
+            inm = "$$"; k += 2; continue
+        elif two == "\\[":
+            inm = "\\]"; k += 2; continue
+        elif two == "\\(":
+            inm = "\\)"; k += 2; continue
+        elif text[k] == "$" and (k == 0 or text[k - 1] != "\\"):
+            inm = "$"; k += 1; continue
+        elif k + 1 >= least and text[k] in ".!?" and (k + 1 >= n or text[k + 1].isspace()):
+            return k + 1
+        k += 1
+    return n
+
+
 def full_text(label: str, note_text: str) -> str:
-    """An idea's label is cut at 160 characters (its id depends on it): the note's whole sentence, for showing and
-    marking. Falls back to the label with an ellipsis, never a silent cut mid-word."""
+    """An idea's label is cut at 160 characters (its id depends on it): the whole passage from the note, for showing and
+    marking. The label may start mid-paragraph, so find it anywhere; never add "..." (if the note can't be found, the
+    label is shown as it is, minus a half-open maths span)."""
     if len(label) < 155:
         return label
     from note_items import MARKER
-    best = ""
-    text = MARKER.sub("", note_text)
-    for block in re.split(r"\n\s*\n", text) + text.splitlines():
-        c = re.sub(r"\s+", " ", re.sub(r"^\s*[-*]\s+", "", block)).strip(" -:")
-        if c.startswith(label) and len(c) > len(label) and (not best or len(c) < len(best)):
-            best = c
-    if not best:
-        opens = [m.start() for m in re.finditer(r"(?<!\\)\$", label)]
-        if len(opens) % 2:   # the 160-char cut fell inside $...$: end before that span, never mid-command
-            label = label[:opens[-1]]
-        return label.rstrip(" ,;:") + "…"
-    end = re.search(r"(?<=[.!?])\s", best[len(label):])
-    return best[:len(label) + end.start()] if end else best
+    norm = lambda x: re.sub(r"\s+", " ", x)
+    text = norm(MARKER.sub("", note_text))
+    at = text.find(norm(label))
+    if at >= 0:
+        end = _sentence_end(text, at, at + len(norm(label)))
+        return text[at:end].strip()
+    opens = [m.start() for m in re.finditer(r"(?<!\\)\$", label)]
+    if len(opens) % 2:   # the cut fell inside a maths span: stop before it
+        label = label[:opens[-1]]
+    return label.rstrip(" ,;:")
 
 
 def note_items_words(label: str) -> list[str]:

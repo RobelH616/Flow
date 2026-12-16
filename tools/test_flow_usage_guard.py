@@ -16,7 +16,7 @@ NIGHT = dt.datetime(2026, 12, 14, 23, 30)
 
 @pytest.fixture
 def v(tmp_path):
-    ug.STATE.update(rate={}, off_until=0.0, off_reason="", paused=False, last_bg=0.0, last_tick=0.0)
+    ug.STATE.update(rate={}, hard_until=0.0, hard_reason="", off_until=0.0, off_reason="", paused=False, last_bg=0.0, last_tick=0.0)
     ug._loaded.clear()
     spend._today.update(key="", day="", usd=0.0)
     return tmp_path
