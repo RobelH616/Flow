@@ -115,11 +115,15 @@ def _sess(st: dict, t: dt.datetime) -> dict:
     if s.get("day") != _day(t):   # a new study day: fresh counters, misses still waiting keep their place
         keep = s.get("requeue", [])
         stay = {k: s.get(k) for k in ("pick", "pin", "parked")}
+        # the place in the course survives the 04:00 rollover: worksheet, lecture cursor, a running lecture quiz,
+        # the card under way (losing these sent a worksheet mid-way back to lecture 1)
+        place = {k: s[k] for k in ("ws", "ws_parked", "last_topic", "lec_next", "lec_at", "lquiz", "current", "live", "last_key")
+                 if s.get(k)}
         s.clear()
         s.update({"day": _day(t), "started": t.isoformat(timespec="minutes"), "n": 0, "since_timed_min": 0.0,
                   "recent": [], "rt": [], "baseline": None, "break_until": "", "timed": None, "requeue": keep,
                   "prereq": [], "current": None, "last_topic": "", "pick": stay["pick"] or "auto", "opened": [],
-                  "pin": stay["pin"], "parked": stay["parked"] or {}})
+                  "pin": stay["pin"], "parked": stay["parked"] or {}} | place)
     return s
 
 
@@ -910,6 +914,7 @@ def worksheet_open(vault: Path, module: str, sheet_id: str, redo: bool = False) 
         s["ws_parked"] = [x for x in s.get("ws_parked", []) if x != sheet_id]
         s["ws"] = sheet_id
         s["pick"] = module
+        s["live"] = {}   # not the card that was on screen: the worksheet
         save(vault, st)
     return next_card(vault, module)
 
@@ -1116,6 +1121,21 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
         c = _worksheet(vault, st, s, t, m, plan)
         if c:
             return c
+    # the lecture-mode lecture we're on: a mistake retest from an older lecture doesn't move it
+    lec_now = (_entry(vault, m, s.get("last_topic", "")) or {}).get("lecture", "")
+    if lec_now and _lec_mode(vault, m, lec_now):
+        s["lec_at"] = {"module": m, "lecture": lec_now}
+    elif (s.get("lec_at") or {}).get("module") == m and not (scope != "auto" and "topic" in scope):
+        lec_now = s["lec_at"]["lecture"]
+    else:
+        lec_now = ""
+    cur_ = s.get("current") or {}
+    if cur_.get("reteach") and cur_.get("module") == m:   # lecture mode: an older lecture's re-teach goes back to wait
+        lec_cur = (_entry(vault, m, cur_.get("topic", "")) or {}).get("lecture", "")
+        if lec_now and lec_cur and lec_cur != lec_now and _lec_mode(vault, m, lec_now):
+            s.setdefault("requeue", []).append({"iid": cur_["iid"], "module": m, "topic": cur_["topic"], "after": 0,
+                                                "phase": "explain", "full": cur_.get("full", True), "mistake": cur_.get("mistake", "")})
+            s["current"] = None
     # the idea under way finishes first (its explanation and checks)
     if s.get("current"):
         c = _continue_idea(vault, st, s, t, items_for=bank.load(vault, s["current"]["module"]))
@@ -1137,6 +1157,10 @@ def _choose(vault: Path, st: dict, s: dict, t: dt.datetime) -> dict:
             return c
     # 8. due work: misses whose countdown is done come back next, always
     rq = [r for r in s.get("requeue", []) if r["after"] <= 0]
+    if rq and lec_now and _lec_mode(vault, m, lec_now):   # lecture mode: only this lecture's misses; older ones are Review's
+        from . import triage
+        names = {e["topic"] for e in triage.entries(vault, m) if e["lecture"] == lec_now}
+        rq = [r for r in rq if r["topic"] in names]
     if rq:
         r = rq[0]
         s["requeue"].remove(r)
