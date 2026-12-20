@@ -231,11 +231,18 @@ def run(vault: Path, module: str = "", tid: str = "", ai: bool = False, caller=N
         rec |= {"live": not bad, "reasons": bad, "checked": dt.date.today().isoformat(),
                 "module": meta.get("module", ""), "topic": meta.get("topic", ""), "skill": meta.get("skill", "")}
         st[i] = rec
+        _save(vault, st)   # after each template: an interrupted --ai run keeps what it already paid for
         log(f"{'LIVE' if rec['live'] else 'held'}  {i}" + ("" if rec["live"] else f"  ({'; '.join(bad)[:200]})"))
+    _save(vault, st)
+    return st
+
+
+def _save(vault: Path, st: dict) -> None:
     f = T.status_file(vault)
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(st, indent=1, ensure_ascii=False), encoding="utf-8")
-    return st
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps(st, indent=1, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(f)
 
 
 def main():
