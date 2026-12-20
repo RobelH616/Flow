@@ -5110,6 +5110,51 @@ def api_flow_practice_stats():
     return jsonify(practice.stats(VAULT, request.args.get("module", ""), int(request.args.get("days") or 7)))
 
 
+@app.post("/api/flow/loop/start")
+def api_flow_loop_start():
+    """A lecture-loop block in Practice: closeout | relearn | prime | quiz (flow/loop.py)."""
+    from flow import loop
+    d = request.get_json(silent=True) or {}
+    kind = d.get("kind", "")
+    if kind not in ("closeout", "relearn", "prime", "quiz") or not d.get("module"):
+        return jsonify({"error": "kind and module needed"}), 400
+    return jsonify(loop.start(VAULT, kind, d["module"], d.get("lecture", "")))
+
+
+@app.post("/api/flow/lecture/attended")
+def api_flow_lecture_attended():
+    """Tick a lecture Attended (one tap on Today): `attended:` in its note; Studied is separate."""
+    import schedule
+    from flow import loop
+    d = request.get_json(silent=True) or {}
+    try:
+        note = schedule.find_lecture(VAULT, d.get("lecture", ""))
+    except Exception as e:
+        return jsonify({"error": str(e)}), 404
+    when = loop.set_attended(VAULT, note, bool(d.get("done", True)))
+    if when:
+        record("lecture-attended", f"Attended {note.stem}", link=f"[[{note.stem}]]")
+    return jsonify({"lecture": note.stem, "attended": when})
+
+
+@app.get("/api/flow/loop/today")
+def api_flow_loop_today():
+    """What the lecture loop has on today, per active unit: prime, close-outs, relearns, quiz, mock (flow/loop.py)."""
+    from flow import loop, practice
+    st = loop.load(VAULT)
+    out = []
+    for m in practice.active_modules(VAULT):
+        if m["finished"]:
+            continue
+        name = m["name"]
+        out.append({"module": name, "prime": loop.prime_next(VAULT, name, st),
+                    "closeouts": loop.closeouts_due(VAULT, name, st),
+                    "relearns": len(loop.relearn_due(st, loop.today(), name)),
+                    "quiz_done": loop.quiz_done_this_week(st, name), "mock_due": loop.mock_due(VAULT, name),
+                    "term_week": loop.term_week(VAULT, name)})
+    return jsonify({"modules": out})
+
+
 @app.get("/api/flow/ladder")
 def api_flow_ladder():
     """The programming ladder for one topic: traces -> Parsons -> from scratch (flow/ladder.py)."""

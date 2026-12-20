@@ -74,6 +74,9 @@ def build(vault: Path, module: str = "*", limit: int = LIMIT) -> list[dict]:
         except Exception:
             fin[m], names[m] = set(), set()
     has_taught = {(r["module"], r["topic"]) for r in st["ideas"].values() if taught.is_taught(r)}
+    from . import loop
+    lst = loop.load(vault)
+    relearning = loop.in_relearn(lst)
     for m in mods:
         try:
             q = _deck(vault).queue(m)["cards"]
@@ -82,7 +85,9 @@ def build(vault: Path, module: str = "*", limit: int = LIMIT) -> list[dict]:
         except Exception:   # the flashcards must never stop Review from starting
             pass
         groups.append([{"kind": "idea", "module": m, "idea": d} for d in _ideas(vault).due(m)
-                       if taught.is_taught(st["ideas"].get(d["idea"]))])
+                       if taught.is_taught(st["ideas"].get(d["idea"])) and d["idea"] not in relearning])
+        # the lecture loop's relearns (day 2-3 / 7 / 14-21 after close-out) come first among the ideas
+        groups.insert(0, [{"kind": "relearn", "module": m, "relearn": d} for d in loop.relearn_due(lst, loop.today(), m)])
         groups.append([{"kind": "mistake", "module": m, "mistake": x} for x in mistakes.load(vault)
                        if x.get("module") == m and x.get("status") != "fixed" and mistakes.retest_due(x)
                        and (m, x.get("concept")) in has_taught
@@ -166,6 +171,11 @@ def card_for(vault: Path, it: dict) -> dict | None:
             return None
         return c | {"topic": x["concept"], "review_kind": "mistake", "retest_of": x["id"], "item_module": m,
                     "why": x.get("summary", "")}
+    if it["kind"] == "relearn":
+        d = it["relearn"]
+        c = _fresh_check(vault, m, d["topic"], idea_id=d["idea"])
+        return (c | {"idea": d["idea"], "topic": d["topic"], "review_kind": "relearn", "item_module": m,
+                     "relearn_step": d["step"]}) if c else None
     if it["kind"] == "retest":
         c = _fresh_check(vault, m, it["topic"])
         return (c | {"topic": it["topic"], "review_kind": "retest", "item_module": m}) if c else None
@@ -202,6 +212,21 @@ def after(vault: Path, module: str, p: dict, correct: bool, seconds, logged: boo
         if grade == "again" and not r.get("duplicate"):
             mistakes.card_miss(vault, c["path"], c["q"], c.get("a", ""))
         out["next_due"] = r.get("next", "")
+    elif kind == "relearn":
+        from . import loop
+        lst = loop.load(vault)
+        res = loop.relearn_result(lst, p["idea"], correct, loop.today())
+        loop.save(vault, lst)
+        if res == "handed":
+            _ideas(vault).review({"id": p["idea"], "topic": p["topic"], "module": p.get("item_module", module), "label": ""},
+                                 "good", f"relearn-done-{p['idea']}-{loop.today()}", logged=True)
+        if not correct:   # a missed relearn sets the idea's flashcards due
+            try:
+                from . import practice
+                practice._flashcards_due(vault, p.get("item_module", module), p["topic"])
+            except Exception:
+                pass
+        out["relearn"] = res
     elif kind == "idea":
         r = _ideas(vault).review(p["idea_meta"], grade, f"flow-{p.get('served', 0)}-{p['idea_meta']['id']}", logged=logged)
         out["next_due"] = r.get("due", "")[:10]

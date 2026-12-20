@@ -369,10 +369,15 @@ export async function mountFlow(view) {
     },
   };
   refreshStats();
-  // deep links: #/flow?module=&topic=&idea=&view=study|read|source|review[&file=&page=]
+  // deep links: #/flow?module=&topic=&idea=&view=study|read|source|review|practice[&file=&page=][&loop=&lecture=]
   async function applyLink(q) {
     const m = q.get("module"), t = q.get("topic"), v = q.get("view") || "study";
     if (v === "review") { setMode("review"); return; }
+    if (v === "practice") {   // #/flow?view=practice[&loop=closeout|relearn|prime|quiz&module=&lecture=]
+      setMode("practice");
+      if (q.get("loop") && m) practice.startLoop(q.get("loop"), m, q.get("lecture") || "");
+      return;
+    }
     if (v === "source") {
       if (q.get("file")) source.open({ module: m, file: q.get("file"), page: q.get("page") || 1 });
       else if (q.get("idea")) source.open({ module: m, idea: q.get("idea") });

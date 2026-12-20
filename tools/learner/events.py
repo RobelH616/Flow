@@ -52,7 +52,7 @@ def kind_of(source: str, attempt: int = 1) -> str:
         return "retry"
     if s in ("mock", "paper"):
         return "exam"
-    if s.startswith("flow-parsons"):
+    if s.startswith(("flow-parsons", "flow-prime")):   # a scaffold, or a guess before the lecture: no weight
         return "scaffold"
     if s.startswith("flow-"):   # Flow: help just given (a check right after a teach card, or after opening Ask)
         return "tutor" if s in ("flow-learn", "flow-read", "flow-practice-why") or s.endswith(("-ask", "-seen")) else "drill"   # is tutor evidence; asked cold, drill (-seen: an item met before)

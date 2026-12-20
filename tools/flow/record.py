@@ -38,7 +38,10 @@ MODES = {"learn": ("prompted", "check"), "testout": ("unprompted", "placement"),
          "practice": ("unprompted", "check"), "practice-timed": ("unprompted", "check"),
          "practice-seen": ("prompted", "check"), "practice-timed-seen": ("prompted", "check"),
          "practice-why": ("prompted", "check"),
-         "parsons": ("prompted", "check")}   # Parsons: the ladder's middle rung, help not proof (flow-parsons = tutor)
+         "parsons": ("prompted", "check"),
+         # the lecture loop (flow/loop.py): prime = placement before the lecture (zero weight, no mistakes)
+         "closeout": ("unprompted", "check"), "relearn": ("unprompted", "retest"), "prime": ("unprompted", "placement"),
+         "quiz": ("unprompted", "check")}   # Parsons: the ladder's middle rung, help not proof (flow-parsons = tutor)
 
 
 def how(mode: str, asked: bool) -> tuple[str, str, str]:
@@ -104,7 +107,8 @@ def _retest(vault: Path, mid: str, correct: bool, confidence: str = "", qkey: st
 
 
 def template(vault: Path, q: dict, given, correct: bool, mode: str, asked: bool = False, confidence: str = "",
-             seconds: float | None = None, retest_of: str = "", retest_session: bool = False) -> dict:
+             seconds: float | None = None, retest_of: str = "", retest_session: bool = False,
+             add_mistake: bool = True) -> dict:
     """A computed-template question (templates.variant): results row (paper template:<tid>, q = its variant id) and,
     when wrong, a mistake named after the misconception whose distractor was picked."""
     from . import templates as _tpl
@@ -115,7 +119,7 @@ def template(vault: Path, q: dict, given, correct: bool, mode: str, asked: bool 
                       confidence=confidence if confidence in results.CONFIDENCE else "", seconds=seconds, recall=recall,
                       check=check)
     m = None
-    if not correct:
+    if not correct and add_mistake:
         if q["type"] == "mcq":
             ch = str(given).strip().upper()[:1]
             mine = f"{ch}: {q['options'].get(ch, '')}" if ch in q.get("options", {}) else str(given or "(no answer)")

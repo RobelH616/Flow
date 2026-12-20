@@ -120,7 +120,7 @@ export function createPractice(root, shell) {
   async function next() { show(await post("/api/flow/practice/next")); }
   function head(c, label) {
     const p = c.practice || {};
-    return `<div class="fl-kind">${esc(label)} · ${p.i || 0}/${p.n || 0}${p.mode === "timed" ? " · timed" : ""}<span class="pill">${esc(c.topic || "")}</span>
+    return `<div class="fl-kind">${esc(p.loop_label ? `${p.loop_label} · ${label}` : label)} · ${p.i || 0}/${p.n || 0}${p.mode === "timed" ? " · timed" : ""}<span class="pill">${esc(c.topic || "")}</span>
       <button class="fl-btn fl-pmark${c.marked ? " on" : ""}" data-go="mark" title="Mark this question (M)">${c.marked ? "★ marked" : "☆ mark"}</button>
       <button class="fl-btn" data-go="notes" title="Open the note (N)">Notes <kbd>N</kbd></button>
       <button class="fl-btn" data-go="stop" title="End the block">End</button></div>`;
@@ -158,6 +158,7 @@ export function createPractice(root, shell) {
     Q.widget = W.mount(el.querySelector(".fl-w"), c, { renderMd, module: c.practice?.module, submit, changed: () => {}, draft: "", saveDraft: () => {} });
     el.querySelector('[data-go="submit"]').onclick = submit;
     Q.enter = submit;
+    if (c.notes_first) openNotes(c.practice?.module, c.topic, c.idea);   // close-out: the note first while the idea is new
     Q.widget.focus();
   }
   function setConf(x) {
@@ -210,6 +211,7 @@ export function createPractice(root, shell) {
       ${hasOpts ? optionsHTML(fb) : `<div data-md="exp"></div>`}
       ${fb.diagnosis && !hasOpts ? `<div class="fl-tag" data-md="diag"></div>` : ""}
       ${fb.retest ? `<div class="fl-tag">${esc(fb.retest)}</div>` : ""}
+      ${fb.loop_note ? `<div class="fl-tag">${esc(fb.loop_note)}</div>` : ""}
       <div class="fl-actions"><button class="fl-btn primary" data-go="cont" disabled>Continue <kbd>Enter</kbd></button></div>`;
     el.querySelector(".fl-actions").replaceWith(box);
     if (hasOpts) fillOptions(box, fb);
@@ -259,7 +261,7 @@ export function createPractice(root, shell) {
   function drawDone(c) {
     Q.phase = "done"; Q.card = null;
     const cw = c.confident_wrong || [];
-    root.innerHTML = `<div class="fl-card" data-kind="practice-done"><div class="fl-kind">Practice · block done</div>
+    root.innerHTML = `<div class="fl-card" data-kind="practice-done"><div class="fl-kind">${esc(c.loop_label || "Practice")} · block done</div>
       <div class="fl-big">${c.pct == null ? "Nothing answered" : `${c.right}/${c.n} · ${c.pct}%`}</div>
       <div class="fl-tag">${Math.round(c.question_s / 60)} min on questions · ${Math.round(c.notes_s / 60)} min in notes${cw.length ? ` · ${cw.length} confident miss${cw.length === 1 ? "" : "es"} (back tomorrow as new questions)` : ""}</div>
       <div class="fl-preview-list"></div>
@@ -280,6 +282,8 @@ export function createPractice(root, shell) {
 
   return {
     start() { Q.alive = true; drawSetup(); },
+    // the lecture loop (flow/loop.py): close-out / relearn / prime / weekly quiz, run as a block here
+    async startLoop(kind, module, lecture = "") { Q.alive = true; show(await post("/api/flow/loop/start", { kind, module, lecture })); },
     stop() { Q.alive = false; closeNotes(); Q.enter = null; },
     destroy() { Q.alive = false; notes.remove(); },
     askOpened() { if (Q.card?.card_id) Q.asked.add(Q.card.card_id); },

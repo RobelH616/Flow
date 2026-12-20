@@ -396,6 +396,25 @@ def start(vault: Path, module: str, scope: str = "week", n: int = 20, mode: str 
     return next_card(vault)
 
 
+LOOP_LABEL = {"closeout": "Close-out", "relearn": "Relearn", "prime": "Prime", "quiz": "Weekly quiz"}
+
+
+def start_loop(vault: Path, module: str, kind: str, queue: list[dict], mode: str, record_mode: str, meta: dict,
+               why: str = "") -> dict:
+    """A lecture-loop block (flow/loop.py) served by this engine: its own queue, record mode and after-answer rules."""
+    if not queue:
+        return {"kind": "practice-empty", "topics": [], "why": why or "Nothing to ask yet."}
+    with _lock:
+        st = load(vault)
+        topics = list(dict.fromkeys(r.get("topic", "") for r in queue))
+        st["block"] = {"id": uuid.uuid4().hex[:8], "module": module, "scope": kind, "topics": topics, "n": len(queue),
+                       "mode": mode, "filter": "all", "queue": queue, "i": 0, "done": [], "inserted": [], "mcqs": 0,
+                       "started": time.time(), "notes_s": 0.0, "question_s": 0.0, "why_due": False,
+                       "kind": kind, "record_mode": record_mode, "meta": meta}
+        save(vault, st)
+    return next_card(vault)
+
+
 def _empty_why(vault: Path, module: str, ts: list[str], filt: str) -> str:
     if not ts:
         return "No topics in that scope yet."
@@ -421,6 +440,9 @@ def stop(vault: Path) -> dict:
         st = load(vault)
         b = st.pop("block", None)
         if b:
+            if b.get("kind"):
+                from . import loop
+                loop.finish(vault, b)
             _close_session(st, b)
         save(vault, st)
     return summary_of(b) if b else {"kind": "practice-setup"}
@@ -439,7 +461,8 @@ def _serve(card: dict, b: dict, ref: dict) -> dict:
     for k in [k for k, v in PENDING.items() if v.get("served", 0) < old]:
         PENDING.pop(k, None)
     PENDING[cid] = card | {"ref": ref, "block": b["id"], "served": time.time()}
-    head = {"i": b["i"], "n": b["n"] + len(b["inserted"]), "mode": b["mode"], "module": b["module"]}
+    head = {"i": b["i"], "n": b["n"] + len(b["inserted"]), "mode": b["mode"], "module": b["module"],
+            "loop": b.get("kind", ""), "loop_label": LOOP_LABEL.get(b.get("kind", ""), "")}
     shown = {k: v for k, v in cards.public(card).items() if k not in ("tq", "pq", "retest_of")}
     return shown | {"card_id": cid, "kind": "practice-q", "engine": "practice", "practice": head,
                                  "marked": ref.get("mark_key", ref["key"]) in set(load_marked_cache(b)),
@@ -483,6 +506,13 @@ def _card_for(vault: Path, ref: dict, st: dict, rng: random.Random) -> dict | No
         if q["type"] == "mcq":
             return {"type": "mcq", "topic": q["topic"], "public": templates.public(q), "tq": q, "label": "Computed"}
         return {"type": "maths", "prompt": q["stem"], "topic": q["topic"], "tq": q, "label": "Computed", "nomaths": True}
+    if src == "idea":   # lecture loop: a question on one idea, never the one just asked
+        from . import review
+        c = review._fresh_check(vault, ref["module"], ref["topic"], avoid_stem=ref.get("avoid", ""), idea_id=ref["idea"])
+        if not c:
+            return None
+        return c | {"idea": ref["idea"], "topic": ref["topic"], "label": LOOP_LABEL.get(ref.get("loop_kind", ""), "Check"),
+                    "notes_first": bool(ref.get("notes_first"))}
     if src == "parsons":
         c = parsons_store.get(vault, ref["module"], ref["pid"])
         return c and (parsons_store.public(c) | {"topic": c["topic"], "pq": c, "label": "Parsons"})
@@ -573,6 +603,9 @@ def next_card(vault: Path, rng: random.Random | None = None) -> dict:
 
 
 def finish(vault: Path, st: dict, b: dict) -> dict:
+    if b.get("kind"):
+        from . import loop
+        loop.finish(vault, b)
     _close_session(st, b)
     st.pop("block", None)
     save(vault, st)
@@ -583,6 +616,7 @@ def summary_of(b: dict) -> dict:
     done = b["done"]
     right = sum(1 for d in done if d["correct"])
     out = {"kind": "practice-done", "engine": "practice", "mode": b["mode"], "module": b["module"], "n": len(done),
+           "loop": b.get("kind", ""), "loop_label": LOOP_LABEL.get(b.get("kind", ""), ""),
            "right": right, "pct": round(100 * right / len(done)) if done else None,
            "notes_s": round(b.get("notes_s", 0)), "question_s": round(b.get("question_s", 0)),
            "confident_wrong": [d for d in done if not d["correct"] and d.get("confidence") == "sure"]}
@@ -615,6 +649,9 @@ def answer(vault: Path, card_id: str, given, seconds: float | None = None, confi
     mode = "practice-timed" if timed else "practice"
     if seen:
         mode += "-seen"
+    if b.get("record_mode"):   # a lecture-loop block records as itself (flow-closeout, flow-relearn, ...)
+        mode = b["record_mode"]
+    prime = b.get("kind") == "prime"   # placement: no mistakes, no retests
     retest_of = p.get("retest_of", "")
     retest_session = ref.get("src") == "retest" and ref.get("in_block", False)
     if p.get("pq"):
@@ -631,11 +668,12 @@ def answer(vault: Path, card_id: str, given, seconds: float | None = None, confi
     elif p.get("tq"):
         q = p["tq"]
         correct = templates.mark(q, given)
-        r = record.template(vault, q, given, correct, mode, asked, confidence, seconds, retest_of, retest_session)
+        r = record.template(vault, q, given, correct, mode, asked, confidence, seconds, retest_of, retest_session,
+                            add_mistake=not prime)
         fb = r["feedback"] | {"mistake": (r["mistake"] or {}).get("id", "")}
     elif p["type"] == "mcq":
         r = record.mcq(vault, b["module"], p["qid"], given, mode, asked, confidence, seconds, retest_of,
-                       retest_session=retest_session)
+                       retest_session=retest_session, add_mistake=not prime)
         correct = r["correct"]
         fb = _bank_feedback(vault, b["module"], p["qid"], r, given)
     else:
@@ -643,7 +681,7 @@ def answer(vault: Path, card_id: str, given, seconds: float | None = None, confi
                                          "misconception": ""}
         correct = g["score"] == g["of"]
         rr = record.written(vault, b["module"], p, given, g, mode, asked, confidence, seconds, retest_of,
-                            retest_session=retest_session)
+                            retest_session=retest_session, add_mistake=not prime)
         fb = {"correct": correct, "score": g["score"], "of": g["of"], "expected": answers.expected_text(p) or p.get("expected", ""),
               "feedback": g.get("feedback", ""), "missing": g.get("missing", ""),
               "mistake": (rr["mistake"] or {}).get("id", "")}
@@ -668,17 +706,24 @@ def answer(vault: Path, card_id: str, given, seconds: float | None = None, confi
         b["done"].append(row | {"feedback": fb if timed else None})
         if p["type"] == "mcq":
             b["mcqs"] += 1
-        if not correct and confidence == "sure":   # hypercorrection: a confident error comes back fresh, twice
+        if b.get("kind"):
+            from . import loop
+            la = loop.after_answer(vault, b, ref, p, bool(correct))
+            for x in la["insert"]:
+                b["inserted"].append(x | {"at": len(b["done"]) + x.pop("at_gap", 2), "loop_kind": b["kind"]})
+            if la["note"]:
+                fb["loop_note"] = la["note"]
+        if not correct and confidence == "sure" and b.get("kind") in (None, "closeout", "quiz"):   # hypercorrection: a confident error comes back fresh, twice
             gap = rng.randint(*RETEST_GAP)
             base = {"module": b["module"], "topic": p.get("topic", ""), "tid": row["tid"],
                     "misconception": fb.get("misconception", ""), "mistake": fb.get("mistake", ""), "avoid": ref["key"]}
             b["inserted"].append({"src": "retest", "at": len(b["done"]) + gap, "in_block": True, "key": "", **base})
             st["later"].append(base | {"due": (today() + dt.timedelta(days=1)).isoformat()})
             fb["retest"] = f"This comes back as a new question in {gap} cards, and again tomorrow."
-        if not correct:
+        if not correct and not prime:
             fb["open_notes"] = True     # the note opens by itself after a miss
             _flashcards_due(vault, b["module"], p.get("topic", ""))
-        if (not timed and p["type"] == "mcq" and b["mcqs"] % WHY_EVERY == 0 and fb.get("options")):
+        if (not timed and not b.get("kind") and p["type"] == "mcq" and b["mcqs"] % WHY_EVERY == 0 and fb.get("options")):
             w = _why_prompt(p, fb, rng)
             if w:
                 b["why"] = w
