@@ -151,6 +151,22 @@ class Deck:
         picked = picked[:max(0, settings["new_per_day"] - new_done)]
         return {"cards": due + picked, "due": len(due), "new": len(picked), "new_done": new_done, "rev_done": rev_done}
 
+    def due_now(self, concept: str) -> int:
+        """A wrong answer on `concept` elsewhere (Flow Practice): its existing, already-scheduled cards become due now.
+        New and suspended cards are left alone (no new cards appear this way). Returns how many moved."""
+        with _lock:
+            now, n = self.now().isoformat(), 0
+            for c in self.scan():
+                s = self.state["cards"].get(c["id"], {})
+                f = s.get("fsrs")
+                if c.get("concept") != concept or not f or s.get("suspended") or f.get("due", now) <= now:
+                    continue
+                f["due"] = now
+                n += 1
+            if n:
+                self._save()
+            return n
+
     # ------------------------------------------------------------ reviewing
     def _card(self, cid: str) -> Card:
         f = self.state["cards"].get(cid, {}).get("fsrs")

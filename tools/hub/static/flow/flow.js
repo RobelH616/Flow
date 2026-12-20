@@ -8,12 +8,13 @@ import { createTopics } from "./topics.js";
 import { createSource } from "./source.js";
 import { createFind } from "./find.js";
 import { createMaterials, createExam } from "./drawers.js";
+import { createPractice } from "./practice.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const get = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const set = (k, v) => localStorage.setItem(k, JSON.stringify(v));
 
-const MODES = [["study", "Study"], ["review", "Review"]];
+const MODES = [["study", "Study"], ["review", "Review"], ["practice", "Practice"]];
 const MODE_PAGES = {};
 const OLD_PAGES = [["home", "Today"], ["topics", "Topics"], ["topic", null], ["drill", "Drill"], ["cards", "Flashcards"],
   ["session", "Daily session"], ["mistakes", "Mistakes"], ["papers", "Papers"], ["cram", "Cram plan"], ["progress", "Progress"],
@@ -50,6 +51,7 @@ export async function mountFlow(view) {
     <section class="fl-stage">
       <div class="fl-where"><span class="w-topic"></span><span class="fl-scope pill" hidden></span><button class="fl-btn fl-breakbtn" data-act="break" title="Take a 5-minute break (P pauses)">Take a break</button></div>
       <div class="fl-cardroot" style="width:min(720px,100%);display:flex;justify-content:center"></div>
+      <div class="fl-practiceroot" style="width:min(720px,100%);display:none;justify-content:center"></div>
       <details class="fl-ask"><summary>Ask about this card <kbd>/</kbd></summary><div class="fl-askbox"></div></details>
     </section>
   </div>`;
@@ -97,6 +99,17 @@ export async function mountFlow(view) {
     },
   };
   const player = createPlayer($(".fl-cardroot"), shell);
+  const practice = createPractice($(".fl-practiceroot"), {
+    onMark: (fb) => shell.onMark(fb),
+    onPractice(c) {
+      const p = c.practice;
+      $(".w-topic").textContent = p ? `Practice · ${p.module}` : "Practice";
+      $(".s-cov").textContent = p ? `${p.i}/${p.n}` : "–";
+      $(".s-bar").style.width = p && p.n ? `${(100 * p.i) / p.n}%` : "0";
+      if (c.topic && c.topic !== S.askTopic) resetAsk(c);
+    },
+  });
+  const active = () => (S.mode === "practice" ? practice : player);
 
   function drawCoverage(card) {
     const cov = card.coverage || [];
@@ -164,16 +177,18 @@ export async function mountFlow(view) {
   $(".fl-ask").addEventListener("toggle", () => {
     const d = $(".fl-ask");
     if (!d.open) return;
-    player.askOpened();
+    active().askOpened();
     const box = $(".fl-askbox");
     if (box.dataset.ready) return box.querySelector("textarea")?.focus();
     box.dataset.ready = "1";
-    const ctx = player.context();
+    const ctx = active().context();
     window.chatPanel(box, {
       key: "topic:" + (ctx.note || ctx.topic), mode: "auto", module: S.module, topic: ctx.note || "", fold: true,
       placeholder: "Ask about this card…",
       about: async () => {
-        const c = player.context();
+        const c = active().context();
+        if (S.mode === "practice") return `The student is in Flow Practice on "${c.topic}" (${c.module}), on a question card: "${(c.text || "").slice(0, 400)}". `
+          + "Give a HINT only (one or two lines, no answer, no option letter): practice answers count only when unassisted, and this one is now logged as helped. Check course facts with ask_course.py and tag sources as usual.\n\n";
         return `The student is in Flow (the hub's learning flow) on the topic "${c.topic}" (${c.note}, ${S.module}), looking at a ${c.kind} card: "${(c.text || "").slice(0, 400)}". `
           + "Answer briefly. If it is a check question they haven't answered yet, give a HINT first (one or two lines, no answer); give the full answer only if they ask again. "
           + "Check course facts with ask_course.py and tag sources as usual.\n\n";
@@ -263,7 +278,13 @@ export async function mountFlow(view) {
     $(".fl-mod").value = m === "study" && S.pick === "auto" ? "auto" : S.module;
     $(".w-topic").textContent = "";
     $(".s-bar").style.width = "0"; $(".s-cov").textContent = "–";
-   
+    const prac = m === "practice";
+    $(".fl-cardroot").style.display = prac ? "none" : "flex";
+    $(".fl-practiceroot").style.display = prac ? "flex" : "none";
+    $(".fl-mod").disabled = m === "review" || prac;
+    $('[data-act="break"]').hidden = prac;
+    if (prac) { player.stop(); practice.start(); return; }
+    practice.stop();
     player.start();
   }
   $(".fl-mod").onchange = (e) => {
@@ -317,13 +338,15 @@ export async function mountFlow(view) {
       if (dr) return dr.close();
       if (drawer.classList.contains("open")) return openSettings(false);
       if ($(".fl-ask").open) { $(".fl-ask").open = false; return; }
+      if (S.mode === "practice" && practice.key(e)) return;
       if (player.park?.()) return;   // a worksheet question: Esc parks the worksheet (the Topics drawer reopens it)
       return;
     }
     if (drawer.classList.contains("open") || topics.isOpen() || find.isOpen() || drawers().some((d) => d.isOpen())) return;
     if (!typing && e.key === "/") { e.preventDefault(); $(".fl-ask").open = true; return; }
-    if (typing && !e.target.closest(".fl-cardroot")) return;   // typing in Ask: keys are text, not answers
-    if (player.key(e)) return;
+    if (typing && !e.target.closest(".fl-cardroot, .fl-practiceroot")) return;   // typing in Ask: keys are text, not answers
+    if (S.mode === "practice") { if (e.key === "Escape" ? false : practice.key(e)) return; if (typing) return; }
+    else if (player.key(e)) return;
     if (typing) return;
     const k = e.key.toLowerCase();
     if (e.key === "?") { help.isConnected ? help.remove() : document.body.appendChild(help); return; }
@@ -336,6 +359,7 @@ export async function mountFlow(view) {
     destroy() {
       alive = false;
       player.stop();
+      practice.destroy();
       document.removeEventListener("keydown", onKey);
       drawer.remove(); shade.remove(); help.remove(); topics.el.remove();
       drawers().forEach((d) => d.el.remove()); find.close(); window.flowFind = null;

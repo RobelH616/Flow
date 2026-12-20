@@ -1117,6 +1117,7 @@ export function createPlayer(root, shell) {
     studyTopic(module, topic, idea = "") { restore(true); P.gen = (P.gen || 0) + 1; clearTimeout(P.poll); P.card = null; P.history = []; P.read = null; P.readReturn = null; return safeShow(() => post("/api/flow/study/next", { module, topic, idea })); },
     readTopic: (module, topic) => readMode(module, topic),
     async start(topic) {
+      P.stopped = false;
       restore(true); root.innerHTML = `<div class="fl-card"><div class="fl-body">Loading…</div></div>`;
       P.card = null; P.history = [];
       if (review()) { await post("/api/flow/review/start", { module: "*" }); return show(await post("/api/flow/review/next", { module: "*" })); }

@@ -1,0 +1,780 @@
+"""Practice mode (term-time qbank): many DISTINCT verified questions, one card at a time, spaced over days.
+
+A block = module + topics (this week / weak / due / everything so far / a list) + N (10/20/40) + mode (tutor: feedback
+after each; timed: exam pace, feedback at the end) + filter (unused | incorrect | marked | low-confidence | due | all).
+
+Where questions come from, mixed so the student learns the topic, not one question style:
+  bank       verified MCQs (learner/bank.py; exam-style, always mixed in when the topic has any)
+  tpl        computed templates (flow/templates; unlimited fresh variants, (template id, seed) only)
+  check      the topic's verified typed checks (cards.checks_for: cloze, maths, Boolean, SQL, traces...; instant marking)
+Rules:
+  - a confidence tap (sure / unsure / guess) is required before the answer is revealed;
+  - feedback can't be skipped and explains every option; every ~5th tutor-mode MCQ asks "why is option X wrong?";
+  - an item is never served again within NO_REPEAT_DAYS; retests always use a fresh variant or a different question;
+  - a confident wrong answer -> mistakes.add (record.py), a fresh retest 3-5 cards later and again the next day;
+  - answers after opening Ask are "-ask" (prompted); an item answered before is "-seen" (prompted): neither is proof;
+  - finished units (Maths A, IFP, Software Tools TB1) are hidden unless "show finished units" is on.
+State: Progress/flow/practice.json. Every answer is written by record.py, never here.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import random
+import re
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+
+from learner import bank  # noqa: E402
+
+from . import answers, cards, ideas, record, templates  # noqa: E402
+
+STATE = "Progress/flow/practice.json"
+NO_REPEAT_DAYS = 7
+SIZES = (10, 20, 40)
+SCOPES = ("week", "weak", "due", "all")
+FILTERS = ("unused", "incorrect", "marked", "low-confidence", "due", "all")
+FINISHED_DEFAULT = {"Mathematics A": "all", "Imperative and Functional Programming": "all", "Software Tools": "TB1"}
+WHY_EVERY = 5                     # tutor mode: every 5th MCQ asks "why is option X wrong?"
+RETEST_GAP = (3, 5)               # a confident miss comes back (fresh) this many cards later, and again next day
+INSTANT = {"cloze", "maths", "boolean", "truthtable", "sql", "parsons", "trace", "output", "mcq"}
+WEAK_BELOW = 0.6
+
+_lock = threading.RLock()
+PENDING: dict[str, dict] = {}     # card_id -> served card with its hidden key (memory only)
+RNG = random.Random()
+
+
+# ---------------------------------------------------------------- state
+def _file(vault: Path) -> Path:
+    return vault / STATE
+
+
+def load(vault: Path) -> dict:
+    try:
+        st = json.loads(_file(vault).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        st = {}
+    st.setdefault("served", {})        # item key -> last date answered (YYYY-MM-DD)
+    st.setdefault("marked", [])        # item keys flagged with Mark (templates: "tpl:<tid>")
+    st.setdefault("answers", [])       # one row per practice answer (stats; the evidence itself is in results.jsonl)
+    st.setdefault("later", [])         # next-day retests: {due, module, topic, tid?, misconception, mistake, avoid}
+    st.setdefault("sessions", [])
+    st.setdefault("show_finished", False)
+    st.setdefault("finished", dict(FINISHED_DEFAULT))
+    return st
+
+
+def save(vault: Path, st: dict):
+    f = _file(vault)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    st["answers"] = st["answers"][-5000:]
+    st["sessions"] = st["sessions"][-300:]
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(f)
+
+
+def today() -> dt.date:
+    import os
+    fake = os.environ.get("FLOW_NOW")
+    return dt.datetime.fromisoformat(fake).date() if fake else dt.date.today()
+
+
+# ---------------------------------------------------------------- units, lectures, topics
+def _front(text: str) -> dict:
+    m = re.match(r"---\n(.*?)\n---", text.replace("\r\n", "\n"), re.S)
+    out = {}
+    for line in (m.group(1) if m else "").splitlines():
+        k, _, v = line.partition(":")
+        if k.strip() and v.strip():
+            out[k.strip()] = v.strip().strip('"')
+    return out
+
+
+def lectures(vault: Path, module: str) -> dict[str, dict]:
+    """{lecture title: {week, term, studied, attended}} from the lecture notes' frontmatter."""
+    out = {}
+    d = vault / "Modules" / module / "Lectures"
+    for f in sorted(d.glob("*.md")) if d.exists() else []:
+        fm = _front(f.read_text(encoding="utf-8", errors="replace")[:3000])
+        try:
+            week = int(fm.get("week", ""))
+        except ValueError:
+            week = None
+        out[f.stem] = {"week": week, "term": fm.get("term", "TB1"), "studied": fm.get("studied", ""),
+                       "attended": fm.get("attended", "")}
+    return out
+
+
+def finished(vault: Path, st: dict | None = None) -> dict:
+    return (st or load(vault))["finished"]
+
+
+def topic_rows(vault: Path, module: str, st: dict | None = None, show_finished: bool | None = None) -> list[dict]:
+    """[{topic, lecture, week, term}] in teaching order, finished parts left out unless shown."""
+    st = st or load(vault)
+    show = st["show_finished"] if show_finished is None else show_finished
+    fin = st["finished"].get(module, "")
+    lec = lectures(vault, module)
+    out, seen = [], set()
+    for e in ideas.module_ideas(vault, module):
+        if e["topic"] in seen:
+            continue
+        meta = lec.get(e["lecture"], {})
+        term = meta.get("term", "TB1")
+        if not show and (fin == "all" or (fin and fin == term)):
+            continue
+        seen.add(e["topic"])
+        out.append({"topic": e["topic"], "lecture": e["lecture"], "week": meta.get("week"), "term": term})
+    return out
+
+
+def modules(vault: Path) -> list[str]:
+    d = vault / "Modules"
+    return sorted(p.name for p in d.iterdir() if p.is_dir() and (p / "Concepts").exists()) if d.exists() else []
+
+
+def active_modules(vault: Path, st: dict | None = None) -> list[dict]:
+    st = st or load(vault)
+    out = []
+    for m in modules(vault):
+        fin = st["finished"].get(m, "")
+        rows = topic_rows(vault, m, st, show_finished=True)
+        live = [r for r in rows if not (fin == "all" or (fin and fin == r["term"]))]
+        if live or st["show_finished"]:
+            out.append({"name": m, "finished": fin == "all" or not live, "topics": len(live if not st["show_finished"] else rows)})
+    return out
+
+
+def _model(vault: Path) -> dict:
+    from learner import events, model
+    return model.build(vault, events.load(vault), today())
+
+
+def _open_mistakes(vault: Path, module: str) -> list[dict]:
+    import mistakes
+    return [m for m in mistakes.load(vault) if m.get("module") == module and m.get("status") != "fixed"]
+
+
+def scope_topics(vault: Path, module: str, scope: str, topics: list[str] | None = None, mdl: dict | None = None,
+                 st: dict | None = None) -> list[str]:
+    rows = topic_rows(vault, module, st)
+    names = [r["topic"] for r in rows]
+    if topics:
+        return [t for t in names if t in set(topics)]
+    if scope == "all":
+        return names
+    if scope == "week":
+        weeks = [r["week"] for r in rows if r["week"] is not None]
+        if not weeks:
+            return names[-8:]
+        import schedule
+        now = schedule.released_week(today())
+        cur = max([w for w in weeks if w <= now] or [max(weeks)])
+        return [r["topic"] for r in rows if r["week"] == cur]
+    mdl = mdl or _model(vault)
+    T = mdl["topics"]
+    if scope == "weak":
+        weak = {m["concept"] for m in _open_mistakes(vault, module) if m.get("concept")}
+        return [t for t in names if t in weak or (T.get(t, {}).get("now") is not None and T[t]["now"] < WEAK_BELOW)]
+    if scope == "due":
+        import mistakes
+        d = today().isoformat()
+        due_m = {m["concept"] for m in _open_mistakes(vault, module) if mistakes.retest_due(m, today())}
+        return [t for t in names if t in due_m or T.get(t, {}).get("fading")
+                or (T.get(t, {}).get("now") is not None and (T[t].get("due") or "9") <= d)]
+    return names
+
+
+# ---------------------------------------------------------------- the pool of items for a block
+def _recent(st: dict, key: str, now: dt.date) -> bool:
+    d = st["served"].get(key)
+    return bool(d) and (now - dt.date.fromisoformat(d)).days < NO_REPEAT_DAYS
+
+
+def _bank_hist(vault: Path, module: str) -> dict[str, list[dict]]:
+    import results
+    return bank.history(results.load(vault), module)
+
+
+def _last_practice(st: dict) -> dict[str, dict]:
+    out = {}
+    for a in st["answers"]:
+        out[a["key"]] = a
+        if a.get("tid"):
+            out["tpl:" + a["tid"]] = a
+    return out
+
+
+_CHECKS: dict[tuple, tuple] = {}
+
+
+def _typed_checks(vault: Path, module: str, topic: str) -> list[dict]:
+    """The topic's instantly-marked checks (no written answers: those need AI marking, kept for Learn).
+    Cached per note version and pack file (scanning every idea's checks took ~0.4 s a topic)."""
+    entry = ideas.topic_entry(vault, module, topic)
+    pf = cards.pack_file(vault, module, topic)
+    stamp = ((entry or {}).get("hash"), pf.stat().st_mtime if pf.exists() else 0)
+    hit = _CHECKS.get((str(vault), module, topic))
+    if hit and hit[0] == stamp:
+        return [dict(r) for r in hit[1]]
+    out = []
+    has_pack = pf.exists()
+    for idea in (entry or {}).get("ideas", []):
+        if not has_pack and not cards.trace_card(idea):   # typed checks come from the verified pack or traces only
+            continue
+        try:
+            cs = cards.checks_for(vault, module, entry, idea, [])
+        except Exception:
+            continue
+        for c in cs:
+            if c["type"] in INSTANT and c.get("from") != "explain" and c["type"] != "mcq":
+                out.append({"src": "check", "module": module, "topic": topic, "idea": idea["id"], "ckey": c["key"],
+                            "key": f"c:{module}:{c['key']}"})
+    _CHECKS[(str(vault), module, topic)] = (stamp, out)
+    return [dict(r) for r in out]
+
+
+def pool(vault: Path, module: str, topics: list[str], filt: str, st: dict) -> dict[str, list[dict]]:
+    """{topic: [item refs]} that pass the filter and the 7-day rule. Templates are refs without a seed (a fresh one
+    is drawn when served), so they're always 'unused'."""
+    now = today()
+    items = bank.load(vault, module)
+    hist = _bank_hist(vault, module)
+    last = _last_practice(st)
+    marked = set(st["marked"])
+    mdl_due = set(scope_topics(vault, module, "due", st=st)) if filt == "due" else set()
+    out: dict[str, list[dict]] = {}
+    for t in topics:
+        refs = []
+        for i in items:
+            if t not in i.get("concepts", []):
+                continue
+            k = f"b:{module}:{i['id']}"
+            if _recent(st, k, now):
+                continue
+            h = hist.get(i["id"], [])
+            lp = last.get(k)
+            if not _passes(filt, k, bool(h) or bool(lp), (h[-1]["marks"] < h[-1]["of"]) if h else (lp and not lp["correct"]),
+                           (lp or (h[-1] if h else {})).get("confidence", ""), marked, t in mdl_due):
+                continue
+            refs.append({"src": "bank", "module": module, "topic": t, "qid": i["id"], "key": k,
+                         "origin": i.get("origin", ""), "seen": bool(h) or bool(lp)})
+        for m in templates.live(vault, module, t):
+            tid = m.META["id"]
+            lp = last.get("tpl:" + tid)
+            if filt in ("incorrect", "low-confidence", "marked") and not _passes(
+                    filt, "tpl:" + tid, bool(lp), lp and not lp["correct"], (lp or {}).get("confidence", ""), marked, False):
+                continue
+            if filt == "due" and t not in mdl_due:
+                continue
+            refs.append({"src": "tpl", "module": module, "topic": t, "tid": tid, "skill": m.META.get("skill", ""),
+                         "key": "tpl:" + tid, "seen": False})
+        if filt in ("unused", "all", "due"):
+            for c in _typed_checks(vault, module, t):
+                if _recent(st, c["key"], now) or (filt == "unused" and c["key"] in last):
+                    continue
+                if filt == "due" and t not in mdl_due:
+                    continue
+                refs.append(c | {"seen": c["key"] in last})
+        if refs:
+            out[t] = refs
+    return out
+
+
+def _passes(filt: str, key: str, answered: bool, wrong: bool, conf: str, marked: set, due: bool) -> bool:
+    if filt == "all":
+        return True
+    if filt == "unused":
+        return not answered
+    if filt == "incorrect":
+        return bool(wrong)
+    if filt == "marked":
+        return key in marked
+    if filt == "low-confidence":
+        return answered and conf in ("guess", "unsure")
+    if filt == "due":
+        return due
+    return True
+
+
+def _interleave(by_topic: dict[str, list[dict]], n: int, rng: random.Random) -> list[dict]:
+    """Round-robin across topics; within a topic alternate bank and computed items (exam style always mixed in);
+    templates may appear more than once in a block (each serve is a fresh seed), bank/check items once."""
+    queues = {}
+    for t, refs in by_topic.items():
+        b = [r for r in refs if r["src"] == "bank"]
+        b.sort(key=lambda r: (r["seen"], r.get("origin") != "lecturer", rng.random()))
+        o = [r for r in refs if r["src"] != "bank"]
+        rng.shuffle(o)
+        mixed = []
+        while b or o:
+            if b:
+                mixed.append(b.pop(0))
+            if o:
+                mixed.append(o.pop(0))
+        queues[t] = mixed
+    tpls = {t: [r for r in refs if r["src"] == "tpl"] for t, refs in by_topic.items()}
+    out, order = [], list(queues)
+    rng.shuffle(order)
+    while len(out) < n and any(queues.values()):
+        for t in order:
+            if queues[t] and len(out) < n:
+                out.append(queues[t].pop(0))
+    rounds = 0
+    while len(out) < n and any(tpls.values()) and rounds < n:   # top up with more fresh template variants
+        for t in order:
+            if tpls[t] and len(out) < n:
+                out.append(dict(rng.choice(tpls[t])))
+        rounds += 1
+    return out
+
+
+# ---------------------------------------------------------------- blocks
+def setup(vault: Path) -> dict:
+    st = load(vault)
+    mods = active_modules(vault, st)
+    return {"modules": mods, "scopes": SCOPES, "filters": FILTERS, "sizes": SIZES, "show_finished": st["show_finished"],
+            "finished": st["finished"], "block": _block_head(st.get("block"))}
+
+
+def set_show_finished(vault: Path, on: bool) -> dict:
+    with _lock:
+        st = load(vault)
+        st["show_finished"] = bool(on)
+        save(vault, st)
+    return setup(vault)
+
+
+def preview(vault: Path, module: str, scope: str, topics: list[str] | None, filt: str) -> dict:
+    """How many questions a block with these settings could draw (for the builder's counts)."""
+    st = load(vault)
+    ts = scope_topics(vault, module, scope, topics, st=st)
+    p = pool(vault, module, ts, filt, st)
+    n_b = sum(1 for refs in p.values() for r in refs if r["src"] == "bank")
+    n_t = sum(1 for refs in p.values() for r in refs if r["src"] == "tpl")
+    n_c = sum(1 for refs in p.values() for r in refs if r["src"] == "check")
+    return {"topics": ts, "with_questions": list(p), "bank": n_b, "templates": n_t, "checks": n_c,
+            "unlimited": n_t > 0}
+
+
+def start(vault: Path, module: str, scope: str = "week", n: int = 20, mode: str = "tutor", filt: str = "unused",
+          topics: list[str] | None = None, rng: random.Random | None = None) -> dict:
+    rng = rng or RNG
+    n = n if n in SIZES else 20
+    mode = mode if mode in ("tutor", "timed") else "tutor"
+    filt = filt if filt in FILTERS else "unused"
+    with _lock:
+        st = load(vault)
+        ts = scope_topics(vault, module, scope, topics, st=st)
+        p = pool(vault, module, ts, filt, st)
+        later = [x for x in st["later"] if x["module"] == module and x["due"] <= today().isoformat()]
+        queue = [{"src": "retest", **x} for x in later[: max(1, n // 4)]]
+        queue += _interleave(p, n - len(queue), rng)
+        if not queue:
+            return {"kind": "practice-empty", "topics": ts, "why": _empty_why(vault, module, ts, filt)}
+        st["later"] = [x for x in st["later"] if x not in later[: max(1, n // 4)]]
+        st["block"] = {"id": uuid.uuid4().hex[:8], "module": module, "scope": scope, "topics": ts, "n": len(queue),
+                       "mode": mode, "filter": filt, "queue": queue, "i": 0, "done": [], "inserted": [], "mcqs": 0,
+                       "started": time.time(), "notes_s": 0.0, "question_s": 0.0, "why_due": False}
+        save(vault, st)
+    return next_card(vault)
+
+
+def _empty_why(vault: Path, module: str, ts: list[str], filt: str) -> str:
+    if not ts:
+        return "No topics in that scope yet."
+    have = {c for i in bank.load(vault, module) for c in i.get("concepts", [])} | {
+        m.META["topic"] for m in templates.live(vault, module)}
+    if not have & set(ts):
+        return (f"No verified questions yet for these {len(ts)} topics. They come from the per-lecture job "
+                "(bank questions and computed templates); try 'everything so far' meanwhile.")
+    if filt != "unused":
+        return f"Nothing matches the '{filt}' filter on these topics. Try 'unused' or 'all'."
+    return ("Every question on these topics was answered in the last 7 days, and they have no computed templates yet. "
+            "New verified questions come from the per-lecture job (or Write verified questions).")
+
+
+def _block_head(b: dict | None) -> dict | None:
+    if not b:
+        return None
+    return {k: b[k] for k in ("id", "module", "scope", "topics", "n", "mode", "filter", "i")} | {"answered": len(b["done"])}
+
+
+def stop(vault: Path) -> dict:
+    with _lock:
+        st = load(vault)
+        b = st.pop("block", None)
+        if b:
+            _close_session(st, b)
+        save(vault, st)
+    return summary_of(b) if b else {"kind": "practice-setup"}
+
+
+def _close_session(st: dict, b: dict):
+    st["sessions"].append({"id": b["id"], "module": b["module"], "mode": b["mode"], "date": today().isoformat(),
+                           "n": len(b["done"]), "right": sum(1 for d in b["done"] if d["correct"]),
+                           "notes_s": round(b["notes_s"]), "question_s": round(b["question_s"])})
+
+
+# ---------------------------------------------------------------- serving
+def _serve(card: dict, b: dict, ref: dict) -> dict:
+    cid = uuid.uuid4().hex[:12]
+    old = time.time() - 7200
+    for k in [k for k, v in PENDING.items() if v.get("served", 0) < old]:
+        PENDING.pop(k, None)
+    PENDING[cid] = card | {"ref": ref, "block": b["id"], "served": time.time()}
+    head = {"i": b["i"], "n": b["n"] + len(b["inserted"]), "mode": b["mode"], "module": b["module"]}
+    shown = {k: v for k, v in cards.public(card).items() if k not in ("tq", "retest_of")}
+    return shown | {"card_id": cid, "kind": "practice-q", "engine": "practice", "practice": head,
+                                 "marked": ref.get("mark_key", ref["key"]) in set(load_marked_cache(b)),
+                                 "note_href": _note_href(b["module"], card.get("topic", ""), card.get("idea", ""))}
+
+
+def load_marked_cache(b: dict) -> list[str]:
+    return b.get("_marked", [])
+
+
+def _note_href(module: str, topic: str, idea: str) -> str:
+    from urllib.parse import quote
+    return f"#/flow?module={quote(module)}&topic={quote(topic)}&view=read" + (f"&idea={quote(idea)}" if idea else "")
+
+
+def _fresh_seed(st: dict, tid: str, rng: random.Random) -> int:
+    for _ in range(50):
+        s = rng.randrange(1, 2 ** 31)
+        if f"t:{tid}:{s}" not in st["served"]:
+            return s
+    return rng.randrange(1, 2 ** 31)
+
+
+def _card_for(vault: Path, ref: dict, st: dict, rng: random.Random) -> dict | None:
+    src = ref["src"]
+    if src == "bank":
+        it = next((i for i in bank.load(vault, ref["module"]) if i["id"] == ref["qid"]), None)
+        if not it:
+            return None
+        c = cards.mcq_card(it, {"id": "", "topic": ref["topic"]}) | {"label": "Exam-style" if it.get("origin") == "lecturer" else "Bank"}
+        return c
+    if src == "tpl":
+        seed = ref.get("seed") or _fresh_seed(st, ref["tid"], rng)
+        try:
+            q = templates.variant(ref["tid"], seed)
+        except Exception:
+            return None
+        ref["seed"] = seed
+        ref["key"] = q["id"]
+        ref["mark_key"] = "tpl:" + ref["tid"]
+        if q["type"] == "mcq":
+            return {"type": "mcq", "topic": q["topic"], "public": templates.public(q), "tq": q, "label": "Computed"}
+        return {"type": "maths", "prompt": q["stem"], "topic": q["topic"], "tq": q, "label": "Computed", "nomaths": True}
+    if src == "check":
+        entry = ideas.topic_entry(vault, ref["module"], ref["topic"])
+        idea = next((i for i in (entry or {}).get("ideas", []) if i["id"] == ref["idea"]), None)
+        if not idea:
+            return None
+        c = next((x for x in cards.checks_for(vault, ref["module"], entry, idea, []) if x["key"] == ref["ckey"]), None)
+        return c and (c | {"label": "Check"})
+    if src == "retest":
+        return _retest_card(vault, ref, st, rng)
+    return None
+
+
+def _retest_card(vault: Path, ref: dict, st: dict, rng: random.Random) -> dict | None:
+    """A fresh question on what was missed: the same template with a new seed, else an unseen bank question on the
+    topic (one that targets the same misconception first), else another typed check on the topic."""
+    now = today()
+    if ref.get("tid"):
+        r = {"src": "tpl", "tid": ref["tid"], "module": ref["module"], "topic": ref["topic"], "key": "tpl:" + ref["tid"]}
+        c = _card_for(vault, r, st, rng)
+        if c:
+            ref.update(seed=r["seed"], key=r["key"], served_src="tpl", tid=ref["tid"])
+            return c | {"label": "Retest (new variant)", "retest_of": ref.get("mistake", "")}
+    items = [i for i in bank.load(vault, ref["module"]) if ref["topic"] in i.get("concepts", [])
+             and f"b:{ref['module']}:{i['id']}" not in (ref.get("avoid"), ) and not _recent(st, f"b:{ref['module']}:{i['id']}", now)]
+    mis = ref.get("misconception", "")
+    items.sort(key=lambda i: (not any((t or {}).get("misconception") == mis for t in (i.get("traps") or {}).values()), rng.random()))
+    if items:
+        i = items[0]
+        ref.update(qid=i["id"], key=f"b:{ref['module']}:{i['id']}", served_src="bank")
+        return cards.mcq_card(i, {"id": "", "topic": ref["topic"]}) | {"label": "Retest (different question)",
+                                                                        "retest_of": ref.get("mistake", "")}
+    for t in templates.live(vault, ref["module"], ref["topic"]):
+        r = {"src": "tpl", "tid": t.META["id"], "module": ref["module"], "topic": ref["topic"], "key": "tpl:" + t.META["id"]}
+        c = _card_for(vault, r, st, rng)
+        if c:
+            ref.update(seed=r["seed"], key=r["key"], served_src="tpl", tid=r["tid"])
+            return c | {"label": "Retest (new variant)", "retest_of": ref.get("mistake", "")}
+    for c in _typed_checks(vault, ref["module"], ref["topic"]):
+        if c["key"] != ref.get("avoid") and not _recent(st, c["key"], now):
+            card = _card_for(vault, c, st, rng)
+            if card:
+                ref.update(idea=c["idea"], ckey=c["ckey"], key=c["key"], served_src="check")
+                return card | {"label": "Retest (different question)", "retest_of": ref.get("mistake", "")}
+    return None
+
+
+def next_card(vault: Path, rng: random.Random | None = None) -> dict:
+    rng = rng or RNG
+    with _lock:
+        st = load(vault)
+        b = st.get("block")
+        if not b:
+            return {"kind": "practice-setup", **setup(vault)}
+        b["_marked"] = st["marked"]
+        if b.get("why"):   # a pending "why is option X wrong?" follow-up comes straight after the feedback
+            w = b.pop("why")
+            save(vault, st)
+            cid = uuid.uuid4().hex[:12]
+            PENDING[cid] = {"type": "why", "block": b["id"], "served": time.time(), **w}
+            return {"kind": "practice-why", "engine": "practice", "card_id": cid, "letter": w["letter"],
+                    "option": w["option"], "stem": w["stem"], "topic": w["topic"],
+                    "practice": {"i": b["i"], "n": b["n"] + len(b["inserted"]), "mode": b["mode"], "module": b["module"]}}
+        # a due in-block retest (fresh variant) jumps the queue
+        due = next((x for x in b["inserted"] if x["at"] <= len(b["done"]) and not x.get("served")), None)
+        tries = 0
+        while True:
+            if due:
+                ref = due
+                due["served"] = True
+            elif b["i"] < len(b["queue"]):
+                ref = b["queue"][b["i"]]
+                b["i"] += 1
+            else:
+                out = finish(vault, st, b)
+                return out
+            card = _card_for(vault, ref, st, rng)
+            tries += 1
+            if card and (card["type"] == "mcq" or card.get("tq") or cards.answerable(card)):
+                break
+            due = None
+            if tries > 60:
+                return finish(vault, st, b)
+        save(vault, st)
+        return _serve(card, b, ref)
+
+
+def finish(vault: Path, st: dict, b: dict) -> dict:
+    _close_session(st, b)
+    st.pop("block", None)
+    save(vault, st)
+    return summary_of(b)
+
+
+def summary_of(b: dict) -> dict:
+    done = b["done"]
+    right = sum(1 for d in done if d["correct"])
+    out = {"kind": "practice-done", "engine": "practice", "mode": b["mode"], "module": b["module"], "n": len(done),
+           "right": right, "pct": round(100 * right / len(done)) if done else None,
+           "notes_s": round(b.get("notes_s", 0)), "question_s": round(b.get("question_s", 0)),
+           "confident_wrong": [d for d in done if not d["correct"] and d.get("confidence") == "sure"]}
+    if b["mode"] == "timed":   # exam pace: every feedback is held to the end, and shown in full here
+        out["review"] = [d.get("feedback") for d in done if d.get("feedback")]
+    return out
+
+
+# ---------------------------------------------------------------- answering
+def answer(vault: Path, card_id: str, given, seconds: float | None = None, confidence: str = "", asked: bool = False,
+           notes_s: float = 0.0, rng: random.Random | None = None) -> dict:
+    rng = rng or RNG
+    with _lock:
+        p = PENDING.get(card_id)
+        if not p or p.get("answered"):
+            return {"error": "That card has expired: here's the current one.", "next": next_card(vault, rng)}
+        if p["type"] == "why":
+            return _answer_why(vault, card_id, p, given, rng)
+        if confidence not in ("sure", "unsure", "guess"):
+            return {"error": "Tap how sure you are first (sure / unsure / guess).", "need": "confidence"}
+        p["answered"] = True
+        st = load(vault)
+        b = st.get("block")
+        if not b or b["id"] != p["block"]:
+            PENDING.pop(card_id, None)
+            return {"error": "That block has ended.", "next": next_card(vault, rng)}
+    ref = p["ref"]
+    seen = bool(ref.get("seen"))
+    timed = b["mode"] == "timed"
+    mode = "practice-timed" if timed else "practice"
+    if seen:
+        mode += "-seen"
+    retest_of = p.get("retest_of", "")
+    retest_session = ref.get("src") == "retest" and ref.get("in_block", False)
+    if p.get("tq"):
+        q = p["tq"]
+        correct = templates.mark(q, given)
+        r = record.template(vault, q, given, correct, mode, asked, confidence, seconds, retest_of, retest_session)
+        fb = r["feedback"] | {"mistake": (r["mistake"] or {}).get("id", "")}
+    elif p["type"] == "mcq":
+        r = record.mcq(vault, b["module"], p["qid"], given, mode, asked, confidence, seconds, retest_of,
+                       retest_session=retest_session)
+        correct = r["correct"]
+        fb = _bank_feedback(vault, b["module"], p["qid"], r, given)
+    else:
+        g = answers.grade(p, given) or {"score": 0, "of": 2, "feedback": "Couldn't mark this automatically.", "missing": "",
+                                         "misconception": ""}
+        correct = g["score"] == g["of"]
+        rr = record.written(vault, b["module"], p, given, g, mode, asked, confidence, seconds, retest_of,
+                            retest_session=retest_session)
+        fb = {"correct": correct, "score": g["score"], "of": g["of"], "expected": answers.expected_text(p) or p.get("expected", ""),
+              "feedback": g.get("feedback", ""), "missing": g.get("missing", ""),
+              "mistake": (rr["mistake"] or {}).get("id", "")}
+    fb["topic"] = p.get("topic", "")
+    fb["stem"] = ((p.get("public") or {}).get("stem") or p.get("prompt") or "")[:300]
+    fb["confidence"] = confidence
+    fb["note_href"] = _note_href(b["module"], p.get("topic", ""), p.get("idea", ""))
+    with _lock:
+        st = load(vault)
+        b = st.get("block")
+        if not b or b["id"] != p["block"]:
+            PENDING.pop(card_id, None)
+            return {"feedback": fb, "next": next_card(vault, rng)}
+        day = today().isoformat()
+        st["served"][ref["key"]] = day
+        row = {"key": ref["key"], "tid": ref.get("tid", "") if (ref.get("src") == "tpl" or ref.get("served_src") == "tpl") else "",
+               "module": b["module"], "topic": p.get("topic", ""), "date": day, "correct": bool(correct),
+               "confidence": confidence, "seen": seen, "asked": bool(asked), "mode": b["mode"], "seconds": seconds}
+        st["answers"].append(row)
+        b["question_s"] += float(seconds or 0)
+        b["notes_s"] += float(notes_s or 0)
+        b["done"].append(row | {"feedback": fb if timed else None})
+        if p["type"] == "mcq":
+            b["mcqs"] += 1
+        if not correct and confidence == "sure":   # hypercorrection: a confident error comes back fresh, twice
+            gap = rng.randint(*RETEST_GAP)
+            base = {"module": b["module"], "topic": p.get("topic", ""), "tid": row["tid"],
+                    "misconception": fb.get("misconception", ""), "mistake": fb.get("mistake", ""), "avoid": ref["key"]}
+            b["inserted"].append({"src": "retest", "at": len(b["done"]) + gap, "in_block": True, "key": "", **base})
+            st["later"].append(base | {"due": (today() + dt.timedelta(days=1)).isoformat()})
+            fb["retest"] = f"This comes back as a new question in {gap} cards, and again tomorrow."
+        if not correct:
+            fb["open_notes"] = True     # the note opens by itself after a miss
+            _flashcards_due(vault, b["module"], p.get("topic", ""))
+        if (not timed and p["type"] == "mcq" and b["mcqs"] % WHY_EVERY == 0 and fb.get("options")):
+            w = _why_prompt(p, fb, rng)
+            if w:
+                b["why"] = w
+        save(vault, st)
+        PENDING.pop(card_id, None)
+    if timed:
+        return {"feedback": {"held": True, "correct": None}, "next": next_card(vault, rng)}
+    return {"feedback": fb, "next": next_card(vault, rng)}
+
+
+def _flashcards_due(vault: Path, module: str, topic: str):
+    """A wrong answer makes the topic's existing Q::A flashcards due now (no new cards; proposals.py gates those)."""
+    try:
+        sys.path.insert(0, str(TOOLS / "hub"))
+        import srs
+        deck = srs.Deck(vault)
+        if hasattr(deck, "due_now"):
+            deck.due_now(topic)
+    except Exception:
+        pass
+
+
+def _bank_feedback(vault: Path, module: str, qid: str, r: dict, given="") -> dict:
+    """Why the key is right AND why each other option is wrong (from the item's traps; a trap the bank doesn't
+    describe says so instead of inventing a reason)."""
+    it = next((i for i in bank.load(vault, module) if i["id"] == qid), {})
+    traps = it.get("traps") or {}
+    why = {}
+    for L, txt in (it.get("options") or {}).items():
+        if L == it.get("answer"):
+            continue
+        t = traps.get(L) or {}
+        why[L] = t.get("why") or "Not the answer: compare it with the explanation of the key above."
+    return {"correct": r["correct"], "answer": r["answer"], "explain": r["explain"], "diagnosis": r.get("diagnosis", ""),
+            "source": r.get("source", {}), "relapse": r.get("relapse", False), "mistake": r.get("mistake", ""),
+            "options": it.get("options", {}), "why_wrong": why,
+            "misconception": "" if r["correct"] else (traps.get(str(given).strip().upper()[:1]) or {}).get("misconception", "")}
+
+
+def _why_prompt(p: dict, fb: dict, rng: random.Random) -> dict | None:
+    wrong = [L for L in (fb.get("options") or {}) if L != fb.get("answer") and (fb.get("why_wrong") or {}).get(L)
+             and not str(fb["why_wrong"][L]).startswith("Not the answer")]
+    if not wrong:
+        return None
+    L = rng.choice(wrong)
+    return {"letter": L, "option": fb["options"][L], "stem": fb.get("stem", ""), "topic": fb.get("topic", ""),
+            "expected": fb["why_wrong"][L], "module": p.get("module", "")}
+
+
+def _answer_why(vault: Path, card_id: str, p: dict, given, rng: random.Random) -> dict:
+    """'Why is option X wrong?': one line, marked cheaply (one quick vote; self-check when AI marking is paused).
+    Asked after the feedback was shown, so it's prompted evidence (flow-practice-why), never proof."""
+    p["answered"] = True
+    from . import grade, spend
+    card = {"type": "written", "prompt": f"Why is option {p['letter']} ({p['option']}) wrong? Question: {p['stem']}",
+            "expected": p["expected"], "key_points": [], "topic": p["topic"]}
+    text = str(given or "").strip()
+    fb = {"why": True, "expected": p["expected"]}
+    if not text:
+        fb |= {"correct": False, "feedback": "Skipped."}
+    elif spend.capped(vault):
+        fb |= {"correct": None, "self_check": True, "feedback": "AI marking is paused: compare yours with the reason."}
+    else:
+        try:
+            g = grade.grade_fast(card, text)
+            ok = g["score"] == g["of"]
+            st = load(vault)
+            mod = (st.get("block") or {}).get("module", "")
+            record.written(vault, mod, card, text, g, "practice-why", add_mistake=False)
+            fb |= {"correct": ok, "feedback": g.get("feedback", "")}
+        except Exception as e:
+            fb |= {"correct": None, "self_check": True, "feedback": f"Couldn't mark it ({str(e)[:80]}): compare with the reason."}
+    PENDING.pop(card_id, None)
+    return {"feedback": fb, "next": next_card(vault, rng)}
+
+
+# ---------------------------------------------------------------- flags, notes time, stats
+def toggle_mark(vault: Path, card_id: str = "", key: str = "") -> dict:
+    with _lock:
+        p = PENDING.get(card_id) or {}
+        ref = p.get("ref") or {}
+        k = key or ref.get("mark_key") or ref.get("key")
+        if not k:
+            return {"error": "Nothing to mark."}
+        st = load(vault)
+        on = k not in st["marked"]
+        st["marked"] = [x for x in st["marked"] if x != k] + ([k] if on else [])
+        save(vault, st)
+    return {"marked": on, "key": k}
+
+
+def notes_time(vault: Path, seconds: float) -> dict:
+    with _lock:
+        st = load(vault)
+        b = st.get("block")
+        if b:
+            b["notes_s"] += max(0.0, float(seconds or 0))
+            save(vault, st)
+    return {"ok": True}
+
+
+def stats(vault: Path, module: str, days: int = 7) -> dict:
+    """Per topic over the last `days`: answered, accuracy on NEW items/variants vs SEEN ones, and a pattern-matching
+    flag when seen accuracy is high but new accuracy is low (recognising questions, not knowing the topic)."""
+    st = load(vault)
+    since = (today() - dt.timedelta(days=days - 1)).isoformat()
+    rows = [a for a in st["answers"] if a["module"] == module and a["date"] >= since and not a.get("asked")]
+    out = {}
+    for a in rows:
+        t = out.setdefault(a["topic"], {"topic": a["topic"], "answered": 0, "new_n": 0, "new_right": 0, "seen_n": 0, "seen_right": 0})
+        t["answered"] += 1
+        k = "seen" if a["seen"] else "new"
+        t[k + "_n"] += 1
+        t[k + "_right"] += 1 if a["correct"] else 0
+    for t in out.values():
+        t["new_acc"] = round(100 * t["new_right"] / t["new_n"]) if t["new_n"] else None
+        t["seen_acc"] = round(100 * t["seen_right"] / t["seen_n"]) if t["seen_n"] else None
+        t["pattern_matching"] = bool(t["seen_n"] >= 3 and t["new_n"] >= 3 and t["seen_acc"] >= 80 and t["new_acc"] <= 50)
+    sess = [s for s in st["sessions"] if s["module"] == module and s["date"] >= since]
+    return {"module": module, "days": days, "answered": len(rows), "topics": sorted(out.values(), key=lambda t: -t["answered"]),
+            "notes_s": sum(s["notes_s"] for s in sess), "question_s": sum(s["question_s"] for s in sess)}

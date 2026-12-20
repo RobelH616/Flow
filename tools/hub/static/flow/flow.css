@@ -376,3 +376,24 @@ body.fl-fullon { overflow: hidden; }
 .fl-wsparts .v-right b { color: var(--f-good, #6c6); } .fl-wsparts .v-wrong b, .fl-wsparts .v-missing b { color: var(--f-bad, #e66); }
 .fl-wsparts .v-partly b { color: var(--f-warn, #db6); }
 .fl-marks .fl-btn.suggest { outline: 2px solid var(--f-accent); }
+
+/* Practice mode */
+.fl-pbuild { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin: 10px 0; font-size: 13px; color: var(--f-dim); }
+.fl-pbuild select { background: var(--f-raised); color: var(--f-text); border: 1px solid var(--f-line); border-radius: var(--f-r-s); padding: 4px 8px; }
+.fl-seg { display: inline-flex; border: 1px solid var(--f-line); border-radius: 999px; overflow: hidden; }
+.fl-seg button { all: unset; cursor: pointer; padding: 4px 11px; font-size: 13px; color: var(--f-dim); }
+.fl-seg button.on { background: var(--f-accent); color: var(--f-accent-ink); }
+.fl-seg button:focus-visible { outline: 2px solid var(--f-accent); }
+.fl-ptable { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 6px; color: var(--f-dim); }
+.fl-ptable th, .fl-ptable td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--f-line); }
+.fl-warnpill { border-color: var(--f-warn) !important; color: var(--f-warn) !important; }
+.fl-pmark, [data-kind^="practice"] .fl-kind .fl-btn { padding: 2px 9px; font-size: 12px; margin-left: 6px; }
+.fl-pmark.on { border-color: var(--f-warn); color: var(--f-warn); }
+.fl-pwhy { margin: 8px 0 0; padding-left: 0; list-style: none; display: grid; gap: 8px; }
+.fl-pwhy li { border: 1px solid var(--f-line); border-radius: var(--f-r-s); padding: 8px 10px; }
+.fl-pwhy li.right { border-color: var(--f-good); }
+.fl-pnotes { width: min(520px, 94vw); overflow-y: auto; }
+.fl-pnotes .fl-pspan { padding: 4px 8px; border-left: 3px solid transparent; }
+.fl-pnotes .fl-pspan.hit { border-left-color: var(--f-accent); background: var(--f-raised); }
+.fl-pconf.fl-shake { animation: fl-shake .25s 2; }
+.fl-preview-list { display: grid; gap: 10px; margin-top: 10px; }

@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["flask>=3.0", "python-frontmatter>=1.1", "waitress>=3.0", "fsrs==6.3.2", "pypdf>=4.0", "pypdfium2>=4.30", "pillow>=10.0"]
+# dependencies = ["flask>=3.0", "python-frontmatter>=1.1", "waitress>=3.0", "fsrs==6.3.2", "pypdf>=4.0", "pypdfium2>=4.30", "pillow>=10.0", "sympy>=1.13"]
 # ///
 """Study Hub: a local web front end for the Uni Vault.
 
@@ -4632,6 +4632,11 @@ def _warm_flow():
             planner.today(VAULT)
         except Exception as e:
             print("flow: warm-up:", e)
+        try:   # Practice: the K-map templates need sympy, which takes ~15 s to import cold
+            from flow import templates as _tpl
+            _tpl.all_templates()
+        except Exception as e:
+            print("flow: templates warm-up:", e)
     threading.Thread(target=run, daemon=True, name="flow-warm").start()
 
 
@@ -5035,6 +5040,80 @@ def api_flow_answer():
                                        b["answer"] if isinstance(b.get("answer"), (list, dict)) else str(b.get("answer", "")),
                                        float(secs) if secs not in (None, "") else None, str(b.get("confidence", "")),
                                        bool(b.get("asked")), not b.get("nowait")))
+
+
+# ---------------------------------------------------------------- Flow Practice (term-time qbank)
+def _pb():
+    return request.get_json(force=True, silent=True) or {}
+
+
+@app.get("/api/flow/practice/setup")
+def api_flow_practice_setup():
+    from flow import practice
+    return jsonify(practice.setup(VAULT))
+
+
+@app.post("/api/flow/practice/preview")
+def api_flow_practice_preview():
+    from flow import practice
+    b = _pb()
+    return jsonify(practice.preview(VAULT, str(b.get("module", "")), str(b.get("scope", "week")), b.get("topics") or None,
+                                    str(b.get("filter", "unused"))))
+
+
+@app.post("/api/flow/practice/start")
+def api_flow_practice_start():
+    from flow import practice
+    b = _pb()
+    return jsonify(practice.start(VAULT, str(b.get("module", "")), str(b.get("scope", "week")), int(b.get("n") or 20),
+                                  str(b.get("mode", "tutor")), str(b.get("filter", "unused")), b.get("topics") or None))
+
+
+@app.post("/api/flow/practice/next")
+def api_flow_practice_next():
+    from flow import practice
+    return jsonify(practice.next_card(VAULT))
+
+
+@app.post("/api/flow/practice/answer")
+def api_flow_practice_answer():
+    from flow import practice
+    b = _pb()
+    secs = b.get("seconds")
+    given = b["answer"] if isinstance(b.get("answer"), (list, dict)) else str(b.get("answer", ""))
+    return jsonify(practice.answer(VAULT, str(b.get("card_id", "")), given, float(secs) if secs not in (None, "") else None,
+                                   str(b.get("confidence", "")), bool(b.get("asked")), float(b.get("notes_s") or 0)))
+
+
+@app.post("/api/flow/practice/stop")
+def api_flow_practice_stop():
+    from flow import practice
+    return jsonify(practice.stop(VAULT))
+
+
+@app.post("/api/flow/practice/mark")
+def api_flow_practice_mark():
+    from flow import practice
+    b = _pb()
+    return jsonify(practice.toggle_mark(VAULT, str(b.get("card_id", "")), str(b.get("key", ""))))
+
+
+@app.post("/api/flow/practice/notes-time")
+def api_flow_practice_notes_time():
+    from flow import practice
+    return jsonify(practice.notes_time(VAULT, float(_pb().get("seconds") or 0)))
+
+
+@app.get("/api/flow/practice/stats")
+def api_flow_practice_stats():
+    from flow import practice
+    return jsonify(practice.stats(VAULT, request.args.get("module", ""), int(request.args.get("days") or 7)))
+
+
+@app.post("/api/flow/practice/show-finished")
+def api_flow_practice_show_finished():
+    from flow import practice
+    return jsonify(practice.set_show_finished(VAULT, bool(_pb().get("on"))))
 
 
 @app.post("/api/flow/review/start")

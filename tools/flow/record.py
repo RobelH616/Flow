@@ -10,7 +10,11 @@ How a Flow answer counts as evidence (learner/events.kind_of reads `source`):
   boss      flow-boss     drill   unprompted  final
   review    flow-review   drill   unprompted  retest      (phase 3)
   cram      flow-cram     drill   unprompted  check       (phase 3)
+  practice  flow-practice        drill  unprompted  check   (Practice mode, tutor pace)
+  practice-timed  flow-practice-timed  drill  unprompted  check   (Practice mode, exam pace)
+  practice[-timed]-seen  ...-seen  tutor  prompted  check   (an item answered before: recognition, not proof)
   any answer given after opening Ask on that card: source + "-ask" -> tutor, recall prompted.
+Only unassisted answers on fresh items/variants (flow-practice, flow-practice-timed) count towards level 4.
 """
 from __future__ import annotations
 
@@ -30,7 +34,10 @@ TYPE_MAP = {"mcq": "mcq", "predict": "short", "written": "explain", "cloze": "sh
             "faded": "calculation"}
 MODES = {"learn": ("prompted", "check"), "testout": ("unprompted", "placement"), "boss": ("unprompted", "final"),
          "review": ("unprompted", "retest"), "cram": ("unprompted", "check"), "read": ("prompted", "check"),
-         "worksheet": ("unprompted", "check")}   # a worksheet question, self-marked: source flow-worksheet
+         "worksheet": ("unprompted", "check"),   # a worksheet question, self-marked: source flow-worksheet
+         "practice": ("unprompted", "check"), "practice-timed": ("unprompted", "check"),
+         "practice-seen": ("prompted", "check"), "practice-timed-seen": ("prompted", "check"),
+         "practice-why": ("prompted", "check")}
 
 
 def how(mode: str, asked: bool) -> tuple[str, str, str]:
@@ -93,3 +100,30 @@ def _retest(vault: Path, mid: str, correct: bool, confidence: str = "", qkey: st
         mistakes.result(vault, mid, correct, "Flow re-ask", confidence=confidence, qkey=qkey, session=session, exam=exam)
     except StopIteration:   # the mistake was removed meanwhile
         pass
+
+
+def template(vault: Path, q: dict, given, correct: bool, mode: str, asked: bool = False, confidence: str = "",
+             seconds: float | None = None, retest_of: str = "", retest_session: bool = False) -> dict:
+    """A computed-template question (templates.variant): results row (paper template:<tid>, q = its variant id) and,
+    when wrong, a mistake named after the misconception whose distractor was picked."""
+    from . import templates as _tpl
+    source, recall, check = how(mode, asked)
+    fb = _tpl.feedback(q, given)
+    row = results.add(vault, q["id"], [q["topic"]], "mcq" if q["type"] == "mcq" else "calculation", 1 if correct else 0, 1,
+                      paper=f"template:{q['tid']}", module=q["module"], source=source,
+                      confidence=confidence if confidence in results.CONFIDENCE else "", seconds=seconds, recall=recall,
+                      check=check)
+    m = None
+    if not correct:
+        if q["type"] == "mcq":
+            ch = str(given).strip().upper()[:1]
+            mine = f"{ch}: {q['options'].get(ch, '')}" if ch in q.get("options", {}) else str(given or "(no answer)")
+            exp = f"{q['answer']}: {q['key']}"
+        else:
+            mine, exp = str(given or "(no answer)"), q["key"]
+        m = mistakes.add(vault, q["topic"], q["stem"][:400], mine, exp, "concept" if str(given).strip() else "recall",
+                         why=fb.get("diagnosis", ""), source=f"Flow ({mode})", module=q["module"], confidence=confidence,
+                         misconception=fb.get("misconception", ""))
+    if retest_of:
+        _retest(vault, retest_of, correct, confidence, q["id"], retest_session or asked, q["module"])
+    return {"row": row, "mistake": m, "feedback": fb}
