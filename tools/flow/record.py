@@ -37,7 +37,8 @@ MODES = {"learn": ("prompted", "check"), "testout": ("unprompted", "placement"),
          "worksheet": ("unprompted", "check"),   # a worksheet question, self-marked: source flow-worksheet
          "practice": ("unprompted", "check"), "practice-timed": ("unprompted", "check"),
          "practice-seen": ("prompted", "check"), "practice-timed-seen": ("prompted", "check"),
-         "practice-why": ("prompted", "check")}
+         "practice-why": ("prompted", "check"),
+         "parsons": ("prompted", "check")}   # Parsons: the ladder's middle rung, help not proof (flow-parsons = tutor)
 
 
 def how(mode: str, asked: bool) -> tuple[str, str, str]:
@@ -127,3 +128,25 @@ def template(vault: Path, q: dict, given, correct: bool, mode: str, asked: bool 
     if retest_of:
         _retest(vault, retest_of, correct, confidence, q["id"], retest_session or asked, q["module"])
     return {"row": row, "mistake": m, "feedback": fb}
+
+
+def parsons(vault: Path, c: dict, given: list, res: dict, asked: bool = False, confidence: str = "",
+            seconds: float | None = None, retest_of: str = "", retest_session: bool = False) -> dict:
+    """A Parsons answer (flow/parsons.py): results row (paper parsons:<file>, type code) as flow-parsons, and on a
+    miss a mistake named after the broken line used (if any)."""
+    source, recall, check = how("parsons", asked)
+    correct = bool(res.get("correct"))
+    row = results.add(vault, f"p-{c['id']}", [c["topic"]], "code", 1 if correct else 0, 1,
+                      paper=f"parsons:{c.get('file', '')}", module=c["module"], source=source,
+                      confidence=confidence if confidence in results.CONFIDENCE else "", seconds=seconds, recall=recall,
+                      check=check)
+    m = None
+    if not correct:
+        used = res.get("used_broken") or []
+        m = mistakes.add(vault, c["topic"], f"Parsons: put the lines of {c['fn']} in order"[:400],
+                         "\n".join(given)[:600], "\n".join(c["order"])[:600], "concept" if used else "procedure",
+                         why=res.get("why", "")[:400], source="Flow (parsons)", module=c["module"],
+                         confidence=confidence, misconception=(used[0]["misconception"].replace("_", "-") if used else ""))
+    if retest_of:
+        _retest(vault, retest_of, correct, confidence, f"p-{c['id']}", retest_session or asked, c["module"])
+    return {"row": row, "mistake": m}

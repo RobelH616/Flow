@@ -23,6 +23,7 @@ WEIGHTS = {
     "retry": 0.3,    # the same question again
     "card": 0.2,     # one flashcard: recall of a single fact
     "root": 0.5,     # a mistake elsewhere that was traced back to this topic
+    "scaffold": 0.0, # a scaffolded step (Parsons): kept on record, but mastery counts only from-scratch code and traces
 }
 CARD_SCORE = {"again": 0.0, "hard": 0.6, "good": 1.0, "easy": 1.0}
 
@@ -51,6 +52,8 @@ def kind_of(source: str, attempt: int = 1) -> str:
         return "retry"
     if s in ("mock", "paper"):
         return "exam"
+    if s.startswith("flow-parsons"):
+        return "scaffold"
     if s.startswith("flow-"):   # Flow: help just given (a check right after a teach card, or after opening Ask)
         return "tutor" if s in ("flow-learn", "flow-read", "flow-practice-why") or s.endswith(("-ask", "-seen")) else "drill"   # is tutor evidence; asked cold, drill (-seen: an item met before)
     if s.startswith(("drill", "bank", "diagnostic", "session", "algo", "trace")):

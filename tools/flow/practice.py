@@ -34,6 +34,7 @@ sys.path.insert(0, str(TOOLS))
 from learner import bank  # noqa: E402
 
 from . import answers, cards, ideas, record, templates  # noqa: E402
+from . import parsons as parsons_store
 
 STATE = "Progress/flow/practice.json"
 NO_REPEAT_DAYS = 7
@@ -277,6 +278,13 @@ def pool(vault: Path, module: str, topics: list[str], filt: str, st: dict) -> di
                 continue
             refs.append({"src": "tpl", "module": module, "topic": t, "tid": tid, "skill": m.META.get("skill", ""),
                          "key": "tpl:" + tid, "seen": False})
+        for c in parsons_store.for_topic(vault, module, t):
+            k = f"p:{module}:{c['id']}"
+            lp = last.get(k)
+            if _recent(st, k, now) or not _passes(filt, k, bool(lp), lp and not lp["correct"],
+                                                  (lp or {}).get("confidence", ""), marked, t in mdl_due):
+                continue
+            refs.append({"src": "parsons", "module": module, "topic": t, "pid": c["id"], "key": k, "seen": bool(lp)})
         if filt in ("unused", "all", "due"):
             for c in _typed_checks(vault, module, t):
                 if _recent(st, c["key"], now) or (filt == "unused" and c["key"] in last):
@@ -432,7 +440,7 @@ def _serve(card: dict, b: dict, ref: dict) -> dict:
         PENDING.pop(k, None)
     PENDING[cid] = card | {"ref": ref, "block": b["id"], "served": time.time()}
     head = {"i": b["i"], "n": b["n"] + len(b["inserted"]), "mode": b["mode"], "module": b["module"]}
-    shown = {k: v for k, v in cards.public(card).items() if k not in ("tq", "retest_of")}
+    shown = {k: v for k, v in cards.public(card).items() if k not in ("tq", "pq", "retest_of")}
     return shown | {"card_id": cid, "kind": "practice-q", "engine": "practice", "practice": head,
                                  "marked": ref.get("mark_key", ref["key"]) in set(load_marked_cache(b)),
                                  "note_href": _note_href(b["module"], card.get("topic", ""), card.get("idea", ""))}
@@ -475,6 +483,9 @@ def _card_for(vault: Path, ref: dict, st: dict, rng: random.Random) -> dict | No
         if q["type"] == "mcq":
             return {"type": "mcq", "topic": q["topic"], "public": templates.public(q), "tq": q, "label": "Computed"}
         return {"type": "maths", "prompt": q["stem"], "topic": q["topic"], "tq": q, "label": "Computed", "nomaths": True}
+    if src == "parsons":
+        c = parsons_store.get(vault, ref["module"], ref["pid"])
+        return c and (parsons_store.public(c) | {"topic": c["topic"], "pq": c, "label": "Parsons"})
     if src == "check":
         entry = ideas.topic_entry(vault, ref["module"], ref["topic"])
         idea = next((i for i in (entry or {}).get("ideas", []) if i["id"] == ref["idea"]), None)
@@ -606,7 +617,18 @@ def answer(vault: Path, card_id: str, given, seconds: float | None = None, confi
         mode += "-seen"
     retest_of = p.get("retest_of", "")
     retest_session = ref.get("src") == "retest" and ref.get("in_block", False)
-    if p.get("tq"):
+    if p.get("pq"):
+        c = p["pq"]
+        given_l = given if isinstance(given, list) else str(given or "").split("\n")
+        res = parsons_store.mark(c, given_l)
+        correct = bool(res["correct"])
+        rr = record.parsons(vault, c, given_l, res, asked, confidence, seconds, retest_of, retest_session)
+        used = res.get("used_broken") or []
+        fb = {"correct": correct, "score": 2 if correct else 0, "of": 2,
+              "expected": f"\n\n```{c['lang']}\n" + "\n".join(c["order"]) + "\n```",
+              "feedback": res["why"], "missing": "", "misconception": used[0]["misconception"].replace("_", "-") if used else "",
+              "mistake": (rr["mistake"] or {}).get("id", ""), "lang": c["lang"]}
+    elif p.get("tq"):
         q = p["tq"]
         correct = templates.mark(q, given)
         r = record.template(vault, q, given, correct, mode, asked, confidence, seconds, retest_of, retest_session)

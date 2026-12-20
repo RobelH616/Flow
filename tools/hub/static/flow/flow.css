@@ -397,3 +397,5 @@ body.fl-fullon { overflow: hidden; }
 .fl-pnotes .fl-pspan.hit { border-left-color: var(--f-accent); background: var(--f-raised); }
 .fl-pconf.fl-shake { animation: fl-shake .25s 2; }
 .fl-preview-list { display: grid; gap: 10px; margin-top: 10px; }
+.fl-parsons li.fl-pdiv { counter-increment: none; justify-content: center; border-style: dashed; background: transparent; color: var(--f-muted, #888); font-size: .85em; }
+.fl-parsons li.fl-pdiv::before { content: none; }

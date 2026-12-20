@@ -5110,6 +5110,13 @@ def api_flow_practice_stats():
     return jsonify(practice.stats(VAULT, request.args.get("module", ""), int(request.args.get("days") or 7)))
 
 
+@app.get("/api/flow/ladder")
+def api_flow_ladder():
+    """The programming ladder for one topic: traces -> Parsons -> from scratch (flow/ladder.py)."""
+    from flow import ladder
+    return jsonify(ladder.status(VAULT, request.args.get("module", ""), request.args.get("topic", "")))
+
+
 @app.post("/api/flow/practice/show-finished")
 def api_flow_practice_show_finished():
     from flow import practice

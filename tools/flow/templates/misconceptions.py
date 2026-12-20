@@ -327,3 +327,40 @@ def included_maxterm(terms: list[str], extra: str):
 def neg(x: str) -> str:
     """¬ in front of a literal, cancelling a double negation."""
     return x[1:] if x.startswith("¬") else "¬" + x
+
+
+# ---------------------------------------------------------------- code lines (Parsons broken lines, engines/parsons.py)
+@misconception
+def increment_direction(line: str):
+    return line.replace("++", "--", 1)
+
+
+@misconception
+def comparison_reversed(line: str):
+    return line.replace(" > ", " @@ ").replace(" < ", " > ").replace(" @@ ", " < ")
+
+
+@misconception
+def sign_slip(line: str):
+    return line.replace(" + ", " - ", 1)
+
+
+@misconception
+def fold_direction(line: str):
+    return line.replace("foldr", "@@").replace("foldl", "foldr").replace("@@", "foldl")
+
+
+@misconception
+def base_case_value(line: str):
+    return line.replace("= 0", "= 1", 1)
+
+
+@misconception
+def index_from_one(line: str):
+    return line.replace("[0]", "[1]", 1)
+
+
+@misconception
+def return_wrong_variable(line: str, other: str = "x"):
+    import re
+    return re.sub(r"return \w+;", f"return {other};", line, count=1)
