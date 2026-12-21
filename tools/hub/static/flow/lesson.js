@@ -203,11 +203,12 @@ function mount({ module, topic, idea = "", scene: startScene = null, only = fals
   window.addEventListener("resize", refit);
 
   // ------------------------------------------------ captions + voice
-  function caption(text, source, made) {
+  function caption(text, source, made, tag = "") {
     L.cap = sentencesOf(text); L.capI = -1;
     $(".fl-lcap").innerHTML = L.cap.map((s, i) => `<span data-s="${i}">${inline(s)}</span>`).join(" ");
     const s = source;
-    $(".fl-lsrc").innerHTML = !s ? "" : made === "note" || s.file === L.lesson.note
+    $(".fl-lsrc").innerHTML = !s ? (tag === "generated" ? `<span class="fl-tagline" title="Not quoted from your lecture files: an example or explanation the lesson made up">[generated]</span>` : "")
+      : made === "note" || s.file === L.lesson.note
       ? `<span class="fl-tagline">[from your note]</span>`
       : `<span class="fl-tagline">[course${s.verified ? " ✓" : ""}: ${esc(s.file)}${s.page ? ` p.${s.page}` : ""}]</span>`;
     highlight(0);
@@ -269,7 +270,7 @@ function mount({ module, topic, idea = "", scene: startScene = null, only = fals
   }
   function act(a, at, animate = true) {
     const seq = `${at.scene}.${at.index}`;
-    if (a.type === "speech") { caption(a.text, a.source, L.lesson.made_by); if (L.voice && synth) { speak(at.again ? L.sentence : 0); return "hold"; } return; }
+    if (a.type === "speech") { caption(a.text, a.source, L.lesson.made_by, a.tag); if (L.voice && synth) { speak(at.again ? L.sentence : 0); return "hold"; } return; }
     if (a.type === "spotlight") { scrollTo(a.element); setTimeout(() => showSpot(a.element, a.dim, animate), reduced() ? 0 : 250); return; }
     if (a.type === "laser") { const t = a.element || { xy: [a.x, a.y] }; scrollTo(t); setTimeout(() => showLaser(t, animate), reduced() ? 0 : 250); return; }
     if (a.type.startsWith("wb_") && spotTarget && animate) hideSpot();   // focus moves to what's being drawn
@@ -277,7 +278,8 @@ function mount({ module, topic, idea = "", scene: startScene = null, only = fals
     if (a.type.startsWith("wb_")) {
       if (items.querySelector(`[data-seq="${seq}"]`)) return;
       const d = boardItem(a, seq); items.appendChild(d);
-      if (a.source) d.insertAdjacentHTML("beforeend", `<span class="fl-tagline">[course${a.source.verified ? " ✓" : ""}: ${esc(a.source.file)}${a.source.page ? ` p.${a.source.page}` : ""}]</span>`);
+      if (a.source) d.insertAdjacentHTML("beforeend", `<span class="fl-tagline">${a.source.file === L.lesson.note ? "[from your note]" : `[course${a.source.verified ? " ✓" : ""}: ${esc(a.source.file)}${a.source.page ? ` p.${a.source.page}` : ""}]`}</span>`);
+      else if (a.tag === "generated") d.insertAdjacentHTML("beforeend", `<span class="fl-tagline">[generated]</span>`);
       if (animate && !reduced()) motion(d, [{ opacity: 0, transform: "translateY(6px)" }, { opacity: 1, transform: "none" }], { duration: 420, easing: chromeEase() });
       d.scrollIntoView({ block: "nearest" });
       requestAnimationFrame(refit);   // the board moved: keep the laser / spotlight on their items
@@ -308,7 +310,7 @@ function mount({ module, topic, idea = "", scene: startScene = null, only = fals
   const playLabel = (m, why) => { $(".fl-lplay").textContent = m === "playing" ? "Pause" : why === "ended" ? "Replay" : "Play"; root.dataset.mode = m; };
   function close() {
     if (L.closed) return;
-    L.closed = true; hush(); cancelAnimationFrame(L.raf); L.engine?.stop();
+    L.closed = true; hush(); cancelAnimationFrame(L.raf); clearTimeout(L.poll); L.engine?.stop();
     window.removeEventListener("keydown", keys, true); window.removeEventListener("resize", refit);
     root.remove(); if (current === api) current = null;
     onClose?.();
@@ -390,6 +392,32 @@ function mount({ module, topic, idea = "", scene: startScene = null, only = fals
   }
   async function closeWb() { $(".fl-lwb").hidden = true; await wb?.destroy?.(); wb = null; $(".fl-lwbhost").innerHTML = ""; }
 
+  // ------------------------------------------------ Make a lesson (AI): grounded in the lecture pages, quote-checked
+  function makeButton(job) {
+    const close_ = $('.fl-lhead [data-l="close"]');
+    let b = $(".fl-lmake");
+    if (!b) { close_.insertAdjacentHTML("beforebegin", `<span class="fl-lmake"></span>`); b = $(".fl-lmake"); }
+    const st = job.status || "none";
+    if (st === "making") {
+      b.innerHTML = `<span class="fl-pulse fl-hint">making the lesson… (about a minute a scene)</span>`;
+      clearTimeout(L.poll);
+      L.poll = setTimeout(async () => {
+        if (L.closed) return;
+        const j = await window.api(`/api/flow/lesson/status?module=${encodeURIComponent(module)}&topic=${encodeURIComponent(topic)}`).catch(() => ({}));
+        if (j.status === "ready") { b.innerHTML = `<button class="fl-btn primary" data-l="reload">Lesson ready: play it</button>`; b.querySelector("button").onclick = () => { const n = L.engine?.scene || 0; close(); openLesson({ module, topic, scene: n }); }; }
+        else makeButton(j);
+      }, 5000);
+      return;
+    }
+    const why = st === "refused" || st === "error" ? `<span class="fl-hint" title="${esc(job.error || "")}">${esc((job.error || "").slice(0, 90))}</span>` : "";
+    b.innerHTML = `${why}<button class="fl-btn" data-l="make" title="Write a narrated lesson with board work from your lecture pages (Sonnet, about 1 + one call a scene; every quote is checked word for word)">Make a lesson (AI)</button>`;
+    b.querySelector("button").onclick = async () => {
+      b.innerHTML = `<span class="fl-pulse fl-hint">starting…</span>`;
+      const r = await window.api("/api/flow/lesson/build", { module, topic }).catch((e) => ({ status: "error", error: String(e.message || e) }));
+      makeButton(r);
+    };
+  }
+
   // ------------------------------------------------ load
   const api = { close, get engine() { return L.engine; }, root };
   (async () => {
@@ -400,6 +428,7 @@ function mount({ module, topic, idea = "", scene: startScene = null, only = fals
     L.lesson = les;
     $(".fl-lmade").dataset.made = les.made_by;
     $('.fl-lhead [data-l="close"]').insertAdjacentHTML("beforebegin", `<span class="fl-hint fl-lby">${les.made_by === "ai" ? "lesson" : "walkthrough of your note"}</span>`);
+    if (les.made_by === "note" && les.can_make !== false) makeButton(les.job || {});
     noteEl.innerHTML = (les.blocks || []).map((b) => `<div class="fl-lblock" data-el="${esc(b.id)}"></div>`).join("");
     (les.blocks || []).forEach((b) => { const el = noteEl.querySelector(`[data-el="${CSS.escape(b.id)}"]`); window.renderMd?.(b.md, el); sanitize(el); });
     $(".fl-lrail").innerHTML = les.scenes.map((s, i) => `<button data-n="${i}" title="${esc(s.title || "")}"><i>${i + 1}</i><span>${esc((s.title || s.kind).slice(0, 38))}</span></button>`).join("");

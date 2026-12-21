@@ -82,6 +82,7 @@ export function createTracks(root, shell) {
   async function act(t, a, how) {
     try {
       if (a.href) { location.hash = a.href; return; }
+      if (a.lesson) { window.flowLesson?.open(a.lesson); return; }
       if (a.url && !a.site) { window.open(a.url, "_blank", "noopener"); return; }
       if (a.practice) { shell.practice(a.practice); return; }
       if (a.site) {   // a coding-site problem: the workspace first (Copy & open needs its code)

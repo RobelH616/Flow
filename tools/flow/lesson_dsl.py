@@ -181,6 +181,8 @@ def clean_action(a, errs: list, where: str) -> dict | None:
     src = _source(a.get("source"), e)
     if src:
         out["source"] = src
+    elif a.get("tag") == "generated":   # made up by the model (an example) or a quote that failed the check
+        out["tag"] = "generated"
     if e:
         errs.extend(f"{where}: {x}" for x in e)
         return None
@@ -215,11 +217,15 @@ def validate(obj) -> tuple[dict, list[str]]:
                  "actions": []}
         if s.get("idea"):
             scene["idea"] = re.sub(r"[^A-Za-z0-9_-]", "", str(s["idea"]))[:20]
+        if isinstance(s.get("ideas"), list):
+            scene["ideas"] = [re.sub(r"[^A-Za-z0-9_-]", "", str(x))[:20] for x in s["ideas"][:6]]
         if s.get("generated") is True:
             scene["generated"] = True
         page = s.get("page")
         if isinstance(page, dict) and page.get("file"):
             scene["page"] = {"file": str(page["file"])[:300], "page": int(_num(page.get("page"), 1, 5000, 1))}
+            if page.get("path") and not str(page["path"]).startswith(("/", "\\")) and ".." not in str(page["path"]):
+                scene["page"]["path"] = str(page["path"])[:300]
         if target == "pdf_page" and "page" not in scene:
             errs.append(f"{where}: a pdf_page scene needs page {{file, page}}; shown on the board instead")
             scene["target"] = "board"
@@ -426,6 +432,9 @@ def for_topic(vault: Path, module: str, topic: str) -> dict | None:
     """What "Watch it" plays: the stored AI lesson if it's current, else the free note walkthrough. Includes the
     note's blocks so the player can show and spotlight them."""
     from flow import ideas as ideas_mod
+    if module == "Library":   # a book lesson (Tracks): no note, no walkthrough
+        les = load(vault, module, topic)
+        return les | {"blocks": []} if les else None
     entry = ideas_mod.topic_entry(vault, module, topic)
     if not entry:
         return None

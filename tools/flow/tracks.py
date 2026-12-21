@@ -241,6 +241,12 @@ def actions(vault: Path, t: dict, u: dict) -> list[dict]:
     out = []
     if t["kind"] == "book":
         out.append({"label": f"Read pp. {u['from']}-{u['to']}", "href": f"#/read?file={quote(t['source'])}&page={u['from']}"})
+        from flow import lesson_dsl
+        lt = f"{t['source']}#{u['from']}-{u['to']}"
+        if lesson_dsl.load(vault, "Library", lt):
+            out.append({"label": "Watch it (lesson)", "lesson": {"module": "Library", "topic": lt}})
+        else:
+            out.append({"label": "Make a lesson (AI)", "api": "/api/tracks/lesson", "body": {"track": t["id"], "unit": u["id"]}})
         out.append({"label": "Done with this part", "api": "/api/tracks/tick", "body": {"track": t["id"], "unit": u["id"]}})
     elif t["kind"] == "exercism":
         out.append({"label": "Get it (Exercism CLI)", "api": "/api/tracks/exercism/get", "body": {"track": t["id"], "unit": u["id"]}})
@@ -257,6 +263,29 @@ def actions(vault: Path, t: dict, u: dict) -> list[dict]:
         out.append({"label": "Practice the course topics", "practice": {"module": topics[0]["module"], "scope": "all", "n": 10,
                                                                          "filter": "all", "topics": [x["topic"] for x in topics if x["module"] == topics[0]["module"]]}})
     return out
+
+
+def make_lesson(vault: Path, track: str, unit: str) -> dict:
+    """Start a lesson over a book unit's pages (flow/lesson_gen.build_book) in the background."""
+    import threading
+    from flow import lesson_gen
+    t = next((x for x in load(vault)["tracks"] if x["id"] == track), None)
+    if not t or t["kind"] != "book":
+        raise ValueError("Lessons are made for book tracks only.")
+    u = next((x for x in t.get("units", []) if x["id"] == unit), None)
+    if not u:
+        raise ValueError("No such part of the book.")
+    from flow import spend
+    if not spend.prefetch_ok(vault):
+        raise ValueError("Today's AI budget is nearly used (80%+): lessons wait until tomorrow.")
+
+    def run():
+        try:
+            lesson_gen.build_book(vault, t["source"], u["title"], int(u["from"]), int(min(u["to"], u["from"] + lesson_gen.MAX_PAGES - 1)))
+        except Exception as e:   # noqa: BLE001
+            lesson_gen._log(vault, {"module": "Library", "topic": t["source"], "error": str(e)[:300]})
+    threading.Thread(target=run, daemon=True).start()
+    return {"message": "Making the lesson (about a minute): Watch it appears on this part when it's ready."}
 
 
 # ---------------------------------------------------------------- Exercism (official CLI only)

@@ -5127,10 +5127,28 @@ def api_flow_lesson():
     """What Watch it plays for a topic: its current AI lesson, else the note walkthrough; with the note's blocks."""
     from flow import lesson_dsl
     a = request.args
+    from flow import lesson_gen
     out = lesson_dsl.for_topic(VAULT, a.get("module", ""), a.get("topic", ""))
     if not out:
         return jsonify({"error": "No lesson for that topic (is it a topic of this module?)."}), 404
-    return jsonify(out)
+    from flow import practice
+    return jsonify(out | {"job": lesson_gen.status(VAULT, a.get("module", ""), a.get("topic", "")),
+                          "can_make": practice.FINISHED_DEFAULT.get(a.get("module", "")) != "all" and a.get("module") != "Library"})
+
+
+@app.post("/api/flow/lesson/build")
+def api_flow_lesson_build():
+    """Make the topic's AI lesson (grounded, quote-checked) in the background; the next topic follows if the budget allows."""
+    from flow import lesson_gen
+    b = _pb()
+    return jsonify(lesson_gen.build_async(VAULT, str(b.get("module", "")), str(b.get("topic", ""))))
+
+
+@app.get("/api/flow/lesson/status")
+def api_flow_lesson_status():
+    from flow import lesson_gen
+    a = request.args
+    return jsonify(lesson_gen.status(VAULT, a.get("module", ""), a.get("topic", "")))
 
 
 @app.post("/api/flow/practice/next")
@@ -5299,6 +5317,14 @@ def api_tracks_tick():
     from flow import tracks
     b = _pb()
     return _tracks_call(lambda: tracks.tick(VAULT, str(b.get("track", "")), str(b.get("unit", "")), b.get("on", True) is not False))
+
+
+@app.post("/api/tracks/lesson")
+def api_tracks_lesson():
+    """A book unit's lesson (Library pages), made in the background."""
+    from flow import tracks
+    b = _pb()
+    return _tracks_call(lambda: tracks.make_lesson(VAULT, str(b.get("track", "")), str(b.get("unit", ""))))
 
 
 @app.post("/api/tracks/session")

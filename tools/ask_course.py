@@ -281,6 +281,19 @@ def answer_many(module: str, qs: list[str], backend: str = "local") -> int:
     return max(code for code, _ in done)
 
 
+def verify_quotes(items: list[dict], text_of=None) -> list[bool]:
+    """A batch of quotes checked word for word, exactly like a single check's citations (same normalising, at least
+    12 letters): each item {quote, path, page} or {quote, text} (text = the page or note it must be on). No AI call.
+    Used by lesson generation (flow/lesson_gen.py) for every quote of a lesson at once."""
+    text_of = text_of or course_index.page_text
+    out = []
+    for it in items:
+        q = squash(re.sub(r"\s+", " ", str(it.get("quote", ""))))
+        page = it["text"] if "text" in it else text_of(it.get("path", ""), int(it.get("page") or 0))
+        out.append(len(q) >= 12 and q in squash(page or ""))
+    return out
+
+
 def verify_pending() -> None:
     if not PENDING.exists():
         return
@@ -302,9 +315,17 @@ if __name__ == "__main__":
     ap.add_argument("--module", default="")
     ap.add_argument("--backend", choices=["local", "nlm"], default=os.environ.get("STUDY_FACT_BACKEND", "local"))
     ap.add_argument("--verify-pending", action="store_true")
+    ap.add_argument("--quotes", metavar="FILE.json",
+                    help="check a batch of quotes word for word: a JSON list of {quote, path, page}; prints one line each")
     ap.add_argument("--many", action="append", metavar="QUESTION",
                     help='check several questions in one call, in parallel (repeat --many "..." for each)')
     a = ap.parse_args()
+    if a.quotes:
+        its = json.loads(Path(a.quotes).read_text(encoding="utf-8"))
+        res = verify_quotes(its)
+        for it, ok in zip(its, res):
+            print(f"{'OK  ' if ok else 'MISS'} {it.get('path', '')} p.{it.get('page', '')}: {str(it.get('quote', ''))[:80]}")
+        sys.exit(0 if all(res) else 1)
     if a.verify_pending:
         verify_pending()
     elif a.many:
