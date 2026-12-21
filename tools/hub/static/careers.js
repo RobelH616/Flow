@@ -35,11 +35,33 @@ async function pageCareers() {
   const tab = qs().get("tab") || store.get("careers-tab", "interview");
   store.set("careers-tab", tab);
   view.innerHTML = `<div class="head page-head"><div><div class="eyebrow">Spring weeks, internships, graduate schemes</div><h1>Careers practice</h1></div>
-      <div class="seg">${[["interview", "Video interview"], ["tests", "Online tests"]].map(([k, n]) => `<button data-ct="${k}" class="${k === tab ? "on" : ""}">${n}</button>`).join("")}</div></div>
+      <div class="seg">${[["interview", "Video interview"], ["tests", "Online tests"], ["cv", "Tailored CV"]].map(([k, n]) => `<button data-ct="${k}" class="${k === tab ? "on" : ""}">${n}</button>`).join("")}</div></div>
     <div id="car-body"></div>`;
   $$("[data-ct]").forEach((b) => (b.onclick = () => { location.hash = `#/careers?tab=${b.dataset.ct}`; }));
   if (tab === "tests") return careersTests($("#car-body"));
+  if (tab === "cv") return careersCV($("#car-body"));
   return careersInterview($("#car-body"));
+}
+
+// ---------------------------------------------------------------- tailored CV (tools/cv.py): only from the evidence bank
+async function careersCV(box) {
+  const s = await api("/api/cv");
+  const job = s.job || {};
+  box.innerHTML = `<div class="cols"><div class="card"><h2>A CV for one role</h2>
+      <p class="small muted" style="margin-top:-4px">Built only from what your vault records you did (${s.evidence} records: papers, lectures, reading, projects, solved problems, skills evidence) and your own <a href="#/note?path=${encodeURIComponent(s.profile)}">CV profile</a>. Nothing is invented or inflated: any line its evidence doesn't back is left out and listed at the end.</p>
+      ${s.profile_filled ? "" : `<p class="small" style="color:var(--warn)">Your CV profile is empty: add your name, contact, education and experience there first (the CV copies them exactly).</p>`}
+      <textarea id="cv-role" rows="7" placeholder="Paste the job advert, or describe the role (e.g. 'Software engineering spring week at a bank')" style="width:100%"></textarea>
+      <div class="composer" style="margin-top:8px"><input id="cv-title" placeholder="Short title, e.g. SWE intern at Firm" style="flex:1;min-width:0"><button class="primary" id="cv-go" ${job.running ? "disabled" : ""}>${job.running ? "Making it…" : "Make the CV"}</button></div>
+      ${job.error ? `<p class="small" style="color:var(--warn)">${esc(job.error)}</p>` : ""}
+      ${job.path ? `<p class="small">Made: <a href="#/note?path=${encodeURIComponent(job.path)}">${esc(job.path.split("/").pop())}</a> · ${job.bullets} lines${job.dropped ? `, ${job.dropped} left out (no evidence)` : ""}</p>` : ""}</div>
+    <div class="card"><h2>Your CVs</h2>${s.cvs.length ? `<ul class="list small">${s.cvs.map((c) => `<li><a href="#/note?path=${encodeURIComponent(c.path)}">${esc(c.name)}</a></li>`).join("")}</ul>` : '<p class="small muted" style="margin:0">None yet.</p>'}</div></div>`;
+  $("#cv-go").onclick = async () => {
+    const r = await api("/api/cv/make", { role: $("#cv-role").value, title: $("#cv-title").value });
+    if (r.error) return toast(r.error, 5000);
+    toast("Making it: about a minute.", 4000);
+    careersCV(box);
+  };
+  if (job.running) setTimeout(() => { if (location.hash.includes("careers")) careersCV(box); }, 5000);
 }
 
 // ---------------------------------------------------------------- video interview

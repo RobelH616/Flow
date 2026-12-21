@@ -3800,6 +3800,39 @@ def api_careers_oa():
     return jsonify({"job": start_job(f"{careers.TEST_KINDS[kind]} test", prompt, kind="careers", context="careers"), "path": path})
 
 
+_CV_JOB: dict = {}
+
+
+@app.get("/api/cv")
+def api_cv():
+    """Tailored CVs made so far, whether the student's CV profile is filled in, and a CV being made."""
+    import cv
+    prof = cv.profile_sections(cv.profile(VAULT))
+    return jsonify({"cvs": cv.listing(VAULT), "profile": cv.PROFILE.as_posix(), "profile_filled": bool(prof.get("Name")),
+                    "evidence": len(cv.evidence(VAULT)), "job": _CV_JOB.get("state")})
+
+
+@app.post("/api/cv/make")
+def api_cv_make():
+    """A CV tailored to the role, from the evidence bank only (tools/cv.py: one Opus call, then the no-invention gate)."""
+    import cv
+    b = _pb()
+    role, title = str(b.get("role", "")).strip(), str(b.get("title", "")).strip()
+    if not role:
+        return jsonify({"error": "Paste the job advert or describe the role first."})
+    if _CV_JOB.get("state", {}).get("running"):
+        return jsonify({"error": "A CV is already being made."})
+
+    def work():
+        try:
+            _CV_JOB["state"] = {"running": False, **cv.make(VAULT, role, title)}
+        except Exception as e:
+            _CV_JOB["state"] = {"running": False, "error": str(e)[:300]}
+    _CV_JOB["state"] = {"running": True}
+    threading.Thread(target=work, daemon=True, name="cv").start()
+    return jsonify({"started": True})
+
+
 @app.get("/api/careers/tests")
 def api_careers_tests():
     return jsonify(careers.tests(VAULT))
