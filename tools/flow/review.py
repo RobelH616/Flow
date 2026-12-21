@@ -101,7 +101,21 @@ def build(vault: Path, module: str = "*", limit: int = LIMIT) -> list[dict]:
                            if r["topic"] in fin.get(m, set())])
     except Exception:
         pass
-    return _interleave(groups)[:limit]
+    items = _interleave(groups)[:limit]
+    try:   # confusable topics (concept notes' `confusable_with:`) placed next to each other
+        pairs = loop.confusables(vault)
+        if pairs:
+            items = loop.pair_confusables(items, pairs, _topic_of)
+    except Exception:
+        pass
+    return items
+
+
+def _topic_of(it: dict) -> str:
+    k = it.get("kind")
+    return {"card": lambda: it["card"].get("concept", ""), "idea": lambda: it["idea"].get("topic", ""),
+            "relearn": lambda: it["relearn"].get("topic", ""), "mistake": lambda: it["mistake"].get("concept", ""),
+            "retest": lambda: it.get("topic", "")}.get(k, lambda: "")()
 
 
 def start(vault: Path, module: str = "*") -> dict:
