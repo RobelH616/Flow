@@ -67,7 +67,7 @@ with sync_playwright() as p:
         errors.clear()
         pg.goto(f"{B}/#/{path}")
         pg.wait_for_timeout(2500)
-        known = set(pg.evaluate("() => Object.keys(routes)"))
+        known = set(pg.evaluate("() => Object.keys(routes)")) | {"flow"}   # the router mounts Flow itself (not in routes)
         crash = pg.evaluate("() => { const b = document.querySelector('#view b'); return b && b.textContent === 'Something went wrong.' ? (document.querySelector('#view pre') || {}).textContent || '?' : '' }")
         if crash:   # the page's own error card (route() catches the exception, so it never reaches pageerror)
             dead.append((path, "", f"page crashed: {crash[:160]}"))
@@ -76,7 +76,7 @@ with sync_playwright() as p:
                 continue
             h = el["href"]
             if el["tag"] == "A" and h and h not in ("#", "") and not h.startswith("javascript"):
-                if h.startswith("#/") and h[2:].split("?")[0] not in known:
+                if h.startswith("#/") and h[2:].split("?")[0].removeprefix("legacy/") not in known:
                     dead.append((path, el["text"], f"link to unknown page {h}"))
                 continue
             if el["type"] == "submit" and el["inForm"]:
