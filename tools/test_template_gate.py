@@ -59,7 +59,8 @@ def test_offline_passes_good_and_names_the_flaw_in_bad(tmp_path, monkeypatch):
     v = setup(tmp_path, monkeypatch)
     assert gate.offline(v, "unit/topic_a/good") == []
     bad = gate.offline(v, "unit/topic_a/bad")
-    assert any(x in b for b in bad for x in ("key is not exactly one option", "named misconception", "two options are the same"))
+    assert any(x in b for b in bad for x in ("key is not exactly one option", "named misconception", "two options are the same",
+                                                          "options (needs 4"))
 
 
 def test_not_live_without_ai_checks_then_live_with_them(tmp_path, monkeypatch):

@@ -589,6 +589,14 @@ def main():
                        text=True, encoding="utf-8", errors="replace", cwd=VAULT, timeout=900)
     for line in r.stdout.strip().splitlines()[:12]:
         say("  " + line)
+    # §Phase 4: each new lecture of a current unit made practice-ready (packs, verified bank questions, templates,
+    # worksheets, lecturer papers kept for mocks, next lecture's Prime) within the daily AI cap; the rest waits
+    if "--ai" in sys.argv or (VAULT / ".hub" / "pipeline-auto").exists():
+        say("Getting new lectures practice-ready…")
+        r = subprocess.run(["uv", "run", "-q", str(VAULT / "tools" / "flow" / "pipeline.py")], capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", cwd=VAULT, timeout=6 * 3600)
+        for line in [x for x in r.stdout.strip().splitlines() if not x.startswith("    ")][-20:]:
+            say("  " + line)
     state["baseline_done"] = True
     state["last_run"] = f"{dt.datetime.now():%Y-%m-%d %H:%M}"
     state["added"] = state["added"][-300:]

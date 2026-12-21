@@ -243,6 +243,20 @@ def _typed_checks(vault: Path, module: str, topic: str) -> list[dict]:
     return [dict(r) for r in out]
 
 
+def _worksheet_map(vault: Path, module: str) -> dict:
+    """Worksheet questions mapped to ideas by the per-lecture pipeline (.hub/flow/worksheets/<module>.json)."""
+    try:
+        return json.loads((vault / ".hub" / "flow" / "worksheets" / f"{module}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _worksheet_refs(vault: Path, module: str, topic: str) -> list[dict]:
+    return [{"src": "ws", "module": module, "topic": topic, "sheet": sid, "n": q["n"], "idea": q.get("idea", ""),
+             "key": f"w:{module}:{sid}:{q['n']}"}
+            for sid, sh in _worksheet_map(vault, module).items() for q in sh.get("questions", []) if q.get("topic") == topic]
+
+
 def pool(vault: Path, module: str, topics: list[str], filt: str, st: dict) -> dict[str, list[dict]]:
     """{topic: [item refs]} that pass the filter and the 7-day rule. Templates are refs without a seed (a fresh one
     is drawn when served), so they're always 'unused'."""
@@ -256,7 +270,7 @@ def pool(vault: Path, module: str, topics: list[str], filt: str, st: dict) -> di
     for t in topics:
         refs = []
         for i in items:
-            if t not in i.get("concepts", []):
+            if t not in i.get("concepts", []) or i.get("reserved"):   # reserved: kept unseen for a mock
                 continue
             k = f"b:{module}:{i['id']}"
             if _recent(st, k, now):
@@ -278,6 +292,12 @@ def pool(vault: Path, module: str, topics: list[str], filt: str, st: dict) -> di
                 continue
             refs.append({"src": "tpl", "module": module, "topic": t, "tid": tid, "skill": m.META.get("skill", ""),
                          "key": "tpl:" + tid, "seen": False})
+        for w in _worksheet_refs(vault, module, t):
+            lp = last.get(w["key"])
+            if _recent(st, w["key"], now) or not _passes(filt, w["key"], bool(lp), lp and not lp["correct"],
+                                                         (lp or {}).get("confidence", ""), marked, t in mdl_due):
+                continue
+            refs.append(w | {"seen": bool(lp)})
         for c in parsons_store.for_topic(vault, module, t):
             k = f"p:{module}:{c['id']}"
             lp = last.get(k)
@@ -523,6 +543,15 @@ def _card_for(vault: Path, ref: dict, st: dict, rng: random.Random) -> dict | No
             b["written"] = b.get("written", 0) + 1
         return c | {"idea": ref["idea"], "topic": ref["topic"], "label": LOOP_LABEL.get(ref.get("loop_kind", ""), "Check"),
                     "notes_first": bool(ref.get("notes_first"))}
+    if src == "ws":
+        from . import worksheets
+        sh = _worksheet_map(vault, ref["module"]).get(ref["sheet"])
+        q = next((x for x in worksheets.questions(vault, sh) if x["n"] == ref["n"]), None) if sh else None
+        if not q:
+            return None
+        return {"type": "worksheet", "prompt": f"**{sh['name']}, question {q['n']}**\n\n{q['text']}", "solution": q["solution"],
+                "topic": ref["topic"], "idea": ref.get("idea", ""), "label": "Worksheet", "stars": q.get("stars", 0),
+                "has_solution": bool(q["solution"].strip())}
     if src == "parsons":
         c = parsons_store.get(vault, ref["module"], ref["pid"])
         return c and (parsons_store.public(c) | {"topic": c["topic"], "pq": c, "label": "Parsons"})
@@ -606,7 +635,7 @@ def next_card(vault: Path, rng: random.Random | None = None) -> dict:
                 return out
             card = _card_for(vault, ref, st, rng)
             tries += 1
-            if card and (card["type"] == "mcq" or card.get("tq") or cards.answerable(card)):
+            if card and (card["type"] in ("mcq", "worksheet", "parsons") or card.get("tq") or cards.answerable(card)):
                 break
             due = None
             if tries > 60:
@@ -667,7 +696,21 @@ def answer(vault: Path, card_id: str, given, seconds: float | None = None, confi
     prime = b.get("kind") == "prime"   # placement: no mistakes, no retests
     retest_of = p.get("retest_of", "")
     retest_session = ref.get("src") == "retest" and ref.get("in_block", False)
-    if p.get("pq"):
+    if p["type"] == "worksheet":   # self-marked after Show answer: right 2, partly 1, wrong 0
+        self_ = (given or {}).get("self", "") if isinstance(given, dict) else str(given or "")
+        sc = {"right": 2, "partial": 1, "wrong": 0}.get(self_)
+        if sc is None or not p.get("revealed"):
+            with _lock:
+                p["answered"] = False
+            return {"error": "Show the answer, then mark yourself: right, partly or wrong.", "need": "self"}
+        g = {"score": sc, "of": 2, "feedback": "", "missing": "", "misconception": ""}
+        rr = record.written(vault, b["module"], p | {"type": "whiteboard"}, "(worksheet, self-marked)", g, "worksheet",
+                            asked, confidence, seconds, retest_of, retest_session=retest_session, self_marked=True,
+                            add_mistake=not prime)
+        correct = sc == 2
+        fb = {"correct": correct, "score": sc, "of": 2, "expected": "", "feedback": "Self-marked.",
+              "mistake": (rr["mistake"] or {}).get("id", "")}
+    elif p.get("pq"):
         c = p["pq"]
         given_l = given if isinstance(given, list) else str(given or "").split("\n")
         res = parsons_store.mark(c, given_l)
@@ -747,6 +790,17 @@ def answer(vault: Path, card_id: str, given, seconds: float | None = None, confi
     if timed:
         return {"feedback": {"held": True, "correct": None}, "next": next_card(vault, rng)}
     return {"feedback": fb, "next": next_card(vault, rng)}
+
+
+def reveal(vault: Path, card_id: str, confidence: str) -> dict:
+    """A worksheet question's solution, after the confidence tap (then the student marks themself)."""
+    p = PENDING.get(card_id)
+    if not p or p.get("type") != "worksheet":
+        return {"error": "No worksheet question here."}
+    if confidence not in ("sure", "unsure", "guess"):
+        return {"error": "Tap how sure you are first (sure / unsure / guess).", "need": "confidence"}
+    p["revealed"] = True
+    return {"solution": p.get("solution") or "(This worksheet has no solutions file yet: compare with the lecture note.)"}
 
 
 def _flashcards_due(vault: Path, module: str, topic: str):

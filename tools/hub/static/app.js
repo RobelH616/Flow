@@ -692,6 +692,7 @@ async function drawMaterial(el) {
       <div class="small">
         ${m.problem ? `<p class="mat-bad" style="margin:4px 0">${esc(m.problem.replace(/^[^:]+: /, "").replace(/,? ?(so )?double-click 'Download Uni Files\.bat'[^.]*\.?/i, "."))}</p>${m.status === "signin" && s.can_sign_in && ON_PC ? `<button class="small" data-signin>Sign in again</button>` : ""}` : ""}
         <div class="faint">From: ${m.url ? `<a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.source)}</a>` : esc(m.source)} · newest lecture: ${esc(m.newest || "none")}</div>
+        ${(m.ready || []).map((r) => `<div class="${r.notice ? "mat-ok" : "faint"}">${r.notice ? `${icon("check", 12)} ${esc(r.notice)}` : `${esc(r.lecture)}: getting practice ready${r.waiting ? ` (${esc(r.waiting.split(":").slice(0, 2).join(":"))})` : ""}`}</div>`).join("")}
         ${m.held ? `<div class="faint">${m.held} file${m.held === 1 ? "" : "s"} from later weeks waiting${m.held_next.length ? ` (next: ${m.held_next.map(esc).join(", ")})` : ""}</div>` : ""}
         ${m.recent.length ? `<ul class="list small" style="margin-top:6px">${m.recent.map((a) => `<li><span>${esc(a.file)}${a.updated ? "" : ' <span class="tag">new</span>'}</span><span class="faint">${esc(a.date.slice(5, 10))}</span></li>`).join("")}</ul>` : ""}
       </div></details>`).join("")}`;

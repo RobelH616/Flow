@@ -138,7 +138,13 @@ def variant(tid: str, seed: int) -> dict:
          "explain": m.explain(p, None), "params": p}
     if q["type"] == "mcq":
         wrong = m.distractors(p)
-        picked = list(wrong.items())[:3]
+        picked, seen = [], {norm(key)}   # the first 3 that differ from the key and from each other (spares allowed)
+        for slug_, text in wrong.items():
+            if text is not None and norm(str(text)) not in seen:
+                picked.append((slug_, text))
+                seen.add(norm(str(text)))
+            if len(picked) == 3:
+                break
         opts = [(key, "")] + [(str(v), slug_) for slug_, v in picked]
         order = _rng(tid, seed + 7919).sample(range(len(opts)), len(opts))
         q["options"], q["misconceptions"], q["why_wrong"] = {}, {}, {}

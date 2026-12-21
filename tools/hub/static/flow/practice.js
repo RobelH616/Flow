@@ -153,17 +153,53 @@ export function createPractice(root, shell) {
     const el = root.querySelector(".fl-card");
     wireHead(el, c);
     el.querySelectorAll("[data-c]").forEach((b) => (b.onclick = () => setConf(b.dataset.c)));
-    const W = await widgetFor(c.type);
+    const W = await widgetFor(c.type === "worksheet" ? "whiteboard" : c.type);
     if (Q.card !== c) return;
     Q.widget = W.mount(el.querySelector(".fl-w"), c, { renderMd, module: c.practice?.module, submit, changed: () => {}, draft: "", saveDraft: () => {} });
     el.querySelector('[data-go="submit"]').onclick = submit;
     Q.enter = submit;
-    if (c.notes_first) openNotes(c.practice?.module, c.topic, c.idea);   // close-out: the note first while the idea is new
+    if (c.notes_first) openNotes(c.practice?.module, c.topic, c.idea);
+    if (c.type === "worksheet") wireWorksheet(el, c);   // close-out: the note first while the idea is new
     Q.widget.focus();
   }
   function setConf(x) {
     Q.conf = x;
     root.querySelectorAll("[data-c]").forEach((b) => b.classList.toggle("on", b.dataset.c === x));
+  }
+  // a worksheet question: work it on the whiteboard, tap how sure you are, Show answer, then mark yourself (1 / 2 / 3)
+  function wireWorksheet(el, c) {
+    renderMd(c.prompt || "", el.querySelector(".fl-w").insertAdjacentElement("afterbegin", document.createElement("div")));
+    const btn = el.querySelector('[data-go="submit"]');
+    btn.innerHTML = "Show answer <kbd>Enter</kbd>";
+    const box = document.createElement("div");
+    box.className = "fl-pws";
+    box.hidden = true;
+    box.innerHTML = `<div class="fl-kind">Answer</div><div class="fl-body" data-md="sol"></div>
+      <div class="fl-actions"><button class="fl-btn" data-self="right">Right <kbd>1</kbd></button>
+      <button class="fl-btn" data-self="partial">Partly <kbd>2</kbd></button><button class="fl-btn" data-self="wrong">Wrong <kbd>3</kbd></button></div>`;
+    el.appendChild(box);
+    const reveal = async () => {
+      if (!Q.conf) { const g = root.querySelector(".fl-pconf"); g?.classList.remove("fl-shake"); void g?.offsetWidth; g?.classList.add("fl-shake");
+        return window.toast?.("How sure are you? Tap sure / unsure / guess (S / U / G) first.", 3000); }
+      const r = await post("/api/flow/practice/reveal", { card_id: c.card_id, confidence: Q.conf }).catch((e) => ({ error: e.message }));
+      if (r.error) return window.toast?.(r.error, 4000);
+      renderMd(r.solution, box.querySelector('[data-md="sol"]'));
+      box.hidden = false; btn.hidden = true; Q.phase = "self"; Q.enter = null;
+    };
+    btn.onclick = reveal; Q.enter = reveal;
+    box.querySelectorAll("[data-self]").forEach((b) => (b.onclick = () => selfMark(b.dataset.self)));
+  }
+  async function selfMark(v) {
+    const c = Q.card;
+    if (Q.phase !== "self") return;
+    Q.phase = "sending";
+    const seconds = Math.round((performance.now() - Q.started) / 100) / 10;
+    const out = await post("/api/flow/practice/answer", { card_id: c.card_id, answer: { self: v }, seconds,
+      confidence: Q.conf, asked: Q.asked.has(c.card_id), notes_s: notesSecs() }).catch((e) => ({ error: e.message }));
+    if (out.error && !out.next) { Q.phase = "self"; return window.toast?.(out.error, 4000); }
+    if (out.error) return show(out.next);
+    shell.onMark?.(out.feedback || {});
+    show(out.next);
   }
   async function submit() {
     const c = Q.card;
@@ -298,6 +334,7 @@ export function createPractice(root, shell) {
         return false;
       }
       if (typing) return false;
+      if (Q.phase === "self" && ["1", "2", "3"].includes(e.key)) { selfMark({ 1: "right", 2: "partial", 3: "wrong" }[e.key]); return true; }
       if (Q.phase === "answer" && Q.widget?.key(e)) return true;
       const k = e.key.toLowerCase();
       if (Q.phase === "answer" && { s: "sure", u: "unsure", g: "guess" }[k]) { setConf({ s: "sure", u: "unsure", g: "guess" }[k]); return true; }

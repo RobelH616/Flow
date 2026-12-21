@@ -4479,6 +4479,11 @@ def api_material_status():
     held_root = STATE / "held-until-released" / "Modules"
     reached = schedule.released_week()
     nxt = schedule.week_start(reached + 1) - schedule.RELEASE_LEAD
+    try:   # the per-lecture pipeline's "ready" lines (flow/pipeline.py)
+        from flow import pipeline
+        ready = pipeline.notices(VAULT)
+    except Exception:
+        ready = []
     mods = []
     for m in sorted(p.parent.name for p in (VAULT / "Modules").glob("*/_Overview.md")):
         mine = [n for n in notes if n.startswith(m) or (m.split()[0] in n and "sign-in" in n)]
@@ -4496,6 +4501,7 @@ def api_material_status():
             "problem": mine[0] if mine else "",
             "newest": lecs[-1]["name"] if lecs else "", "lectures": len(lecs),
             "held": len(held), "held_next": held_lecs[:3],
+            "ready": [r for r in ready if r["module"] == m][:4],
             "recent": [{"file": a["file"].split("/")[-1].replace(" (updated)", ""), "date": a.get("date", "")[:16],
                         "updated": "(updated)" in a["file"]} for a in recent],
         })
@@ -5108,6 +5114,14 @@ def api_flow_practice_notes_time():
 def api_flow_practice_stats():
     from flow import practice
     return jsonify(practice.stats(VAULT, request.args.get("module", ""), int(request.args.get("days") or 7)))
+
+
+@app.post("/api/flow/practice/reveal")
+def api_flow_practice_reveal():
+    """A worksheet question's solution, after the confidence tap (Practice self-marks worksheets)."""
+    from flow import practice
+    d = request.get_json(silent=True) or {}
+    return jsonify(practice.reveal(VAULT, d.get("card_id", ""), d.get("confidence", "")))
 
 
 @app.post("/api/flow/loop/start")

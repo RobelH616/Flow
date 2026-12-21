@@ -399,3 +399,4 @@ body.fl-fullon { overflow: hidden; }
 .fl-preview-list { display: grid; gap: 10px; margin-top: 10px; }
 .fl-parsons li.fl-pdiv { counter-increment: none; justify-content: center; border-style: dashed; background: transparent; color: var(--f-muted, #888); font-size: .85em; }
 .fl-parsons li.fl-pdiv::before { content: none; }
+.fl-pws { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--f-line); border-radius: var(--f-r); }

@@ -215,6 +215,7 @@ def pick(items: list[dict], model: dict, alive: set[str], hist: dict[str, list[d
     favoured by want(). (The order "open mistakes, then past-exam questions, then the rest" is Exam Cram
     Coach's, ZeKaiNie/universal-examprep-skill, MIT; here it is a share inside the existing weighting.)"""
     today, rng = today or dt.date.today(), rng or random.Random()
+    items = [i for i in items if not i.get("reserved")]   # kept unseen for a mock (a lecturer paper the pipeline imported)
     scored = [(want(i, model, alive, hist.get(i["id"], []), today) * rng.uniform(0.85, 1.15), i) for i in items]
     scored = sorted(((s, i) for s, i in scored if s > 0), key=lambda x: -x[0])
 

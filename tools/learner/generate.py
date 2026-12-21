@@ -96,12 +96,18 @@ For each multiple-choice question on these pages:
 - `source`: the excerpt number the question is printed on, and a quote of 8-25 consecutive words copied exactly from the question text."""
 
 
-def call(system: str, prompt: str, schema: dict, timeout: int = 1800) -> dict:
-    cmd = [CLAUDE, "-p", "--model", MODEL, "--output-format", "json", "--json-schema", json.dumps(schema),
+def call(system: str, prompt: str, schema: dict, timeout: int = 1800, model: str = "") -> dict:
+    cmd = [CLAUDE, "-p", "--model", model or MODEL, "--output-format", "json", "--json-schema", json.dumps(schema),
            "--system-prompt", system, "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"]
     r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace",
                        timeout=timeout, cwd=tempfile.gettempdir())   # outside the vault: no CLAUDE.md, no skills
     out = json.loads(r.stdout)
+    try:   # every background call shares the daily AI cap (flow/spend.py)
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from flow import spend
+        spend.add(out.get("total_cost_usd"), "bank", Path(os.environ.get("STUDY_VAULT") or Path(__file__).resolve().parents[2]))
+    except Exception:
+        pass
     if out.get("is_error"):
         raise RuntimeError((out.get("result") or "Claude error")[:300])
     data = out.get("structured_output")
@@ -141,7 +147,7 @@ def student_block(vault: Path, module: str, topics: list[str]) -> str:
     return "\n".join(lines)
 
 
-def draft(vault: Path, module: str, topics: list[str], per_topic: int) -> tuple[list[dict], list[dict]]:
+def draft(vault: Path, module: str, topics: list[str], per_topic: int, model: str = "") -> tuple[list[dict], list[dict]]:
     hits = pages_for(module, topics)
     if not hits:
         return [], []
@@ -155,7 +161,7 @@ def draft(vault: Path, module: str, topics: list[str], per_topic: int) -> tuple[
               '  ["relation", "{(1,2),(2,3)}", "--on", "{1,2,3}"]   ["sets", "A={1,2}", "B={2,4}", "--expr", "(A ∪ B) \\\\ (A ∩ B)"]\n\n'
               f"Lecture excerpts:\n{excerpts(hits)}")
     out = []
-    for q in call(DRAFT_SYSTEM, prompt, DRAFT_SCHEMA).get("questions", []):
+    for q in call(DRAFT_SYSTEM, prompt, DRAFT_SCHEMA, model=model).get("questions", []):
         n = (q.get("source") or {}).get("excerpt", 0)
         if 1 <= n <= len(hits):
             h = hits[n - 1]
@@ -196,6 +202,86 @@ def solve_blind(module: str, qs: list[dict], hits: list[dict], caller=None) -> N
 
 def page_text(path: str, page: int) -> str:
     return course_index.page_text(path, page)
+
+
+# ---------------------------------------------------------------- strict mode (the per-lecture pipeline, flow/pipeline.py)
+STRICT_SOLVES = 3
+STRICT_SCHEMA = {"type": "object", "required": ["answers"], "properties": {"answers": {"type": "array", "items": {
+    "type": "object", "required": ["n", "answer", "sure", "stem_only"], "properties": {
+        "n": {"type": "integer"}, "answer": {"type": "string"}, "sure": {"type": "boolean"}, "problem": {"type": "string"},
+        "stem_only": {"type": "boolean"}}}}}}
+STRICT_EXTRA = """
+
+Also set `stem_only` to true when a student could write the correct answer from the question stem alone, without seeing any of the options (the options add nothing: the question is too easy for practice)."""
+
+
+def solve_strict(module: str, qs: list[dict], hits: list[dict], n: int = STRICT_SOLVES, caller=None) -> None:
+    """n separate blind solves on Opus (each a fresh call that never sees the answers or the other solves). Every one
+    is recorded as a solve, so the gate rejects a question unless all n agree with the key and were sure (two
+    defensible options = unsure = rejected). Each also says whether the stem alone gives the answer away."""
+    if not qs:
+        return
+    body = "\n\n".join(f"Question {i}:\n{q['stem']}\n" + "\n".join(f"{k}. {q['options'][k]}" for k in bank.LETTERS)
+                       for i, q in enumerate(qs, 1))
+    for k in range(n):
+        data = (caller or call)(SOLVE_SYSTEM + STRICT_EXTRA, f"Unit: {module}\n\n{body}\n\nLecture excerpts:\n{excerpts(hits)}",
+                                STRICT_SCHEMA, model="opus")
+        got = {a.get("n"): a for a in data.get("answers", [])}
+        for i, q in enumerate(qs, 1):
+            a = got.get(i)
+            ans = a["answer"].strip().upper()[:1] if a and a.get("sure") else "?"
+            v = q.setdefault("verification", {})
+            v.setdefault("solves", []).append({"by": f"strict blind solve {k + 1} (opus)", "answer": ans,
+                                               "problem": (a or {}).get("problem", "") or ("" if a else "no answer given")})
+            v.setdefault("stem_only", []).append(bool((a or {}).get("stem_only")))
+
+
+def strict_problems(q: dict) -> list[str]:
+    """The pipeline's extra gates (on top of bank.admit, which is unchanged)."""
+    bad = []
+    so = (q.get("verification") or {}).get("stem_only") or []
+    if so and sum(so) * 2 > len(so):
+        bad.append("answerable from the stem alone (too easy)")
+    ans = q.get("answer", "")
+    traps = q.get("traps") or {}
+    for L in bank.LETTERS:
+        if L != ans and not ((traps.get(L) or {}).get("misconception") or "").strip():
+            bad.append(f"option {L} is not tied to a misconception")
+    return bad
+
+
+def run_strict(vault: Path, module: str, topics: list[str], per_topic: int, log=print, caller=None, drafter=None) -> dict:
+    """Bank questions for one lecture's topics: drafted on Sonnet, 3 blind Opus solves that must all agree, the
+    stem-only and distractor checks, then the usual gate. Stops at the AI spend cap."""
+    from flow import spend
+    names = set(model.graph(vault))
+    total = {"drafted": 0, "admitted": 0, "rejected": 0}
+    for i in range(0, len(topics), BATCH):
+        if spend.capped(vault):
+            log("  stopped: the daily AI cap is reached")
+            break
+        batch = topics[i:i + BATCH]
+        try:
+            qs, hits = (drafter or (lambda: draft(vault, module, batch, per_topic, model="sonnet")))()
+            for q in qs:
+                compute(q)
+            solve_strict(module, qs, hits, caller=caller)
+        except (RuntimeError, ValueError, AttributeError, subprocess.TimeoutExpired, OSError) as e:
+            log(f"  stopped: {e}")
+            break
+        ok, pre = [], []
+        for q in qs:
+            why = strict_problems(q)
+            (pre if why else ok).append((q, why))
+        out = bank.admit(vault, module, [q for q, _ in ok], names, page_text)
+        total["drafted"] += len(qs)
+        total["admitted"] += len(out["admitted"])
+        total["rejected"] += len(out["rejected"]) + len(pre)
+        log(f"  {', '.join(batch)}: drafted {len(qs)}, admitted {len(out['admitted'])}, "
+            f"rejected {len(out['rejected']) + len(pre)}")
+        for q, why in pre + out["rejected"]:
+            log(f"    rejected: {q.get('stem', '')[:70]}... ({'; '.join(why)[:160]})")
+    return total
 
 
 def run(vault: Path, module: str, topics: list[str], per_topic: int = 3, log=print) -> dict:
@@ -239,8 +325,9 @@ def verify_and_admit(vault: Path, module: str, qs: list[dict], log=print) -> dic
     return {"drafted": len(qs), "admitted": len(out["admitted"]), "rejected": len(out["rejected"])}
 
 
-def import_paper(vault: Path, module: str, pdf: str, log=print, pages_per_call: int = 3) -> dict:
-    """The lecturers' own MCQs from an indexed PDF that shows the answers."""
+def import_paper(vault: Path, module: str, pdf: str, log=print, pages_per_call: int = 3, reserve: str = "") -> dict:
+    """The lecturers' own MCQs from an indexed PDF that shows the answers. reserve="mock": kept out of Drill and
+    Practice so the paper can still be sat unseen as a mock."""
     rows = course_index.connect().execute("SELECT page, text FROM pages WHERE path=? ORDER BY page", (pdf,)).fetchall()
     if not rows:
         raise SystemExit(f"{pdf} is not in the page index (use the path shown by tools/course_index.py)")
@@ -258,6 +345,8 @@ def import_paper(vault: Path, module: str, pdf: str, log=print, pages_per_call: 
                 if 1 <= n <= len(hits):
                     q["source"] = {"path": pdf, "file": Path(pdf).name, "page": hits[n - 1]["page"], "quote": q["source"].get("quote", "")}
                     q["origin"] = "lecturer"
+                    if reserve:
+                        q["reserved"] = reserve
                     q.pop("compute", None)
                     qs.append(q)
             got = verify_and_admit(vault, module, qs, log)
