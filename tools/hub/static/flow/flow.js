@@ -10,6 +10,7 @@ import { createFind } from "./find.js";
 import { createMaterials, createExam } from "./drawers.js";
 import { createPractice } from "./practice.js";
 import { createTracks } from "./tracks.js";
+import { openLesson } from "./lesson.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const get = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
@@ -215,6 +216,8 @@ export async function mountFlow(view) {
     <h3>Read aloud (<kbd>T</kbd>)</h3>
     <label>Speed <input type="range" min="0.8" max="1.6" step="0.1" data-s="ttsrate"> <span class="fl-ttsv"></span></label>
     <label><input type="checkbox" data-s="ttsnext"> Move on by itself when it finishes reading</label>
+    <h3>Lessons (<kbd>V</kbd>)</h3>
+    <label><input type="checkbox" data-s="lessonteach"> Teach new ideas with lesson scenes (when a topic has an AI lesson)</label>
     <h3>Marking</h3>
     <label><input type="checkbox" data-s="nowait"> Don't wait for written marks (move on; the mark shows in the tray)</label>
     <div class="fl-stopnew"><b>Stop new learning</b> (date and time, or Off; empty = the night before the exam)</div>
@@ -236,6 +239,7 @@ export async function mountFlow(view) {
       drawer.querySelector('[data-s="ttsrate"]').value = localStorage.getItem("flow-tts-rate") || "1";
       drawer.querySelector(".fl-ttsv").textContent = (localStorage.getItem("flow-tts-rate") || "1") + "×";
       drawer.querySelector('[data-s="ttsnext"]').checked = localStorage.getItem("flow-tts-next") === "1";
+      drawer.querySelector('[data-s="lessonteach"]').checked = localStorage.getItem("flow-lesson-teach") === "1";
       drawer.querySelector('[data-s="nowait"]').checked = localStorage.getItem("flow-nowait") === "1";
       const paintUse = (u) => {
         drawer.querySelector('[data-s="bgpause"]').checked = !!u.paused;
@@ -270,6 +274,7 @@ export async function mountFlow(view) {
   drawer.querySelector('[data-s="ttsrate"]').oninput = (e) => { localStorage.setItem("flow-tts-rate", e.target.value); drawer.querySelector(".fl-ttsv").textContent = e.target.value + "×"; };
   drawer.querySelector('[data-s="nowait"]').onchange = (e) => localStorage.setItem("flow-nowait", e.target.checked ? "1" : "0");
   drawer.querySelector('[data-s="ttsnext"]').onchange = (e) => localStorage.setItem("flow-tts-next", e.target.checked ? "1" : "0");
+  drawer.querySelector('[data-s="lessonteach"]').onchange = (e) => localStorage.setItem("flow-lesson-teach", e.target.checked ? "1" : "0");
   drawer.querySelector('[data-s="motion"]').onchange = (e) => set("flow-motion", e.target.checked);
   drawer.querySelector('[data-s="sound"]').onchange = (e) => { set("flow-sound", e.target.checked); if (e.target.checked) sound.right(); };
   drawer.querySelectorAll("a").forEach((a) => a.addEventListener("click", () => openSettings(false)));
@@ -439,6 +444,12 @@ export async function mountFlow(view) {
     if (v === "practice") {   // #/flow?view=practice[&loop=closeout|relearn|prime|quiz&module=&lecture=]
       setMode("practice");
       if (q.get("loop") && m) practice.startLoop(q.get("loop"), m, q.get("lecture") || "");
+      else if (q.get("lcheck") && m && t) practice.startCheck(m, t, q.get("idea") || "");   // a lesson's check (lesson.js)
+      return;
+    }
+    if (v === "lesson" && m && t) {   // #/flow?view=lesson&module=&topic=[&idea=]: Today underneath, the lesson on top
+      setMode("today");
+      openLesson({ module: m, topic: t, idea: q.get("idea") || "" });
       return;
     }
     if (v === "source") {

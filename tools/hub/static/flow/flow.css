@@ -418,3 +418,69 @@ body.fl-fullon { overflow: hidden; }
 .fl-twk { width: 70px; }
 .fl-tses { margin-right: 10px; }
 .fl-tmore { margin-top: 8px; opacity: .8; }
+
+/* ---------------------------------------------------------------- lesson player (lesson.js) */
+.fl-lesson { position: fixed; inset: 0; z-index: 2000; display: grid; grid-template-rows: auto 1fr auto auto auto auto;
+  background: var(--f-bg); color: var(--f-text); font-family: var(--f-font); padding: 14px 20px 10px; gap: 10px; }
+.fl-lhead { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.fl-lhead .fl-ltopic { font-size: 1.05rem; white-space: nowrap; }
+.fl-lscene { color: var(--f-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.fl-lhead [data-l="close"] { margin-left: 8px; }
+.fl-lstage { position: relative; display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(280px, 1fr); gap: 14px; min-height: 0; }
+.fl-lesson.board-only .fl-lstage { grid-template-columns: minmax(0, 1fr); }
+.fl-lesson.board-only .fl-ltarget { display: none; }
+.fl-ltarget { position: relative; min-height: 0; background: var(--f-surface); border: 1px solid var(--f-line); border-radius: var(--f-r); overflow: hidden; }
+.fl-lnote { height: 100%; overflow: auto; padding: 18px 22px; line-height: 1.55; scroll-padding: 40%; }
+.fl-lblock { margin: 0 0 .6em; padding: 2px 6px; border-radius: 6px; }
+.fl-lblock > :first-child { margin-top: 0; } .fl-lblock > :last-child { margin-bottom: 0; }
+.fl-lslide { height: 100%; display: flex; align-items: center; justify-content: center; padding: 10px; }
+.fl-lslide img { max-width: 100%; max-height: 100%; border-radius: var(--f-r-s); background: #fff; }
+.fl-lboard { display: flex; flex-direction: column; min-height: 0; background: var(--f-surface); border: 1px solid var(--f-line); border-radius: var(--f-r); }
+.fl-lbhead { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--f-line); color: var(--f-dim); font-size: .85rem; }
+.fl-lbitems { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.fl-lbi { flex: 0 0 auto; position: relative; padding: 10px 12px; border-radius: var(--f-r-s); background: var(--f-raised); }
+.fl-lbi-text { font-size: 1.02rem; line-height: 1.5; }
+.fl-lbi-latex { text-align: center; overflow-x: auto; }
+.fl-lbi table { border-collapse: collapse; width: 100%; font-size: .92rem; }
+.fl-lbi th, .fl-lbi td { border: 1px solid var(--f-line); padding: 4px 8px; text-align: left; }
+.fl-lbi th { background: color-mix(in oklab, var(--f-accent) 12%, transparent); }
+.fl-lbi pre { margin: 0; padding: 0; background: transparent; color: var(--f-text); font-family: var(--f-mono); font-size: .86rem; overflow-x: auto; }
+.fl-lbi pre .ln { display: block; padding: 0 6px; border-radius: 4px; white-space: pre; }
+.fl-lbi pre .ln i { display: inline-block; width: 2.2em; color: var(--f-faint); font-style: normal; user-select: none; }
+.fl-lbi pre .ln.hl { background: color-mix(in oklab, var(--f-accent) 22%, transparent); }
+.fl-lblang { position: absolute; top: 4px; right: 8px; font-size: .7rem; color: var(--f-faint); text-transform: uppercase; }
+.fl-ldiag, .fl-lchart { width: 100%; height: auto; max-height: 240px; display: block; color: var(--f-text); }
+.fl-lby { margin-left: auto; }
+.fl-ldiag rect, .fl-ldiag ellipse { fill: color-mix(in oklab, var(--f-accent) 14%, transparent); stroke: var(--f-accent); stroke-width: .4; }
+.fl-ldiag line { stroke: currentColor; stroke-width: .45; }
+.fl-ldiag text, .fl-lchart text { font-size: 3px; fill: currentColor; }
+.fl-lbtitle { font-size: .85rem; color: var(--f-dim); margin-bottom: 4px; }
+.fl-lbi .fl-tagline { display: block; margin-top: 4px; }
+.fl-tagline { font-size: .75rem; color: var(--f-faint); }
+.fl-lfx { position: absolute; inset: 0; pointer-events: none; z-index: 5; overflow: hidden; border-radius: var(--f-r); }
+.fl-lspot { position: absolute; inset: 0; width: 100%; height: 100%; }
+.fl-llaser { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: #ff4d4f;
+  box-shadow: 0 0 0 4px rgba(255, 77, 79, .25), 0 0 18px 6px rgba(255, 77, 79, .45); animation: fl-lpulse 1.4s ease-in-out infinite; }
+@keyframes fl-lpulse { 50% { box-shadow: 0 0 0 7px rgba(255, 77, 79, .15), 0 0 24px 8px rgba(255, 77, 79, .35); } }
+.fl-lcap { min-height: 3.2em; max-width: 90ch; margin: 0 auto; text-align: center; font-size: 1.12rem; line-height: 1.55; color: var(--f-dim); }
+.fl-lcap span[data-s] { transition: color var(--f-t) var(--f-ease), background var(--f-t) var(--f-ease); border-radius: 4px; }
+.fl-lcap span[data-s].on { color: var(--f-text); background: color-mix(in oklab, var(--f-accent) 16%, transparent); }
+.fl-lsrc { text-align: center; min-height: 1em; }
+.fl-lcheck { display: flex; justify-content: center; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px; border-radius: var(--f-r);
+  background: color-mix(in oklab, var(--f-accent) 10%, var(--f-surface)); border: 1px solid var(--f-line); }
+.fl-lcheck[hidden] { display: none; }
+.fl-lctl { display: flex; justify-content: center; align-items: center; gap: 10px; flex-wrap: wrap; }
+.fl-lctl select { background: var(--f-raised); color: var(--f-text); border: 1px solid var(--f-line); border-radius: 6px; }
+.fl-lrail { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: thin; }
+.fl-lrail button { flex: 0 0 auto; display: flex; gap: 6px; align-items: center; max-width: 220px; padding: 6px 10px; border-radius: var(--f-r-s);
+  background: var(--f-surface); color: var(--f-dim); border: 1px solid var(--f-line); cursor: pointer; font: inherit; font-size: .8rem; }
+.fl-lrail button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-lrail button i { font-style: normal; color: var(--f-faint); }
+.fl-lrail button.on { border-color: var(--f-accent); color: var(--f-text); }
+.fl-lwb { position: fixed; inset: 4vh 4vw; z-index: 2100; background: var(--f-bg); border: 1px solid var(--f-line); border-radius: var(--f-r);
+  padding: 10px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 20px 60px rgba(0, 0, 0, .5); }
+.fl-lwb[hidden] { display: none; }
+.fl-lwbbar { display: flex; gap: 12px; align-items: center; } .fl-lwbbar button { margin-left: auto; }
+.fl-lwbhost { flex: 1; min-height: 0; }
+@media (max-width: 820px) { .fl-lstage { grid-template-columns: 1fr; grid-template-rows: 1fr 40%; } }
+

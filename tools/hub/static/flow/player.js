@@ -672,8 +672,9 @@ export function createPlayer(root, shell) {
       ${c.summary ? `<div class="fl-body fl-gist"></div>` : ""}
       <div class="fl-body fl-summary">${(c.triage || []).map((l) => `<div>${esc(l)}</div>`).join("")}${(c.warnings || []).map((w) => `<div class="fl-warn">${esc(w)}</div>`).join("")}</div>
       <div class="fl-actions"><button class="fl-btn primary">Start <kbd>Enter</kbd></button>
-      <a class="fl-btn" href="${readHref(c)}">Read the note</a></div>`;
+      <a class="fl-btn" href="${readHref(c)}">Read the note</a><button class="fl-btn" data-g="watch" title="The topic as a lesson: narration, spotlight and a board">Watch it</button></div>`;
     el.querySelector(".fl-big").textContent = c.topic;
+    el.querySelector('[data-g="watch"]').onclick = () => window.flowLesson?.open({ module: c.module, topic: c.topic });
     if (c.summary) renderMd(c.summary, el.querySelector(".fl-gist"));
     const go = async () => { P.enter = null; safeShow(() => post("/api/flow/study/advance", { card_id: "" })); };
     el.querySelector("button").onclick = go; P.enter = go; el.querySelector("button").focus();
@@ -816,15 +817,33 @@ export function createPlayer(root, shell) {
       if (k === "[") { if (cur > 0) { cur--; paint(); } return true; }
       if (k === "]") { if (cur < vers.length - 1) { cur++; paint(); } return true; }
       if (k === "t") { tts.speaking() ? tts.stop() : tts.speak(body, go); return true; }
+      if (k === "v" && c.iid && c.module) { watch(); return true; }
       if (k === "y" && P.gotit) { go(); return true; }
       if (k === "s" && P.gotit) { P.gotit.seenGot = true; P.gotit = null; el.querySelector(".fl-gotit").hidden = true; ask("simpler"); return true; }
       return false;
     };
+    // Watch it (V): this idea as a lesson scene (lesson.js); its check hands back to this card, whose own check follows
+    const watch = () => { tts.stop(); window.flowLesson?.open({ module: c.module, topic: c.topic, idea: c.iid, only: true,
+      onCheck: () => window.flowLesson && document.querySelector(".fl-lesson [data-l=close]")?.click(),
+      onClose: () => { if (P.card === c) el.querySelector(".fl-btn.primary")?.focus(); } }); };
+    if (c.iid && c.module) {
+      el.querySelector(".fl-actions .fl-btn.primary").insertAdjacentHTML("afterend", `<button class="fl-btn" data-g="watch" title="Play this idea as a lesson scene: narration, spotlight and a board">Watch it <kbd>V</kbd></button>`);
+      el.querySelector('[data-g="watch"]').onclick = watch;
+      // Settings: "Teach new ideas with lesson scenes": a new idea with an AI lesson scene plays it first
+      if (localStorage.getItem("flow-lesson-teach") === "1" && !c.reteach && !c.skim && !c.known) lessonScene(c.module, c.topic, c.iid).then((ok) => { if (ok && P.card === c) watch(); });
+    }
     el.querySelector('[data-g="y"]').onclick = () => P.vkey("y");
     el.querySelector('[data-g="s"]').onclick = () => P.vkey("s");
     el.querySelector('[data-go="back"]').onclick = () => fwdBack(-1);
     el.querySelector(".fl-btn.primary").onclick = go; P.enter = go; P.skip = c.fast ? null : skip;   // K does nothing in fast pace
     el.querySelector(".fl-btn.primary").focus();
+  }
+  const lessonCache = new Map();   // module|topic -> promise of the topic's AI lesson scene ideas (empty for a walkthrough)
+  function lessonScene(module, topic, iid) {
+    const k = module + "|" + topic;
+    if (!lessonCache.has(k)) lessonCache.set(k, window.api(`/api/flow/lesson?module=${encodeURIComponent(module)}&topic=${encodeURIComponent(topic)}`)
+      .then((l) => new Set(l.made_by === "ai" ? l.scenes.map((s) => s.idea).filter(Boolean) : [])).catch(() => new Set()));
+    return lessonCache.get(k).then((ids) => ids.has(iid));
   }
   function pushHistory() {   // every finished card (feedback, retests, read checks included), as it was last shown
     if (!P.card || ["wait", "writing"].includes(P.card.kind)) return;
@@ -1054,6 +1073,8 @@ export function createPlayer(root, shell) {
     const go = done ? () => { P.read = null; location.hash = "#/flow"; } : nextSpan;
     act.querySelector("button").onclick = go; P.enter = go;
     act.querySelector("[data-out]")?.addEventListener("click", () => { P.read = null; location.hash = "#/flow"; });
+    act.insertAdjacentHTML("beforeend", `<button class="fl-btn" data-watch title="The topic as a lesson: narration, spotlight on this note and a board">Watch it</button>`);
+    act.querySelector("[data-watch]").onclick = () => window.flowLesson?.open({ module: c.module, topic: c.topic });
     box.lastElementChild?.scrollIntoView({ block: "nearest" });
   }
   async function nextSpan() {

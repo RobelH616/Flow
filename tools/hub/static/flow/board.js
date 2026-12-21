@@ -69,5 +69,5 @@ export async function mountBoard(host, key, { height = 400, fill = false, onStat
       appState: { exportBackground: true, viewBackgroundColor: api_.getAppState().viewBackgroundColor, exportWithDarkMode: false } });
     return await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(blob); });
   };
-  return { expand, flush, destroy, png, toggle: expand, isOpen: () => true };
+  return { expand, flush, destroy, png, toggle: expand, isOpen: () => true, api: () => api_, lib: Lib };
 }

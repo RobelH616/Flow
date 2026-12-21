@@ -12,6 +12,7 @@ export const KEYMAP = [
   ["[ / ]", "switch between versions of a chunk", "explain"],
   ["K", "I know this: check me", "explain"],
   ["T", "read it aloud", "explain"],
+  ["V", "watch it: this idea as a lesson scene (narration, spotlight, board)", "explain"],
   ["Y / Enter / S", "got it? (Y or Enter = yes, S = not yet, simpler)", "gotit"],
   ["→ / ←", "next / previous line (step-through)", "stepthrough"],
   ["1–4", "pick an option", "check-answer"],

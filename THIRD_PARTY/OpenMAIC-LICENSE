@@ -1,0 +1,26 @@
+OpenMAIC (https://github.com/THU-MAIC/OpenMAIC), referenced at commit 36aa75ebbcfdaebda6627f2efe643299741493ea.
+Ideas, prompt structure, overlay geometry/timings, easing and design tokens were adapted (not copied wholesale) into:
+tools/flow/lesson_dsl.py, tools/hub/static/flow/lesson_engine.js, tools/hub/static/flow/lesson.js and later files that say so in a header comment.
+Nothing from packages/mathml2omml (LGPL) is used. OpenMAIC is not run, installed or bundled.
+
+MIT License
+
+Copyright (c) 2026 THU-MAIC
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

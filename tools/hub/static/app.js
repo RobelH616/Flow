@@ -885,7 +885,7 @@ async function pageTopic() {
     <div class="row" style="margin-bottom:16px"><span class="tag ${c.band}">${esc(c.band)}</span><span class="pill">theory ${pct(c.mastery)}</span><span class="pill">code ${pct(c.code)}</span>
       <span class="pill">tested ${c.tested || 0}×</span>${c.last_tested ? `<span class="pill">last ${esc(c.last_tested)}</span>` : ""}</div>
     <div class="row" style="margin-bottom:16px">
-      <button class="primary" id="a-tutor">Quiz me in the tutor</button><button id="a-explain">Explain it</button><button id="a-test3" title="When you've finished asking: 3 robust questions (~10 min) covering the whole topic and everything you needed explained, answered in one go in the tutor panel">Test me: 3 questions</button><button id="a-done" title="Finished this topic: the Cram plan counts it, and Carry on moves to the next one">Mark topic done</button>
+      <button class="primary" id="a-tutor">Quiz me in the tutor</button><button id="a-explain">Explain it</button><button id="a-watch" title="Play this topic as a lesson: narration, spotlight on your note and a board (Space pauses, ← → scenes)">Watch it</button><button id="a-test3" title="When you've finished asking: 3 robust questions (~10 min) covering the whole topic and everything you needed explained, answered in one go in the tutor panel">Test me: 3 questions</button><button id="a-done" title="Finished this topic: the Cram plan counts it, and Carry on moves to the next one">Mark topic done</button>
       <button id="a-paper">Make a quick quiz paper</button><button id="a-code">Coding problem</button><button id="a-vid">Find video explainers</button><a class="btn" href="${boardHref(`topic:${n.path}`, n.name)}">${icon("pencil", 14)} Whiteboard</a>
       <button class="ghost" id="a-side" title="Show or hide the tutor beside this topic">${icon("tutor", 14)} Tutor panel</button></div>
     <div class="topic-layout ${store.get("topic-side", true) ? "side-on" : ""}" id="topic-layout"><div class="topic-main">
@@ -1000,6 +1000,7 @@ async function pageTopic() {
     drawExpl(ex);
     if ((ex.not_explained || []).length) fillGaps(ex.not_explained);   // once: the follow-up's own onDone only redraws
   };
+  $("#a-watch").onclick = () => window.flowLesson?.open({ module: c.module, topic: n.name });
   $("#a-explain").onclick = () => inlineExplain($("#topic-inline"), {
     title: n.name, module: c.module || "", topic: n.path, onDone: (j) => (j && j.status === "done" ? gapsAfter() : loadExpl()),
     message: `Explain ${n.name} step by step using my course's notation.` });

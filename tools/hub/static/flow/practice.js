@@ -317,11 +317,21 @@ export function createPractice(root, shell) {
     root.querySelector('[data-go="again"]').onclick = go; Q.enter = go;
     const back = root.querySelector('[data-go="today"]');
     if (back) { back.onclick = () => shell.toToday(); Q.enter = () => shell.toToday(); }
+    let resume = null;   // a lesson's check: straight back into the lesson, at the next scene
+    try { resume = c.scope === "lesson" ? JSON.parse(sessionStorage.getItem("flow-lesson-resume") || "null") : null; } catch (e) { resume = null; }
+    if (resume && window.flowLesson) {
+      const acts = root.querySelector(".fl-actions");
+      acts.insertAdjacentHTML("afterbegin", `<button class="fl-btn primary" data-go="lesson">Back to the lesson <kbd>Enter</kbd></button>`);
+      acts.querySelector('[data-go="today"]')?.classList.remove("primary");
+      const toLesson = () => { sessionStorage.removeItem("flow-lesson-resume"); window.flowLesson.open({ module: resume.module, topic: resume.topic, scene: resume.scene ?? 0 }); if (shell.toToday) shell.toToday(); };
+      acts.querySelector('[data-go="lesson"]').onclick = toLesson; Q.enter = toLesson;
+    }
   }
 
   return {
     start() { Q.alive = true; drawSetup(); },
     // the lecture loop (flow/loop.py): close-out / relearn / prime / weekly quiz, run as a block here
+    async startCheck(module, topic, idea = "") { Q.alive = true; show(await post("/api/flow/practice/check", { module, topic, idea, n: 3 })); },
     async startLoop(kind, module, lecture = "") { Q.alive = true; show(await post("/api/flow/loop/start", { kind, module, lecture })); },
     // a block from Today: straight into a Practice block on these settings (no setup screen)
     async startWith(o) { Q.alive = true; show(await post("/api/flow/practice/start", o)); },

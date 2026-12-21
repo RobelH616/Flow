@@ -416,6 +416,27 @@ def start(vault: Path, module: str, scope: str = "week", n: int = 20, mode: str 
     return next_card(vault)
 
 
+def start_check(vault: Path, module: str, topic: str, n: int = 3, idea: str = "", rng: random.Random | None = None) -> dict:
+    """A lesson's check (flow/lesson_dsl `check` action): a short ordinary Practice block on that topic, unused
+    questions first (then any), the idea's own typed checks first when it has some. Recorded like any Practice answer."""
+    rng = rng or RNG
+    n = max(1, min(10, int(n or 3)))
+    with _lock:
+        st = load(vault)
+        p = pool(vault, module, [topic], "unused", st) or pool(vault, module, [topic], "all", st)
+        refs = list(p.get(topic, []))
+        rng.shuffle(refs)
+        refs.sort(key=lambda r: 0 if idea and r.get("idea") == idea else 1)
+        queue = refs[:n]
+        if not queue:
+            return {"kind": "practice-empty", "topics": [topic], "why": _empty_why(vault, module, [topic], "all")}
+        st["block"] = {"id": uuid.uuid4().hex[:8], "module": module, "scope": "lesson", "topics": [topic], "n": len(queue),
+                       "mode": "tutor", "filter": "unused", "queue": queue, "i": 0, "done": [], "inserted": [], "mcqs": 0,
+                       "started": time.time(), "notes_s": 0.0, "question_s": 0.0, "why_due": False}
+        save(vault, st)
+    return next_card(vault)
+
+
 WRITTEN_MAX = 3   # written answers per loop block (each costs an AI marking)
 LOOP_LABEL = {"closeout": "Close-out", "relearn": "Relearn", "prime": "Prime", "quiz": "Weekly quiz"}
 
@@ -658,6 +679,7 @@ def summary_of(b: dict) -> dict:
     done = b["done"]
     right = sum(1 for d in done if d["correct"])
     out = {"kind": "practice-done", "engine": "practice", "mode": b["mode"], "module": b["module"], "n": len(done),
+           "scope": b.get("scope", ""),
            "loop": b.get("kind", ""), "loop_label": LOOP_LABEL.get(b.get("kind", ""), ""),
            "right": right, "pct": round(100 * right / len(done)) if done else None,
            "notes_s": round(b.get("notes_s", 0)), "question_s": round(b.get("question_s", 0)),

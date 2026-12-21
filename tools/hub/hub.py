@@ -5113,6 +5113,26 @@ def api_flow_practice_start():
                                   str(b.get("mode", "tutor")), str(b.get("filter", "unused")), b.get("topics") or None))
 
 
+@app.post("/api/flow/practice/check")
+def api_flow_practice_check():
+    """A lesson's check action: 3 questions on the topic as an ordinary Practice block."""
+    from flow import practice
+    b = _pb()
+    return jsonify(practice.start_check(VAULT, str(b.get("module", "")), str(b.get("topic", "")), int(b.get("n") or 3),
+                                        str(b.get("idea", ""))))
+
+
+@app.get("/api/flow/lesson")
+def api_flow_lesson():
+    """What Watch it plays for a topic: its current AI lesson, else the note walkthrough; with the note's blocks."""
+    from flow import lesson_dsl
+    a = request.args
+    out = lesson_dsl.for_topic(VAULT, a.get("module", ""), a.get("topic", ""))
+    if not out:
+        return jsonify({"error": "No lesson for that topic (is it a topic of this module?)."}), 404
+    return jsonify(out)
+
+
 @app.post("/api/flow/practice/next")
 def api_flow_practice_next():
     from flow import practice
