@@ -98,6 +98,11 @@ def mark(vault: Path, paper: Path, today: dt.date | None = None) -> dict:
         mock_design.append_report(paper, out, key)
     except Exception as e:  # noqa: BLE001  (the marks are already saved)
         print("mock report:", e)
+    try:   # the adaptive mock series (flow/mockseries.py): ledger, honest score, Not yet covered
+        from flow import mockseries
+        mockseries.after_marking(vault, paper, out, key)
+    except Exception as e:  # noqa: BLE001
+        print("mock series:", e)
     set_status(paper, out["pct"])
     return out
 

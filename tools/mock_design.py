@@ -151,22 +151,26 @@ def _counts(k: int, available: dict[str, int]) -> dict[str, int]:
 
 
 def design(model: dict, mistakes: list[dict], alive: set[str], module: str, bp: dict, today: dt.date,
-           rng: random.Random | None = None) -> dict:
-    """Slots for one mock: [{n, strand, topic, purpose, difficulty, misconception}], plus what didn't fit."""
+           rng: random.Random | None = None, only: set[str] | None = None, boost: dict[str, float] | None = None) -> dict:
+    """Slots for one mock: [{n, strand, topic, purpose, difficulty, misconception}], plus what didn't fit.
+    only: just these topics (a term-time mock: what has been taught so far); boost: extra priority per topic (the mock
+    series' drivers: relapses, confident misses, root concepts, coverage gaps)."""
     rng = rng or random.Random()
+    boost = boost or {}
     opens = _open_mistakes(mistakes, module)
-    topics = {n: t for n, t in model["topics"].items() if t.get("module") == module}
+    topics = {n: t for n, t in model["topics"].items() if t.get("module") == module and (only is None or n in only)}
     slots, notes = [], []
     for s in bp["strands"]:
         k = int(s["questions"])
         mine = {n: t for n, t in topics.items() if re.match(s.get("lectures", ".*"), t.get("lecture") or "")}
         if not mine:
-            notes.append(f"{s['name']}: no topics found for lectures matching {s.get('lectures')!r}")
+            if only is None:
+                notes.append(f"{s['name']}: no topics found for lectures matching {s.get('lectures')!r}")
             continue
         by_p: dict[str, list[tuple[float, str]]] = {p: [] for p in ORDER}
         for n, t in mine.items():
             p = classify(t, opens.get(n, []), today)
-            by_p[p].append((_priority(p, t, opens.get(n, []), alive) + rng.uniform(0, 0.05), n))
+            by_p[p].append((_priority(p, t, opens.get(n, []), alive) + boost.get(n, 0) + rng.uniform(0, 0.05), n))
         for p in ORDER:
             by_p[p].sort(reverse=True)
 
@@ -451,7 +455,9 @@ def _imported(items: list[dict], pdf: str) -> bool:
 
 
 def build(vault: Path, module: str, *, force: bool = False, generator=None, importer=None, model_fn=None,
-          today: dt.date | None = None, rng: random.Random | None = None, log=print) -> dict:
+          today: dt.date | None = None, rng: random.Random | None = None, log=print, only: set[str] | None = None,
+          boost: dict[str, float] | None = None, exclude: set[str] = frozenset(), questions: int | None = None,
+          extra_items=None) -> dict:
     """Make one personal mock. generator(topics, per_topic) / importer(pdf) / model_fn() are injectable for tests."""
     from learner import bank
     import mistakes as mistake_log
@@ -462,6 +468,11 @@ def build(vault: Path, module: str, *, force: bool = False, generator=None, impo
         raise PermissionError(f"Learn every lecture first: {gate['studied']}/{gate['total']} studied "
                               f"(next: {', '.join(gate['missing'][:3])}).")
     bp = blueprint(vault, module)
+    if questions and questions < bp["questions"]:   # a shorter mock (the series in term): strands scaled, time too
+        f = questions / bp["questions"]
+        bp["strands"] = [{**x, "questions": max(1, round(int(x["questions"]) * f))} for x in bp["strands"]]
+        bp["minutes"] = max(5, round(bp["minutes"] * sum(int(x["questions"]) for x in bp["strands"]) / bp["questions"]))
+        bp["questions"] = sum(int(x["questions"]) for x in bp["strands"])
     log(f"Format: {bp['questions']} questions, {bp['minutes']} min, strands: "
         + ", ".join(f"{s['name']} {s['questions']}" for s in bp["strands"]))
 
@@ -478,7 +489,8 @@ def build(vault: Path, module: str, *, force: bool = False, generator=None, impo
             from learner import cli
             return cli.write(vault)
 
-    items = bank.load(vault, module)
+    more_items = extra_items or (lambda: [])   # e.g. live template variants (computed answers), alongside the bank
+    items = bank.load(vault, module) + more_items()
     for pdf in bp["past_papers"]:
         if not (vault / pdf).exists():
             log(f"Uni paper not in the vault yet: {pdf}")
@@ -489,17 +501,17 @@ def build(vault: Path, module: str, *, force: bool = False, generator=None, impo
                 log(f"  {r.get('admitted', 0)} of {r.get('drafted', 0)} admitted")
             except (Exception, SystemExit) as e:   # noqa: BLE001  (a paper that can't be read must not stop the mock)
                 log(f"  couldn't import it: {e}")
-            items = bank.load(vault, module)
+            items = bank.load(vault, module) + more_items()
 
     m = model_fn()
     ms = mistake_log.load(vault)
     alive = bank.alive_labels(vault)
-    d = design(m, ms, alive, module, bp, today, rng)
+    d = design(m, ms, alive, module, bp, today, rng, only=only, boost=boost)
     log("Design: " + ", ".join(f"{d['counts'][p]} {p}" for p in ORDER if d["counts"][p]))
     for n in d["notes"]:
         log(f"  note: {n}")
     rows = results.load(vault)
-    seen = set(bank_history(vault, rows, module)) | used_in_mocks(vault, module)
+    seen = set(bank_history(vault, rows, module)) | used_in_mocks(vault, module) | set(exclude)
     filled, missing = fill(d["slots"], items, seen, rng)
     log(f"From the verified bank: {len(filled)} of {len(d['slots'])} questions")
     for rnd in (1, 2):
@@ -516,7 +528,7 @@ def build(vault: Path, module: str, *, force: bool = False, generator=None, impo
             log(f"  {r.get('admitted', 0)} admitted of {r.get('drafted', 0)} drafted")
         except Exception as e:   # noqa: BLE001  (e.g. the usage limit: keep what was admitted)
             log(f"  writing stopped: {e}")
-        items = bank.load(vault, module)
+        items = bank.load(vault, module) + more_items()
         more, missing = fill(missing, items, seen | {f["item"]["id"] for f in filled}, rng)
         filled += more
     if missing:

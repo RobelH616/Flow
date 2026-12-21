@@ -392,23 +392,35 @@ export async function mountFlow(view) {
       root.querySelector('[data-go="practice"]').onclick = () => setMode("practice");
       return;
     }
+    const first = d.blocks.findIndex((b) => b.start);
     root.innerHTML = `<ol class="fl-today">${d.blocks.map((b, i) => `<li class="fl-tblock" data-i="${i}">
         <span class="fl-tico" aria-hidden="true">${KIND_ICON[b.kind] || "•"}</span>
         <div class="fl-tmain"><div class="fl-ttitle">${esc(b.title)}${b.module ? ` <span class="pill">${esc(b.module)}</span>` : ""}</div>
           <div class="fl-hint">${esc(b.why || "")}</div>
           ${b.progress ? `<div class="fl-tprog"><i style="width:${Math.min(100, (100 * b.progress[0]) / Math.max(1, b.progress[1]))}%"></i></div>` : ""}</div>
         <span class="fl-tmin">${b.minutes} min</span>
-        <button class="fl-btn${i === 0 ? " primary" : ""}" data-start="${i}">Start${i === 0 ? " <kbd>Enter</kbd>" : ""}</button></li>`).join("")}</ol>`;
+        ${b.start ? `<button class="fl-btn${i === first ? " primary" : ""}" data-start="${i}">${b.start.api ? "Make it" : "Start"}${i === first ? " <kbd>Enter</kbd>" : ""}</button>` : `<span class="fl-hint">working…</span>`}</li>`).join("")}</ol>`;
     const go = (b) => {
       const s = b.start || {};
       if (s.mode) return setMode(s.mode);
+      if (s.api) {   // e.g. make the next mock: runs in the background, Today shows its progress
+        window.api(s.api, { module: s.module }).then((r) => {
+          if (r.error) return window.toast?.(r.error, 5000);
+          if (r.paper) { location.hash = `#/paper?path=${encodeURIComponent(r.paper)}`; return; }
+          window.toast?.("Making it now: it appears here when it's ready (a few minutes if new questions are needed).", 5000);
+          drawToday();
+        }).catch((e) => window.toast?.(e.message, 5000));
+        return;
+      }
       if (s.href) { location.hash = s.href; return; }
       setMode("practice");
       if (s.loop) practice.startLoop(s.loop, s.module, s.lecture || "");
       else if (s.practice) practice.startWith(s.practice);
     };
     root.querySelectorAll("[data-start]").forEach((btn) => (btn.onclick = () => go(d.blocks[+btn.dataset.start])));
-    S.todayEnter = () => go(d.blocks[0]);
+    S.todayEnter = first >= 0 ? () => go(d.blocks[first]) : null;
+    clearTimeout(S.todayPoll);   // a mock being made: look again in 20 s
+    if (d.blocks.some((b) => !b.start)) S.todayPoll = setTimeout(() => { if (alive && S.mode === "today") drawToday(); }, 20000);
   }
   async function applyLink(q) {
     const m = q.get("module"), t = q.get("topic"), v = q.get("view") || (m && t ? "study" : "today");

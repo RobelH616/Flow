@@ -5182,6 +5182,37 @@ def api_flow_today():
     return jsonify(today.blocks(VAULT))
 
 
+@app.post("/api/mockseries/build")
+def api_mockseries_build():
+    """Make the series' next mock in the background (flow/mockseries.py); Today shows its progress."""
+    from flow import mockseries
+    m = str(_pb().get("module", ""))
+    if not (VAULT / "Modules" / m).is_dir():
+        return jsonify({"error": "Unknown unit."}), 400
+    return jsonify({"state": mockseries.build_async(VAULT, m)})
+
+
+@app.post("/api/mockseries/real")
+def api_mockseries_real():
+    """The held-back real paper as a markable mock (only offered in the last days before the exam)."""
+    from flow import mockseries
+    try:
+        return jsonify(mockseries.build_real(VAULT, str(_pb().get("module", ""))))
+    except RuntimeError as e:
+        return jsonify({"error": str(e)}), 400
+
+
+@app.get("/api/mockseries/status")
+def api_mockseries_status():
+    """The series for one unit: coverage bar, next due, held-back paper (never its answers)."""
+    from flow import loop, mockseries
+    m = request.args.get("module", "")
+    d = mockseries.load(VAULT, m)
+    return jsonify({"coverage": mockseries.coverage(VAULT, m, None, d), "due": mockseries.due(VAULT, m, loop.today(), d),
+                    "series": [{k: s.get(k) for k in ("n", "paper", "date", "questions", "pct", "wrong_topics")} for s in d["series"]],
+                    "held_back": {"file": Path(d["held_back"]["pdf"]).name, "sat": d["held_back"].get("sat", "")} if d.get("held_back") else None})
+
+
 @app.get("/api/flow/ladder")
 def api_flow_ladder():
     """The programming ladder for one topic: traces -> Parsons -> from scratch (flow/ladder.py)."""
