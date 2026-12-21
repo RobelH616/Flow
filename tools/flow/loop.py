@@ -215,12 +215,18 @@ def closeouts_due(vault: Path, module: str, st: dict | None = None) -> list[dict
 
 
 def prime_next(vault: Path, module: str, st: dict | None = None) -> dict | None:
-    """The next lecture to prime: released, not attended or studied yet, not primed (first in teaching order)."""
+    """The next lecture to prime: in the unit's latest released week (an upcoming lecture, not an old one left
+    unticked), not attended or studied yet, not primed (first in teaching order)."""
     st = st or load(vault)
     from . import practice
     fin = practice.FINISHED_DEFAULT.get(module, "")
-    for name, m in _lectures(vault, module).items():
+    w = term_week(vault, module)
+    lec = _lectures(vault, module)
+    cur = sorted({m["term"] for m in lec.values() if m.get("week")})[-1:] or [""]
+    for name, m in lec.items():
         if fin == "all" or (fin and m.get("term") == fin):
+            continue
+        if w is None or m.get("week") != w or m.get("term") != cur[0]:
             continue
         if m.get("attended") or m.get("studied") or f"{module}|{name}" in st["prime"]:
             continue
@@ -244,18 +250,34 @@ def quiz_done_this_week(st: dict, module: str) -> bool:
 
 
 # ---------------------------------------------------------------- blocks (served by Practice)
+CLOSEOUT_Q = 36   # ~25 min at ~40 s a question: the rest of the lecture's ideas wait for the next close-out block
+
+
 def closeout_queue(vault: Path, module: str, lec: str) -> list[dict]:
-    """One ref per idea to start; more are inserted until each idea reaches its criterion (practice.loop_after)."""
+    """One ref per idea to start; more are inserted until each idea reaches its criterion (practice.loop_after).
+    Definitions / rules / methods first; ideas already closed out are skipped; capped at ~25 minutes of questions."""
     from learner import events, model
     try:
         mdl = model.build(vault, events.load(vault))
     except Exception:
         mdl = {}
     out = []
-    for i in lecture_ideas(vault, module, lec):
+    done = load(vault)["closeout"].get(f"{module}|{lec}", {}).get("ideas", {})
+    todo = [i for i in lecture_ideas(vault, module, lec) if i["id"] not in done]
+    todo.sort(key=lambda i: -i["need"])      # stable: note order within each group
+    budget, picked = CLOSEOUT_Q, []
+    for i in todo:
+        if budget < i["need"]:
+            break
+        picked.append(i)
+        budget -= i["need"]
+    order = {i["id"]: k for k, i in enumerate(todo)}
+    for i in sorted(picked, key=lambda i: (i["topic"] != picked[0]["topic"], order[i["id"]])):
         est = ((mdl.get("topics", mdl) or {}).get(i["topic"]) or {}).get("now") if isinstance(mdl, dict) else None
         out.append({"src": "idea", "module": module, "topic": i["topic"], "idea": i["id"], "need": i["need"],
                     "key": f"i:{i['id']}", "seen": False, "notes_first": est is None or est < 0.5})
+    if out:   # it starts with a skim of the lecture note (the drawer opens on the first card)
+        out[0]["notes_first"] = True
     return out
 
 
@@ -370,8 +392,9 @@ def finish(vault: Path, b: dict) -> None:
         if b.get("kind") == "closeout":
             key = f"{b['module']}|{b['meta'].get('lecture', '')}"
             rec = st["closeout"].setdefault(key, {"date": today().isoformat(), "ideas": {}})
-            need = {r["idea"]: r.get("need", 2) for r in b["queue"] if r.get("src") == "idea"}
-            rec["done"] = all(b.get("progress", {}).get(i, 0) >= n for i, n in need.items())
+            left = [i for i in lecture_ideas(vault, b["module"], b["meta"].get("lecture", "")) if i["id"] not in rec["ideas"]]
+            rec["done"] = not left
+            rec["left"] = len(left)
         elif b.get("kind") == "quiz":
             st["quizzes"][f"{b['module']}|{b['meta'].get('week', '')}"] = {
                 "date": today().isoformat(), "n": len(b["done"]), "right": sum(1 for d in b["done"] if d["correct"])}

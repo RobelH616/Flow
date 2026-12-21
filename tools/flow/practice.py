@@ -396,6 +396,7 @@ def start(vault: Path, module: str, scope: str = "week", n: int = 20, mode: str 
     return next_card(vault)
 
 
+WRITTEN_MAX = 3   # written answers per loop block (each costs an AI marking)
 LOOP_LABEL = {"closeout": "Close-out", "relearn": "Relearn", "prime": "Prime", "quiz": "Weekly quiz"}
 
 
@@ -508,9 +509,18 @@ def _card_for(vault: Path, ref: dict, st: dict, rng: random.Random) -> dict | No
         return {"type": "maths", "prompt": q["stem"], "topic": q["topic"], "tq": q, "label": "Computed", "nomaths": True}
     if src == "idea":   # lecture loop: a question on one idea, never the one just asked
         from . import review
-        c = review._fresh_check(vault, ref["module"], ref["topic"], avoid_stem=ref.get("avoid", ""), idea_id=ref["idea"])
+        b = st.get("block") or {}
+        c = None
+        for _ in range(4):   # written answers need AI marking: prefer instantly marked ones, at most WRITTEN_MAX a block
+            c = review._fresh_check(vault, ref["module"], ref["topic"], avoid_stem=ref.get("avoid", ""), idea_id=ref["idea"])
+            if not c or c["type"] != "written":
+                break
         if not c:
             return None
+        if c["type"] == "written":
+            if b.get("written", 0) >= WRITTEN_MAX:
+                return None
+            b["written"] = b.get("written", 0) + 1
         return c | {"idea": ref["idea"], "topic": ref["topic"], "label": LOOP_LABEL.get(ref.get("loop_kind", ""), "Check"),
                     "notes_first": bool(ref.get("notes_first"))}
     if src == "parsons":
@@ -588,6 +598,9 @@ def next_card(vault: Path, rng: random.Random | None = None) -> dict:
             elif b["i"] < len(b["queue"]):
                 ref = b["queue"][b["i"]]
                 b["i"] += 1
+            elif (left := next((x for x in b["inserted"] if not x.get("served")), None)):
+                ref = left     # the queue ran out first: retests / close-out repeats still waiting come now
+                left["served"] = True
             else:
                 out = finish(vault, st, b)
                 return out
@@ -710,7 +723,9 @@ def answer(vault: Path, card_id: str, given, seconds: float | None = None, confi
             from . import loop
             la = loop.after_answer(vault, b, ref, p, bool(correct))
             for x in la["insert"]:
-                b["inserted"].append(x | {"at": len(b["done"]) + x.pop("at_gap", 2), "loop_kind": b["kind"]})
+                gap = x.pop("at_gap", 2)
+                x = {k: v for k, v in x.items() if k not in ("served", "at")}   # a new question, not the one just served
+                b["inserted"].append(x | {"at": len(b["done"]) + gap, "loop_kind": b["kind"]})
             if la["note"]:
                 fb["loop_note"] = la["note"]
         if not correct and confidence == "sure" and b.get("kind") in (None, "closeout", "quiz"):   # hypercorrection: a confident error comes back fresh, twice
