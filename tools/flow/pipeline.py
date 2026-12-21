@@ -29,6 +29,9 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1]
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
+if not __package__:   # run as a script (the sync): its relative imports resolve inside tools/flow
+    import flow  # noqa: F401
+    __package__ = "flow"
 
 STATE = ".hub/flow/pipeline.json"
 TARGET = 15            # verified bank questions per topic (15-20)
