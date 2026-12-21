@@ -387,6 +387,17 @@ def status(vault: Path, module: str, topic: str) -> dict:
     return row or {"status": "none"}
 
 
+def _voice(vault: Path, module: str, topic: str):
+    """Start narrating a new lesson in the default voice straight away (CPU, in the background), if it's set up."""
+    try:
+        from flow import lesson_voice
+        les = L.for_topic(vault, module, topic)
+        if les:
+            lesson_voice.ensure(vault, les)
+    except Exception:   # noqa: BLE001  (narration is optional)
+        pass
+
+
 def next_topic(vault: Path, module: str, topic: str) -> str:
     from flow import ideas as ideas_mod
     ts = [t["topic"] for t in ideas_mod.module_ideas(vault, module)]
@@ -408,6 +419,7 @@ def build_async(vault: Path, module: str, topic: str, also_next: bool = True, sc
             _set_job(vault, k, {"status": "making", "module": module, "topic": topic})
             build(vault, module, topic, scenes_plan=scenes_plan, force=bool(scenes_plan))
             _set_job(vault, k, {"status": "ready", "module": module, "topic": topic})
+            _voice(vault, module, topic)
             nxt = next_topic(vault, module, topic) if also_next else ""
             if nxt:
                 from flow import ideas as ideas_mod, spend

@@ -127,15 +127,16 @@ function mount({ module, topic, idea = "", scene: startScene = null, only = fals
       <button class="fl-btn" data-l="next" title="Next scene"><kbd>→</kbd> ▶</button>
       <span class="fl-lpos fl-hint"></span>
       <label class="fl-hint">Speed <select data-l="speed">${[1, 1.25, 1.5, 1.75, 2].map((s) => `<option value="${s}">${s}×</option>`).join("")}</select></label>
-      <label class="fl-hint"><input type="checkbox" data-l="voice"${synth ? "" : " disabled"}> Voice</label>
+      <label class="fl-hint">Voice <select data-l="voice"><option value="off">Off</option></select></label><span class="fl-hint fl-lvnote" aria-live="polite"></span>
       <button class="fl-btn" data-l="slide" style="display:none">Slide</button></div>
     <nav class="fl-lrail" aria-label="Scenes"></nav>
     <div class="fl-lwb" hidden><div class="fl-lwbbar"><b>Your whiteboard</b><span class="fl-hint">the board's items are added below what's already there</span><button class="fl-btn" data-l="wbclose">Done</button></div><div class="fl-lwbhost"></div></div>`;
   document.body.appendChild(root);
   const $ = (s) => root.querySelector(s);
-  const L = { lesson: null, engine: null, voice: LS("flow-lesson-voice", false), speed: LS("flow-lesson-speed", 1), cap: [], capI: -1, raf: 0,
-    speakRun: 0, sentence: 0, slideOn: false, closed: false, checksOff: false };
-  $('[data-l="voice"]').checked = !!L.voice && !!synth;
+  // voice: a custom voice made on this PC (default "custom", .hub/voice), the browser's voice, or off (captions only)
+  const L = { lesson: null, engine: null, vmode: LS("flow-lesson-vmode", null), speed: LS("flow-lesson-speed", 1), cap: [], capI: -1, raf: 0,
+    speakRun: 0, sentence: 0, slideOn: false, closed: false, checksOff: false, audio: null, audioId: "", vpoll: 0, readyIds: new Set(), vscene: -1 };
+  const custom = () => L.vmode && L.vmode !== "off" && L.vmode !== "browser";
   $('[data-l="speed"]').value = String(L.speed);
 
   const fx = $(".fl-lfx"), stage = $(".fl-lstage"), noteEl = $(".fl-lnote"), slideEl = $(".fl-lslide"), items = $(".fl-lbitems");
@@ -221,8 +222,11 @@ function mount({ module, topic, idea = "", scene: startScene = null, only = fals
   function tick() {   // caption follows the reading clock when there's no voice
     L.raf = requestAnimationFrame(tick);
     const e = L.engine;
-    if (!e || L.voice || e.mode !== "playing" || !L.cap.length) return;
-    const words = L.cap.map((s) => s.split(/\s+/).length), total = words.reduce((a, b) => a + b, 0), at = e.progress() * total;
+    if (!e || L.vmode === "browser" || e.mode !== "playing" || !L.cap.length) return;
+    let p;
+    if (custom()) { if (!L.audio || !L.audio.duration || L.audioId !== L.capFor) return; p = L.audio.currentTime / L.audio.duration; }
+    else p = e.progress();
+    const words = L.cap.map((s) => s.split(/\s+/).length), total = words.reduce((a, b) => a + b, 0), at = p * total;
     let acc = 0, i = 0;
     for (; i < words.length - 1; i++) { acc += words[i]; if (at < acc) break; }
     highlight(i);
@@ -243,7 +247,45 @@ function mount({ module, topic, idea = "", scene: startScene = null, only = fals
     };
     say(from);
   }
-  const hush = () => { L.speakRun++; synth?.cancel(); };
+  const hush = () => { L.speakRun++; synth?.cancel(); L.audio?.pause(); clearTimeout(L.vpoll); };
+  const vnote = (t) => { $(".fl-lvnote").textContent = t; };
+
+  // a custom-voice clip: played if ready, else wait for it (the background worker makes the nearest lines first)
+  function ensureVoice(scene) {
+    if (!custom() || scene === L.vscene) return;
+    L.vscene = scene;
+    window.api("/api/flow/voice/ensure", { module, topic, voice: L.vmode, scene }).catch(() => {});
+  }
+  function playClip(a, again) {
+    const run = ++L.speakRun;
+    clearTimeout(L.vpoll);
+    const bind = (au) => {
+      au.onended = () => { if (run === L.speakRun) { L.audio = null; L.audioId = ""; L.engine.release(); } };
+      au.onerror = () => { if (run === L.speakRun) { vnote("couldn't play this line"); L.audio = null; L.engine.release(); } };
+      au.playbackRate = L.speed; au.preservesPitch = true;
+      au.play().catch(() => vnote("press Play to hear the voice"));
+    };
+    if (again && L.audio && L.audioId === a.vid && !L.audio.ended) return bind(L.audio);   // resume where it paused
+    L.audio?.pause(); L.audio = null; L.audioId = "";
+    const start = () => {
+      if (run !== L.speakRun || L.closed) return;
+      vnote("");
+      L.audio = new Audio(`/api/flow/voice/${encodeURIComponent(L.vmode)}/${a.vid}.ogg`); L.audioId = a.vid;
+      bind(L.audio);
+    };
+    if (a.vready || L.readyIds.has(a.vid)) return start();
+    vnote("recording this line in the voice…");
+    ensureVoice(L.engine.scene);
+    const poll = async () => {
+      if (run !== L.speakRun || L.closed) return;
+      const r = await window.api(`/api/flow/voice/ready?voice=${encodeURIComponent(L.vmode)}&ids=${a.vid}`).catch(() => ({ ready: [] }));
+      if (run !== L.speakRun || L.closed) return;
+      if ((r.ready || []).includes(a.vid)) { L.readyIds.add(a.vid); return start(); }
+      if (r.failed && r.failed[a.vid]) { vnote("this line couldn't be voiced: captions only"); return L.engine.release(); }
+      L.vpoll = setTimeout(poll, 2000);
+    };
+    poll();
+  }
 
   // ------------------------------------------------ scenes
   function drawScene(n, preview = false) {
@@ -270,7 +312,12 @@ function mount({ module, topic, idea = "", scene: startScene = null, only = fals
   }
   function act(a, at, animate = true) {
     const seq = `${at.scene}.${at.index}`;
-    if (a.type === "speech") { caption(a.text, a.source, L.lesson.made_by, a.tag); if (L.voice && synth) { speak(at.again ? L.sentence : 0); return "hold"; } return; }
+    if (a.type === "speech") {
+      caption(a.text, a.source, L.lesson.made_by, a.tag); L.capFor = a.vid || "";
+      if (custom() && a.vid) { playClip(a, at.again); return "hold"; }
+      if (L.vmode === "browser" && synth) { speak(at.again ? L.sentence : 0); return "hold"; }
+      return;
+    }
     if (a.type === "spotlight") { scrollTo(a.element); setTimeout(() => showSpot(a.element, a.dim, animate), reduced() ? 0 : 250); return; }
     if (a.type === "laser") { const t = a.element || { xy: [a.x, a.y] }; scrollTo(t); setTimeout(() => showLaser(t, animate), reduced() ? 0 : 250); return; }
     if (a.type.startsWith("wb_") && spotTarget && animate) hideSpot();   // focus moves to what's being drawn
@@ -310,7 +357,7 @@ function mount({ module, topic, idea = "", scene: startScene = null, only = fals
   const playLabel = (m, why) => { $(".fl-lplay").textContent = m === "playing" ? "Pause" : why === "ended" ? "Replay" : "Play"; root.dataset.mode = m; };
   function close() {
     if (L.closed) return;
-    L.closed = true; hush(); cancelAnimationFrame(L.raf); clearTimeout(L.poll); L.engine?.stop();
+    L.closed = true; hush(); L.audio = null; cancelAnimationFrame(L.raf); clearTimeout(L.poll); L.engine?.stop();
     window.removeEventListener("keydown", keys, true); window.removeEventListener("resize", refit);
     root.remove(); if (current === api) current = null;
     onClose?.();
@@ -338,7 +385,7 @@ function mount({ module, topic, idea = "", scene: startScene = null, only = fals
     if (e.mode === "idle" && e.why === "ended") return e.play(0);
     if (e.mode === "playing") { hush(); e.pause(); } else e.play();
   }
-  function setSpeed(s) { L.speed = s; setLS("flow-lesson-speed", s); $('[data-l="speed"]').value = String(s); L.engine.setSpeed(s); }
+  function setSpeed(s) { L.speed = s; setLS("flow-lesson-speed", s); $('[data-l="speed"]').value = String(s); L.engine.setSpeed(s); if (L.audio) L.audio.playbackRate = s; }
   window.addEventListener("keydown", keys, true);
   $('[data-l="close"]').onclick = close;
   $('[data-l="play"]').onclick = toggle;
@@ -346,7 +393,9 @@ function mount({ module, topic, idea = "", scene: startScene = null, only = fals
   $('[data-l="prev"]').onclick = () => L.engine.prev();
   $('[data-l="speed"]').onchange = (e) => setSpeed(Number(e.target.value));
   $('[data-l="voice"]').onchange = (e) => {
-    L.voice = e.target.checked; setLS("flow-lesson-voice", L.voice);
+    L.vmode = e.target.value; setLS("flow-lesson-vmode", L.vmode); vnote(""); L.vscene = -1;
+    L.audio?.pause(); L.audio = null; L.audioId = "";
+    if (custom()) ensureVoice(L.engine?.scene || 0);
     if (L.engine.mode === "playing") { L.engine.pause(); hush(); L.engine.resume(); }   // restart the current speech the new way
   };
   $('[data-l="slide"]').onclick = () => { L.slideOn = !L.slideOn; drawScene(L.engine.scene, true); };
@@ -445,6 +494,11 @@ function mount({ module, topic, idea = "", scene: startScene = null, only = fals
     catch (e) { $(".fl-lcap").textContent = "This topic has no lesson yet: " + (e.message || e); return; }
     if (L.closed) return;
     L.lesson = les;
+    const vs = les.voices || [], sel = $('[data-l="voice"]');
+    sel.innerHTML = vs.map((v) => `<option value="${esc(v)}">${esc(v[0].toUpperCase() + v.slice(1))}</option>`).join("")
+      + (synth ? `<option value="browser">Browser voice</option>` : "") + `<option value="off">Off (captions)</option>`;
+    if (!L.vmode || (custom() && !vs.includes(L.vmode)) || (L.vmode === "browser" && !synth)) L.vmode = (les.voice && les.voice.voice) || vs[0] || "off";
+    sel.value = L.vmode;
     $(".fl-lmade").dataset.made = les.made_by;
     $('.fl-lhead [data-l="close"]').insertAdjacentHTML("beforebegin", `<span class="fl-hint fl-lby">${les.made_by === "ai" ? "lesson" : "walkthrough of your note"}</span>`);
     if (les.made_by === "note" && les.can_make !== false) makeButton(les.job || {});
@@ -454,7 +508,7 @@ function mount({ module, topic, idea = "", scene: startScene = null, only = fals
     $(".fl-lrail").querySelectorAll("button").forEach((b) => (b.onclick = () => L.engine.seek(+b.dataset.n, { autoplay: true })));
     L.engine = createEngine(les, {
       onAction: (a, at) => act(a, at),
-      onScene: (n) => drawScene(n),
+      onScene: (n) => { drawScene(n); ensureVoice(n); },
       onMode: (m, why) => {
         playLabel(m, why);
         if (m !== "playing") hush();

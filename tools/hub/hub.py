@@ -5219,9 +5219,47 @@ def api_flow_lesson():
     out = lesson_dsl.for_topic(VAULT, a.get("module", ""), a.get("topic", ""))
     if not out:
         return jsonify({"error": "No lesson for that topic (is it a topic of this module?)."}), 404
-    from flow import practice
+    from flow import practice, lesson_voice
+    vs = lesson_voice.voices(VAULT)
+    voice = a.get("voice") if a.get("voice") in vs else (lesson_voice.DEFAULT if lesson_voice.DEFAULT in vs else "")
+    vstate = lesson_voice.annotate(VAULT, out, voice) if voice else {}
     return jsonify(out | {"job": lesson_gen.status(VAULT, a.get("module", ""), a.get("topic", "")),
-                          "can_make": practice.FINISHED_DEFAULT.get(a.get("module", "")) != "all" and a.get("module") != "Library"})
+                          "can_make": practice.FINISHED_DEFAULT.get(a.get("module", "")) != "all" and a.get("module") != "Library",
+                          "voices": vs, "voice": vstate})
+
+
+@app.post("/api/flow/voice/ensure")
+def api_flow_voice_ensure():
+    """Make the lesson's narration in a custom voice (background, CPU only), nearest the given scene first."""
+    from flow import lesson_dsl, lesson_voice
+    b = _pb()
+    les = lesson_dsl.for_topic(VAULT, str(b.get("module", "")), str(b.get("topic", "")))
+    if not les:
+        return jsonify({"error": "no lesson"}), 404
+    return jsonify(lesson_voice.ensure(VAULT, les, str(b.get("voice") or lesson_voice.DEFAULT), int(b.get("scene") or 0)))
+
+
+@app.get("/api/flow/voice/ready")
+def api_flow_voice_ready():
+    from flow import lesson_voice
+    a = request.args
+    voice = a.get("voice", "")
+    if not lesson_voice.VOICE_RE.match(voice):
+        abort(400)
+    return jsonify(lesson_voice.ready(VAULT, voice, [i for i in a.get("ids", "").split(",") if re.fullmatch(r"[0-9a-f]{16}", i)][:200]))
+
+
+@app.get("/api/flow/voice/<voice>/<lid>.ogg")
+def api_flow_voice_clip(voice, lid):
+    from flow import lesson_voice
+    if not lesson_voice.VOICE_RE.match(voice) or not re.fullmatch(r"[0-9a-f]{16}", lid):
+        abort(404)
+    f = lesson_voice.clip(VAULT, voice, lid)
+    if not f.exists():
+        abort(404)
+    resp = send_from_directory(f.parent, f.name, mimetype="audio/ogg")
+    resp.headers["Cache-Control"] = "max-age=604800"   # a clip's id is a hash of its text: it never changes
+    return resp
 
 
 @app.post("/api/flow/lesson/build")
