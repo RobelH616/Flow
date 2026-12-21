@@ -64,6 +64,10 @@ Dependencies are declared inline in each script (PEP 723), so `uv run` installs 
 uvx --with flask --with waitress --with python-frontmatter --with fsrs==6.3.2 --with sympy --with pyyaml pytest -q tools
 ```
 
+## Licence
+
+MIT, see [LICENSE](LICENSE).
+
 ## Credits
 
 Design tokens and motion are adapted from [OpenMAIC](https://github.com/THU-MAIC/OpenMAIC) (MIT, see `THIRD_PARTY/`). The Obsidian markdown skills are from obsidian-skills (licence included). Built with Claude Code as a pair programmer.
