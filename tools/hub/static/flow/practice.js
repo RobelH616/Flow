@@ -301,7 +301,8 @@ export function createPractice(root, shell) {
       <div class="fl-big">${c.pct == null ? "Nothing answered" : `${c.right}/${c.n} · ${c.pct}%`}</div>
       <div class="fl-tag">${Math.round(c.question_s / 60)} min on questions · ${Math.round(c.notes_s / 60)} min in notes${cw.length ? ` · ${cw.length} confident miss${cw.length === 1 ? "" : "es"} (back tomorrow as new questions)` : ""}</div>
       <div class="fl-preview-list"></div>
-      <div class="fl-actions"><button class="fl-btn primary" data-go="again">New block <kbd>Enter</kbd></button></div></div>`;
+      <div class="fl-actions">${shell.toToday ? `<button class="fl-btn primary" data-go="today">Back to Today <kbd>Enter</kbd></button><button class="fl-btn" data-go="again">New block</button>`
+        : `<button class="fl-btn primary" data-go="again">New block <kbd>Enter</kbd></button>`}</div></div>`;
     const list = root.querySelector(".fl-preview-list");
     (c.review || []).forEach((fb, i) => {   // timed: every question's full feedback, now
       const d = document.createElement("div");
@@ -314,12 +315,16 @@ export function createPractice(root, shell) {
     });
     const go = () => drawSetup();
     root.querySelector('[data-go="again"]').onclick = go; Q.enter = go;
+    const back = root.querySelector('[data-go="today"]');
+    if (back) { back.onclick = () => shell.toToday(); Q.enter = () => shell.toToday(); }
   }
 
   return {
     start() { Q.alive = true; drawSetup(); },
     // the lecture loop (flow/loop.py): close-out / relearn / prime / weekly quiz, run as a block here
     async startLoop(kind, module, lecture = "") { Q.alive = true; show(await post("/api/flow/loop/start", { kind, module, lecture })); },
+    // a block from Today: straight into a Practice block on these settings (no setup screen)
+    async startWith(o) { Q.alive = true; show(await post("/api/flow/practice/start", o)); },
     stop() { Q.alive = false; closeNotes(); Q.enter = null; },
     destroy() { Q.alive = false; notes.remove(); },
     askOpened() { if (Q.card?.card_id) Q.asked.add(Q.card.card_id); },

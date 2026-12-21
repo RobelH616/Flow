@@ -14,7 +14,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const get = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const set = (k, v) => localStorage.setItem(k, JSON.stringify(v));
 
-const MODES = [["study", "Study"], ["review", "Review"], ["practice", "Practice"]];
+const MODES = [["today", "Today"], ["study", "Study"], ["review", "Review"], ["practice", "Practice"]];
 const MODE_PAGES = {};
 const OLD_PAGES = [["home", "Today"], ["topics", "Topics"], ["topic", null], ["drill", "Drill"], ["cards", "Flashcards"],
   ["session", "Daily session"], ["mistakes", "Mistakes"], ["papers", "Papers"], ["cram", "Cram plan"], ["progress", "Progress"],
@@ -52,6 +52,7 @@ export async function mountFlow(view) {
       <div class="fl-where"><span class="w-topic"></span><span class="fl-scope pill" hidden></span><button class="fl-btn fl-breakbtn" data-act="break" title="Take a 5-minute break (P pauses)">Take a break</button></div>
       <div class="fl-cardroot" style="width:min(720px,100%);display:flex;justify-content:center"></div>
       <div class="fl-practiceroot" style="width:min(720px,100%);display:none;justify-content:center"></div>
+      <div class="fl-todayroot" style="width:min(720px,100%);display:none"></div>
       <details class="fl-ask"><summary>Ask about this card <kbd>/</kbd></summary><div class="fl-askbox"></div></details>
     </section>
   </div>`;
@@ -101,6 +102,7 @@ export async function mountFlow(view) {
   const player = createPlayer($(".fl-cardroot"), shell);
   const practice = createPractice($(".fl-practiceroot"), {
     onMark: (fb) => shell.onMark(fb),
+    toToday: () => setMode("today"),
     onPractice(c) {
       const p = c.practice;
       $(".w-topic").textContent = p ? `Practice · ${p.module}` : "Practice";
@@ -278,11 +280,14 @@ export async function mountFlow(view) {
     $(".fl-mod").value = m === "study" && S.pick === "auto" ? "auto" : S.module;
     $(".w-topic").textContent = "";
     $(".s-bar").style.width = "0"; $(".s-cov").textContent = "–";
-    const prac = m === "practice";
-    $(".fl-cardroot").style.display = prac ? "none" : "flex";
+    const prac = m === "practice", tod = m === "today";
+    $(".fl-cardroot").style.display = prac || tod ? "none" : "flex";
     $(".fl-practiceroot").style.display = prac ? "flex" : "none";
-    $(".fl-mod").disabled = m === "review" || prac;
-    $('[data-act="break"]').hidden = prac;
+    $(".fl-todayroot").style.display = tod ? "block" : "none";
+    $(".fl-mod").disabled = m === "review" || prac || tod;
+    $('[data-act="break"]').hidden = prac || tod;
+    $(".fl-ask").hidden = tod;
+    if (tod) { player.stop(); practice.stop(); drawToday(); return; }
     if (prac) { player.stop(); practice.start(); return; }
     practice.stop();
     player.start();
@@ -345,6 +350,7 @@ export async function mountFlow(view) {
     if (drawer.classList.contains("open") || topics.isOpen() || find.isOpen() || drawers().some((d) => d.isOpen())) return;
     if (!typing && e.key === "/") { e.preventDefault(); $(".fl-ask").open = true; return; }
     if (typing && !e.target.closest(".fl-cardroot, .fl-practiceroot")) return;   // typing in Ask: keys are text, not answers
+    if (S.mode === "today") { if (e.key === "Enter" && !typing && S.todayEnter) { e.preventDefault(); S.todayEnter(); } return; }
     if (S.mode === "practice") { if (e.key === "Escape" ? false : practice.key(e)) return; if (typing) return; }
     else if (player.key(e)) return;
     if (typing) return;
@@ -370,8 +376,43 @@ export async function mountFlow(view) {
   };
   refreshStats();
   // deep links: #/flow?module=&topic=&idea=&view=study|read|source|review|practice[&file=&page=][&loop=&lecture=]
+  // Today: the day's blocks in order, each with its minutes and one Start (flow/today.py)
+  const KIND_ICON = { prime: "◔", closeout: "◉", relearn: "↻", review: "≡", practice: "✎", quiz: "⏱", ladder: "⌘", mock: "▣", track: "➚" };
+  async function drawToday() {
+    const root = $(".fl-todayroot");
+    root.innerHTML = `<div class="fl-card"><div class="fl-hint">Working out today…</div></div>`;
+    const d = await window.api("/api/flow/today").catch((e) => ({ error: e.message }));
+    if (!alive || S.mode !== "today") return;
+    $(".w-topic").textContent = d.blocks?.length ? `Today · ${d.blocks.length} block${d.blocks.length === 1 ? "" : "s"} · about ${d.minutes} min` : "Today";
+    if (d.error) { root.innerHTML = `<div class="fl-card"><div class="fl-body">Couldn't work out today: ${esc(d.error)}</div></div>`; return; }
+    if (!d.blocks.length) {
+      root.innerHTML = `<div class="fl-card"><div class="fl-big">Nothing due today</div>
+        <div class="fl-body">Everything scheduled is done. Practice is there if you want more; otherwise rest.</div>
+        <div class="fl-actions"><button class="fl-btn primary" data-go="practice">Practice</button></div></div>`;
+      root.querySelector('[data-go="practice"]').onclick = () => setMode("practice");
+      return;
+    }
+    root.innerHTML = `<ol class="fl-today">${d.blocks.map((b, i) => `<li class="fl-tblock" data-i="${i}">
+        <span class="fl-tico" aria-hidden="true">${KIND_ICON[b.kind] || "•"}</span>
+        <div class="fl-tmain"><div class="fl-ttitle">${esc(b.title)}${b.module ? ` <span class="pill">${esc(b.module)}</span>` : ""}</div>
+          <div class="fl-hint">${esc(b.why || "")}</div>
+          ${b.progress ? `<div class="fl-tprog"><i style="width:${Math.min(100, (100 * b.progress[0]) / Math.max(1, b.progress[1]))}%"></i></div>` : ""}</div>
+        <span class="fl-tmin">${b.minutes} min</span>
+        <button class="fl-btn${i === 0 ? " primary" : ""}" data-start="${i}">Start${i === 0 ? " <kbd>Enter</kbd>" : ""}</button></li>`).join("")}</ol>`;
+    const go = (b) => {
+      const s = b.start || {};
+      if (s.mode) return setMode(s.mode);
+      if (s.href) { location.hash = s.href; return; }
+      setMode("practice");
+      if (s.loop) practice.startLoop(s.loop, s.module, s.lecture || "");
+      else if (s.practice) practice.startWith(s.practice);
+    };
+    root.querySelectorAll("[data-start]").forEach((btn) => (btn.onclick = () => go(d.blocks[+btn.dataset.start])));
+    S.todayEnter = () => go(d.blocks[0]);
+  }
   async function applyLink(q) {
-    const m = q.get("module"), t = q.get("topic"), v = q.get("view") || "study";
+    const m = q.get("module"), t = q.get("topic"), v = q.get("view") || (m && t ? "study" : "today");
+    if (v === "today") { setMode("today"); return; }
     if (v === "review") { setMode("review"); return; }
     if (v === "practice") {   // #/flow?view=practice[&loop=closeout|relearn|prime|quiz&module=&lecture=]
       setMode("practice");

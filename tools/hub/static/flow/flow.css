@@ -400,3 +400,13 @@ body.fl-fullon { overflow: hidden; }
 .fl-parsons li.fl-pdiv { counter-increment: none; justify-content: center; border-style: dashed; background: transparent; color: var(--f-muted, #888); font-size: .85em; }
 .fl-parsons li.fl-pdiv::before { content: none; }
 .fl-pws { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--f-line); border-radius: var(--f-r); }
+
+/* Today: short blocks, one Start each */
+.fl-today { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.fl-tblock { display: grid; grid-template-columns: 28px 1fr auto auto; align-items: center; gap: 12px; padding: 14px 16px;
+  border: 1px solid var(--f-line); border-radius: var(--f-r); background: var(--f-card, transparent); }
+.fl-tico { font-size: 18px; text-align: center; opacity: .8; }
+.fl-ttitle { font-weight: 600; }
+.fl-tmin { font-variant-numeric: tabular-nums; opacity: .75; white-space: nowrap; }
+.fl-tprog { height: 4px; margin-top: 6px; border-radius: 2px; background: var(--f-line); overflow: hidden; }
+.fl-tprog i { display: block; height: 100%; background: var(--f-good); }

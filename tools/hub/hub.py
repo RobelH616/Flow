@@ -4643,6 +4643,11 @@ def _warm_flow():
             _tpl.all_templates()
         except Exception as e:
             print("flow: templates warm-up:", e)
+        try:   # Today (Flow's first tab): the learner model and review queue, ~10 s cold
+            from flow import today as _today
+            _today.blocks(VAULT)
+        except Exception as e:
+            print("flow: today warm-up:", e)
     threading.Thread(target=run, daemon=True, name="flow-warm").start()
 
 
@@ -5167,6 +5172,14 @@ def api_flow_loop_today():
                     "quiz_done": loop.quiz_done_this_week(st, name), "mock_due": loop.mock_due(VAULT, name),
                     "term_week": loop.term_week(VAULT, name)})
     return jsonify({"modules": out})
+
+
+@app.get("/api/flow/today")
+def api_flow_today():
+    """Today's blocks in order with minutes (flow/today.py): Prime, Close-outs, Relearns, Review, Practice target,
+    weekend quiz, coding ladder, then the mock series and tracks."""
+    from flow import today
+    return jsonify(today.blocks(VAULT))
 
 
 @app.get("/api/flow/ladder")
