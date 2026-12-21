@@ -954,7 +954,12 @@ async function pageTopic() {
   });
   // docked tutor: tucked away it becomes a bubble (a dot = a reply arrived meanwhile); the chat, its scroll and the
   // half-typed text stay mounted, so opening it again is exactly where they left it
-  const setSide = (on) => { $("#topic-layout").classList.toggle("side-on", on); store.set("topic-side", on); if (on) { $(".tb-dot")?.setAttribute("hidden", ""); setTimeout(() => $("#topic-chat textarea")?.focus(), 30); } };
+  const setSide = async (on) => {
+    if (!on) await window.uiMotion?.leave($("#topic-side"), "right");
+    $("#topic-layout").classList.toggle("side-on", on); store.set("topic-side", on);
+    if (on) { $(".tb-dot")?.setAttribute("hidden", ""); window.uiMotion?.enter($("#topic-side"), "right"); setTimeout(() => $("#topic-chat textarea")?.focus(), 30); }
+    else window.uiMotion?.enter($("#tutor-bubble"), "scale");
+  };
   $("#a-side").onclick = () => setSide(!$("#topic-layout").classList.contains("side-on"));
   $("#side-min").onclick = () => setSide(false);
   $("#tutor-bubble").onclick = () => setSide(true);

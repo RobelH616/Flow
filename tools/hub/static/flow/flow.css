@@ -1,17 +1,24 @@
-/* Flow: one centred card, one action at a time. Design tokens first (dark by default, light option). */
+/* Flow: one centred card, one action at a time. Design tokens first (dark by default, light option).
+   Neutrals (achromatic oklch scale), the 0.625rem radius, Inter Variable and the chrome easing are adapted from
+   OpenMAIC app/globals.css and lib/edit/transitions.ts (MIT, @36aa75ebbcfdaebda6627f2efe643299741493ea;
+   THIRD_PARTY/OpenMAIC-LICENSE). ONE accent: Flow's own blue, or the student's (Settings -> Accent). */
 :root {
-  --f-bg: #0f1012; --f-surface: #17181b; --f-raised: #1e2024; --f-line: #2a2d33; --f-text: #e8e8ea;
-  --f-dim: #9a9ca3; --f-faint: #6b6e76; --f-accent: #7c9cff; --f-accent-ink: #0f1012;
+  --f-bg: oklch(0.145 0 0); --f-surface: oklch(0.205 0 0); --f-raised: oklch(0.269 0 0); --f-line: oklch(1 0 0 / 10%);
+  --f-text: oklch(0.985 0 0); --f-dim: oklch(0.708 0 0); --f-faint: oklch(0.556 0 0);
+  --f-accent: #7c9cff; --f-accent-ink: #0f1012;
   --f-good: #4fbf8b; --f-bad: #e3a04f; --f-warn: #e6b450;   /* never red: a miss is amber */
-  --f-r: 14px; --f-r-s: 9px; --f-gap: 18px; --f-t: 180ms; --f-ease: cubic-bezier(.2, .7, .2, 1);
-  --f-font: "Inter", system-ui, sans-serif; --f-mono: "JetBrains Mono", ui-monospace, monospace;
+  --f-r: 0.625rem; --f-r-s: calc(var(--f-r) - 0.25rem); --f-gap: 18px;
+  --f-chrome-ease: cubic-bezier(0.22, 1, 0.36, 1); --f-chrome-ms: 280ms;
+  --f-t: 180ms; --f-ease: var(--f-chrome-ease);
+  --f-font: "Inter Variable", "Inter", ui-sans-serif, system-ui, sans-serif; --f-mono: "JetBrains Mono", ui-monospace, monospace;
   --f-measure: 66ch;
 }
 body.flow-light {
-  --f-bg: #f6f6f4; --f-surface: #ffffff; --f-raised: #f0f0ed; --f-line: #e2e2dd; --f-text: #18191b;
-  --f-dim: #5d6067; --f-faint: #8b8e95; --f-accent: #3f5fe0; --f-accent-ink: #ffffff;
+  --f-bg: oklch(0.97 0 0); --f-surface: oklch(1 0 0); --f-raised: oklch(0.955 0 0); --f-line: oklch(0.922 0 0);
+  --f-text: oklch(0.145 0 0); --f-dim: oklch(0.46 0 0); --f-faint: oklch(0.62 0 0);
+  --f-accent: #3f5fe0; --f-accent-ink: #ffffff;
 }
-@media (prefers-reduced-motion: reduce) { :root { --f-t: 0ms; } }
+@media (prefers-reduced-motion: reduce) { :root { --f-t: 0ms; --f-chrome-ms: 0ms; } }
 
 body.flow-on { background: var(--f-bg); color: var(--f-text); }
 body.flow-on .side { display: none; }

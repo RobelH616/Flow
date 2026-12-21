@@ -55,6 +55,7 @@
       host.querySelector("[data-skip]").onclick = (e) => { e.target.disabled = true; opts.onSkip(); };
     };
     draw();
+    window.uiMotion?.enter(host.firstElementChild, "up");
     return { get rows() { return rows; } };
   }
 

@@ -20,6 +20,18 @@
   }
 })();
 </script>
+<script>
+// The one accent colour (Flow Settings -> Accent), applied before the page paints, to Flow and the older pages alike.
+window.applyAccent = function (hex) {
+  var s = document.getElementById("accent-style");
+  if (!hex || !/^#[0-9a-f]{6}$/i.test(hex)) { if (s) s.remove(); return; }
+  var n = parseInt(hex.slice(1), 16), lum = (0.2126 * (n >> 16 & 255) + 0.7152 * (n >> 8 & 255) + 0.0722 * (n & 255)) / 255;
+  if (!s) { s = document.createElement("style"); s.id = "accent-style"; document.head.appendChild(s); }
+  s.textContent = ":root, body, body.flow-light { --f-accent: " + hex + "; --accent: " + hex + "; --focus: " + hex
+    + "; --f-accent-ink: " + (lum > 0.55 ? "#111111" : "#ffffff") + "; }";
+};
+try { window.applyAccent(JSON.parse(localStorage.getItem("flow-accent"))); } catch (e) {}
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Study Hub</title>
 <link rel="manifest" href="/static/manifest.webmanifest">
@@ -72,6 +84,7 @@
 -->
 <script>window.flowReady = new Promise((ok) => (window.flowResolve = ok));</script>
 <script type="module" src="/static/flow/flow.js"></script>
+<script src="/static/motion.js"></script>
 <script src="/static/outline_editor.js"></script>
 <script src="/static/app.js"></script>
 <script>document.querySelectorAll("[data-icon]").forEach((el) => (el.outerHTML = icon(el.dataset.icon, 17)));</script>

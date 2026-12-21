@@ -212,6 +212,7 @@ export async function mountFlow(view) {
     <h3>Look and feel</h3>
     <label><input type="checkbox" data-s="light"> Light theme</label>
     <label><input type="checkbox" data-s="motion"> Motion and celebrations (confetti, pulses)</label>
+    <label class="fl-accent">Accent <input type="color" data-s="accent" aria-label="Accent colour"> <button class="fl-btn" data-s="accentreset" type="button">Default</button></label>
     <label><input type="checkbox" data-s="sound"> Sound</label>
     <h3>Read aloud (<kbd>T</kbd>)</h3>
     <label>Speed <input type="range" min="0.8" max="1.6" step="0.1" data-s="ttsrate"> <span class="fl-ttsv"></span></label>
@@ -235,6 +236,7 @@ export async function mountFlow(view) {
       shade.className = "fl-shade"; document.body.appendChild(shade);
       drawer.querySelector('[data-s="light"]').checked = document.body.classList.contains("flow-light");
       drawer.querySelector('[data-s="motion"]').checked = get("flow-motion", true);
+      drawer.querySelector('[data-s="accent"]').value = get("flow-accent", "") || getComputedStyle(document.body).getPropertyValue("--f-accent").trim().slice(0, 7) || "#7c9cff";
       drawer.querySelector('[data-s="sound"]').checked = get("flow-sound", false);
       drawer.querySelector('[data-s="ttsrate"]').value = localStorage.getItem("flow-tts-rate") || "1";
       drawer.querySelector(".fl-ttsv").textContent = (localStorage.getItem("flow-tts-rate") || "1") + "×";
@@ -276,6 +278,9 @@ export async function mountFlow(view) {
   drawer.querySelector('[data-s="ttsnext"]').onchange = (e) => localStorage.setItem("flow-tts-next", e.target.checked ? "1" : "0");
   drawer.querySelector('[data-s="lessonteach"]').onchange = (e) => localStorage.setItem("flow-lesson-teach", e.target.checked ? "1" : "0");
   drawer.querySelector('[data-s="motion"]').onchange = (e) => set("flow-motion", e.target.checked);
+  drawer.querySelector('[data-s="accent"]').oninput = (e) => { set("flow-accent", e.target.value); window.applyAccent?.(e.target.value); };
+  drawer.querySelector('[data-s="accentreset"]').onclick = () => { localStorage.removeItem("flow-accent"); window.applyAccent?.(null);
+    drawer.querySelector('[data-s="accent"]').value = getComputedStyle(document.body).getPropertyValue("--f-accent").trim().slice(0, 7) || "#7c9cff"; };
   drawer.querySelector('[data-s="sound"]').onchange = (e) => { set("flow-sound", e.target.checked); if (e.target.checked) sound.right(); };
   drawer.querySelectorAll("a").forEach((a) => a.addEventListener("click", () => openSettings(false)));
 

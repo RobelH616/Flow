@@ -61,7 +61,7 @@ WEB = {   # local name -> pinned CDN URL (licences: marked MIT, KaTeX MIT, Inter
     "katex/contrib/auto-render.min.js": "https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js",
 }
 KATEX_FONTS = "https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/fonts/"
-GOOGLE_FONTS = ("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;650"
+GOOGLE_FONTS = ("https://fonts.googleapis.com/css2?family=Inter:wght@100..900"   # the variable font: every weight
                 "&family=JetBrains+Mono:wght@400;500&display=swap")
 
 
@@ -91,19 +91,19 @@ def _save(name: str, data: bytes):
     print(f"  {name}: {len(data) // 1024} KB")
 
 
-def fetch_web(force: bool = False) -> int:
+def fetch_web(force: bool = False, fonts_only: bool = False) -> int:
     import re
     got = 0
-    for name, url in WEB.items():
+    for name, url in ({} if fonts_only else WEB).items():
         if force or not (WEB_DEST / name).exists():
             _save(name, _get(url))
             got += 1
-    css = (WEB_DEST / "katex" / "katex.min.css").read_text(encoding="utf-8")
+    css = "" if fonts_only else (WEB_DEST / "katex" / "katex.min.css").read_text(encoding="utf-8")
     for font in sorted(set(re.findall(r"url\(fonts/([^)]+\.woff2)\)", css))):
         if force or not (WEB_DEST / "katex" / "fonts" / font).exists():
             _save(f"katex/fonts/{font}", _get(KATEX_FONTS + font))
             got += 1
-    if force or not (WEB_DEST / "fonts.css").exists():   # Google's CSS, with each font file saved beside it
+    if force or fonts_only or not (WEB_DEST / "fonts.css").exists():   # Google's CSS, with each font file saved beside it
         browser = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
         text = _get(GOOGLE_FONTS, browser).decode("utf-8")
         for i, url in enumerate(dict.fromkeys(re.findall(r"url\((https://[^)]+\.woff2)\)", text))):
@@ -120,7 +120,7 @@ def fetch_web(force: bool = False) -> int:
 
 if __name__ == "__main__":
     if "--web" in sys.argv:
-        n = fetch_web("--force" in sys.argv)
+        n = fetch_web("--force" in sys.argv, fonts_only="--fonts" in sys.argv)
         print(f"{n} file(s) downloaded" if n else "already present", f"in {WEB_DEST}")
     else:
         n = fetch("--force" in sys.argv)
