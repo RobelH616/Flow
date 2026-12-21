@@ -249,7 +249,7 @@ function mount({ module, topic, idea = "", scene: startScene = null, only = fals
   function drawScene(n, preview = false) {
     const sc = L.lesson.scenes[n];
     hideSpot(); hideLaser(); hush(); items.innerHTML = ""; $(".fl-lcheck").hidden = true;
-    $(".fl-lscene").textContent = sc.title || `Scene ${n + 1}`;
+    $(".fl-lscene").innerHTML = inline(sc.title || `Scene ${n + 1}`);
     $(".fl-lpos").textContent = `${n + 1} / ${L.lesson.scenes.length}`;
     $(".fl-lmade").innerHTML = sc.generated ? `<span class="pill">[generated]</span>` : "";
     $(".fl-lrail").querySelectorAll("button").forEach((b) => { b.classList.toggle("on", +b.dataset.n === n); if (+b.dataset.n === n) b.scrollIntoView({ block: "nearest", inline: "nearest" }); });
@@ -411,10 +411,29 @@ function mount({ module, topic, idea = "", scene: startScene = null, only = fals
     }
     const why = st === "refused" || st === "error" ? `<span class="fl-hint" title="${esc(job.error || "")}">${esc((job.error || "").slice(0, 90))}</span>` : "";
     b.innerHTML = `${why}<button class="fl-btn" data-l="make" title="Write a narrated lesson with board work from your lecture pages (Sonnet, about 1 + one call a scene; every quote is checked word for word)">Make a lesson (AI)</button>`;
-    b.querySelector("button").onclick = async () => {
-      b.innerHTML = `<span class="fl-pulse fl-hint">starting…</span>`;
-      const r = await window.api("/api/flow/lesson/build", { module, topic }).catch((e) => ({ status: "error", error: String(e.message || e) }));
-      makeButton(r);
+    b.querySelector("button").onclick = async () => {   // the scene plan first (one call), reviewed, then the scenes
+      L.engine?.pause();
+      b.innerHTML = `<span class="fl-pulse fl-hint">planning the scenes…</span>`;
+      const p = await window.api("/api/flow/lesson/plan", { module, topic }).catch((e) => ({ error: String(e.message || e) }));
+      if (p.error) return makeButton({ status: "error", error: p.error });
+      b.innerHTML = "";
+      const sheet = document.createElement("div"); sheet.className = "fl-lplan";
+      root.appendChild(sheet);
+      const lab = Object.fromEntries(p.ideas.map((i) => [i.id, i.label]));
+      const start = async (scenes) => {
+        sheet.remove();
+        b.innerHTML = `<span class="fl-pulse fl-hint">starting…</span>`;
+        const r = await window.api("/api/flow/lesson/build", { module, topic, scenes }).catch((e) => ({ status: "error", error: String(e.message || e) }));
+        makeButton(r);
+      };
+      window.outlineReview.mount(sheet, {
+        title: `Lesson plan: ${topic}`, purposeKey: "kind", showN: false, editableLabel: "title", buildLabel: "Write these scenes",
+        purposes: [{ id: "explain", why: "explain the idea(s)" }, { id: "worked", why: "step through an example" }],
+        note: "Each scene teaches the ideas under it. Drop or reorder scenes, retitle them, switch explain/worked, then write them (about a minute a scene).",
+        rows: p.scenes.map((s) => ({ ...s, sub: s.ideas.map((x) => lab[x]).join(" · ").slice(0, 160) })),
+        addOptions: p.ideas.map((i) => ({ label: `Scene on: ${i.label.slice(0, 70)}`, row: { title: i.label.slice(0, 60), kind: "explain", target: "note_block", ideas: [i.id], sub: i.label, __key: "add:" + i.id } })),
+        onBuild: (rows) => start(rows), onSkip: () => start(p.scenes),
+      });
     };
   }
 
@@ -431,7 +450,7 @@ function mount({ module, topic, idea = "", scene: startScene = null, only = fals
     if (les.made_by === "note" && les.can_make !== false) makeButton(les.job || {});
     noteEl.innerHTML = (les.blocks || []).map((b) => `<div class="fl-lblock" data-el="${esc(b.id)}"></div>`).join("");
     (les.blocks || []).forEach((b) => { const el = noteEl.querySelector(`[data-el="${CSS.escape(b.id)}"]`); window.renderMd?.(b.md, el); sanitize(el); });
-    $(".fl-lrail").innerHTML = les.scenes.map((s, i) => `<button data-n="${i}" title="${esc(s.title || "")}"><i>${i + 1}</i><span>${esc((s.title || s.kind).slice(0, 38))}</span></button>`).join("");
+    $(".fl-lrail").innerHTML = les.scenes.map((s, i) => `<button data-n="${i}" title="${esc(spoken(s.title || ""))}"><i>${i + 1}</i><span>${inline(s.title || s.kind)}</span></button>`).join("");
     $(".fl-lrail").querySelectorAll("button").forEach((b) => (b.onclick = () => L.engine.seek(+b.dataset.n, { autoplay: true })));
     L.engine = createEngine(les, {
       onAction: (a, at) => act(a, at),

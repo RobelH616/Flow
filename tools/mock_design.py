@@ -220,6 +220,31 @@ def design(model: dict, mistakes: list[dict], alive: set[str], module: str, bp: 
 
 
 # ---------------------------------------------------------------- 5. fill
+def from_outline(model: dict, mistakes: list[dict], module: str, bp: dict, rows: list[dict]) -> dict:
+    """Slots from an outline the student reviewed (tools/outline.py): their topics, order, purposes and counts; the
+    difficulty and target misconception are set the same way design() sets them."""
+    opens = _open_mistakes(mistakes, module)
+    topics = {n: t for n, t in model["topics"].items() if t.get("module") == module}
+    strand_of = lambda lec: next((s["name"] for s in bp["strands"] if re.match(s.get("lectures", ".*"), lec or "")), bp["strands"][0]["name"] if bp["strands"] else "")
+    slots = []
+    for r in rows:
+        t = topics.get(r["topic"])
+        if not t:
+            continue
+        now = t.get("now")
+        ms = sorted(opens.get(r["topic"], []), key=lambda m: m.get("date", ""), reverse=True)
+        mis = next((m.get("misconception") or m.get("pattern") for m in ms if m.get("misconception") or m.get("pattern")), "")
+        for nth in range(1, int(r["n"]) + 1):
+            p = r["purpose"]
+            diff = {"fix": 1 if (now is not None and now < 0.35) else 2, "probe": 2, "maintain": 2, "sharpen": 3}[p]
+            slots.append({"strand": strand_of(t.get("lecture")), "topic": r["topic"], "purpose": p, "difficulty": min(3, diff + nth - 1),
+                          "misconception": mis or "", "lecture": t.get("lecture", ""), "now": now})
+    for i, x in enumerate(slots, 1):
+        x["n"] = i
+    return {"module": module, "slots": slots, "notes": ["built from the outline you reviewed"],
+            "counts": {p: sum(1 for x in slots if x["purpose"] == p) for p in ORDER}}
+
+
 def bank_history(vault: Path, rows: list[dict], module: str) -> dict[str, list[dict]]:
     """bank.history plus the bank questions answered inside personal mocks (results rows carry the mock's Q ids)."""
     from learner import bank
@@ -457,7 +482,7 @@ def _imported(items: list[dict], pdf: str) -> bool:
 def build(vault: Path, module: str, *, force: bool = False, generator=None, importer=None, model_fn=None,
           today: dt.date | None = None, rng: random.Random | None = None, log=print, only: set[str] | None = None,
           boost: dict[str, float] | None = None, exclude: set[str] = frozenset(), questions: int | None = None,
-          extra_items=None) -> dict:
+          extra_items=None, outline: list[dict] | None = None) -> dict:
     """Make one personal mock. generator(topics, per_topic) / importer(pdf) / model_fn() are injectable for tests."""
     from learner import bank
     import mistakes as mistake_log
@@ -506,7 +531,7 @@ def build(vault: Path, module: str, *, force: bool = False, generator=None, impo
     m = model_fn()
     ms = mistake_log.load(vault)
     alive = bank.alive_labels(vault)
-    d = design(m, ms, alive, module, bp, today, rng, only=only, boost=boost)
+    d = from_outline(m, ms, module, bp, outline) if outline else design(m, ms, alive, module, bp, today, rng, only=only, boost=boost)
     log("Design: " + ", ".join(f"{d['counts'][p]} {p}" for p in ORDER if d["counts"][p]))
     for n in d["notes"]:
         log(f"  note: {n}")
@@ -595,6 +620,7 @@ def main():
     ap.add_argument("cmd", choices=["status", "design", "build"])
     ap.add_argument("--module", required=True)
     ap.add_argument("--force", action="store_true", help="skip the learnt-everything gate (testing only)")
+    ap.add_argument("--outline", metavar="FILE.json", help="build from an outline the student reviewed (tools/outline.py rows)")
     a = ap.parse_args()
     if a.cmd == "status":
         print(json.dumps(status(VAULT, a.module), indent=1))
@@ -613,7 +639,8 @@ def main():
         sys.exit(2)
     pr = Progress(VAULT, a.module)
     try:
-        out = build(VAULT, a.module, force=a.force, log=pr.step)
+        outl = json.loads(Path(a.outline).read_text(encoding="utf-8")) if a.outline else None
+        out = build(VAULT, a.module, force=a.force, log=pr.step, outline=outl)
         pr.done(state="done", **out)
     except PermissionError as e:
         pr.step(str(e))

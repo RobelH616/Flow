@@ -304,8 +304,23 @@ function addUndo(el, j) {
     } catch (err) { toast(err.message.replace(/^\d+ /, "").slice(0, 140), 6000); }
   };
 }
+// Reply chips: a tutor turn may end with "**Reply:** a | b | c" (TUTOR_PROMPT rule 3c); shown as buttons that send
+// that text as the student's message (the cue_user pattern from OpenMAIC, MIT @36aa75eb). Only on the latest turn.
+function cueChips(root, onChip) {
+  const ps = [...root.querySelectorAll("p")].filter((p) => /^\s*Reply:/.test(p.textContent) && p.querySelector("strong"));
+  const p = ps[ps.length - 1];
+  if (!p) return;
+  const opts = p.textContent.replace(/^\s*Reply:\s*/, "").split("|").map((x) => x.trim()).filter(Boolean).slice(0, 4);
+  if (opts.length < 2 || !onChip) { p.remove(); return; }
+  const box = document.createElement("div");
+  box.className = "cue-chips"; box.setAttribute("role", "group"); box.setAttribute("aria-label", "Quick replies");
+  opts.forEach((o) => { const c = document.createElement("button"); c.className = "ghost small cue-chip"; c.textContent = o;
+    c.onclick = () => { box.querySelectorAll("button").forEach((x) => (x.disabled = true)); c.classList.add("on"); onChip(o); };
+    box.appendChild(c); });
+  p.replaceWith(box);
+}
 // Render a live job card into `el`. Resolves when the job finishes.
-function jobCard(el, id, { onDone, compact, onCancel, dismiss } = {}) {
+function jobCard(el, id, { onDone, compact, onCancel, dismiss, onChip } = {}) {
   const token = alive;
   running.add(id); updateBadge();
   el.innerHTML = `<div class="job"><div class="title"><span class="spinner"></span><span class="t">Working…</span><button class="ghost small job-stop" title="Stop this (e.g. a message sent by mistake)">Cancel</button></div>
@@ -345,6 +360,7 @@ function jobCard(el, id, { onDone, compact, onCancel, dismiss } = {}) {
           $(".result", el).innerHTML = `<details class="job-sum"><summary class="small muted">Show what it did</summary><div></div></details>`;
           renderMd(j.result, $(".job-sum div", el));
         } else renderMd(j.result, $(".result", el));
+        if (j.kind === "chat") cueChips($(".result", el), onChip);
         $(".result", el).insertAdjacentHTML("afterbegin", checkBadge(j));
         $(".links", el).insertAdjacentHTML("afterbegin", changedLinks(j.changed) + (j.saved_to
           ? `<a class="btn ghost" href="${hubLink(j.saved_to)}" title="${esc(j.saved_to)}">${icon("check", 14)} Saved in Obsidian</a>`
@@ -554,9 +570,14 @@ function wireMocks(el, redraw) {
   }));
   $$("[data-mockgen]", el).forEach((b) => (b.onclick = async () => {
     b.disabled = true;
-    try { await api("/api/mockgen", { module: b.dataset.mockgen }); toast("Building your mock: it takes a few minutes, longer if new questions have to be written and checked"); }
-    catch (e) { toast(e.message.replace(/^\d+ /, "").slice(0, 160)); }
-    redraw();
+    let host = b.closest("li, .card, section")?.querySelector(".ol-host");
+    if (!host) { host = document.createElement("div"); host.className = "ol-host"; b.after(host); }
+    window.outlineReview.review({ host, kind: "mock", module: b.dataset.mockgen, title: `${b.dataset.mockgen} mock: the plan`, buildLabel: "Write this mock",
+      build: async (outline) => {
+        try { await api("/api/mockgen", { module: b.dataset.mockgen, ...(outline ? { outline } : {}) }); toast("Building your mock: it takes a few minutes, longer if new questions have to be written and checked"); }
+        catch (e) { toast(e.message.replace(/^\d+ /, "").slice(0, 160)); }
+        redraw();
+      } });
   }));
 }
 function pollMocks(ms, redraw) {   // while a mock is being built, refresh every few seconds (stops when you leave)
@@ -896,7 +917,8 @@ async function pageTopic() {
     ${c.gaps.length ? `<div class="card flat" style="margin-bottom:14px;border-left:3px solid var(--weak)"><h2>Your mistakes on this</h2><ul class="list">${c.gaps.map((g) => `<li class="small">${esc(g)}</li>`).join("")}</ul></div>` : ""}
     <div class="card flat hidden" id="topic-slides" style="margin-bottom:14px"><h2>Lecture slides</h2><div class="chips"></div></div>
     <div class="card"><div id="note"></div></div></div>
-    <aside class="topic-side card" id="topic-side"><div class="small faint" style="margin-bottom:6px">Tutor · ask follow-ups or answer the check questions here</div><div id="topic-chat"></div></aside></div>
+    <aside class="topic-side card" id="topic-side"><div class="side-head small faint"><span>Tutor · ask follow-ups or answer the check questions here</span><button class="ghost small" id="side-min" title="Tuck the tutor away (it keeps your place and anything half-typed)" aria-label="Tuck the tutor away">${icon("x", 13)}</button></div><div id="topic-chat"></div></aside>
+    <button class="tutor-bubble" id="tutor-bubble" title="Open the tutor (it kept your place)" aria-label="Open the tutor">${icon("tutor", 20)}<i class="tb-dot" hidden></i></button></div>
     <div id="seq-bottom"></div>`;
   view.insertAdjacentHTML("afterbegin", '<div id="seq-top"></div>');
   // the tutor beside the topic: one remembered thread per topic; explanations it gives are saved to this topic
@@ -928,9 +950,14 @@ async function pageTopic() {
     starters: ["Give me a check question on this", "I don't get this part:", "Explain it with a different example", "Here's my answer to the check question:"],
     placeholder: "Ask about this topic, or type your answer to a check question…",
     empty: `Ask anything about ${n.name}, or answer a check question here. Explanations are saved to this topic.`,
-    onReply: () => loadExpl(),
+    onReply: () => { loadExpl(); if (!$("#topic-layout")?.classList.contains("side-on")) $(".tb-dot")?.removeAttribute("hidden"); },
   });
-  $("#a-side").onclick = () => store.set("topic-side", $("#topic-layout").classList.toggle("side-on"));
+  // docked tutor: tucked away it becomes a bubble (a dot = a reply arrived meanwhile); the chat, its scroll and the
+  // half-typed text stay mounted, so opening it again is exactly where they left it
+  const setSide = (on) => { $("#topic-layout").classList.toggle("side-on", on); store.set("topic-side", on); if (on) { $(".tb-dot")?.setAttribute("hidden", ""); setTimeout(() => $("#topic-chat textarea")?.focus(), 30); } };
+  $("#a-side").onclick = () => setSide(!$("#topic-layout").classList.contains("side-on"));
+  $("#side-min").onclick = () => setSide(false);
+  $("#tutor-bubble").onclick = () => setSide(true);
   $("#a-done").onclick = async () => {
     const on = !$("#a-done").dataset.on;
     const r = await api("/api/topic/done", { name: n.name, done: on });
@@ -1004,8 +1031,11 @@ async function pageTopic() {
   $("#a-explain").onclick = () => inlineExplain($("#topic-inline"), {
     title: n.name, module: c.module || "", topic: n.path, onDone: (j) => (j && j.status === "done" ? gapsAfter() : loadExpl()),
     message: `Explain ${n.name} step by step using my course's notation.` });
-  $("#a-paper").onclick = () => startAction({ ...base, action: "paper_quick" }, $("#topic-job"));
-  $("#a-code").onclick = () => startAction({ ...base, action: "problem" }, $("#topic-job"));
+  // expensive builds show their plan first (drop / reorder / add, or Just build it)
+  const reviewed = (action, title) => window.outlineReview.review({ host: $("#topic-job"), kind: action, module: c.module, topic: n.name, title,
+    build: (outline) => startAction({ ...base, action, ...(outline ? { outline } : {}) }, $("#topic-job")) });
+  $("#a-paper").onclick = () => reviewed("paper_quick", "Quick quiz: the plan");
+  $("#a-code").onclick = () => reviewed("problem", "Coding problem: the plan");
   $("#a-vid").onclick = () => startAction({ ...base, action: "explainers" }, $("#topic-job"));
 }
 
@@ -1375,8 +1405,11 @@ async function pagePapers() {
     else { b.dataset.armed = 1; b.textContent = "Click again to delete forever"; } }));
   restoreJob("papers", $("#papers-job"));
   const refreshList = () => setTimeout(() => { if (location.hash.startsWith("#/papers")) route(); }, 600);
-  $("#p-go").onclick = () => startAction({ action: $("#p-type").value, module: $("#p-mod").value, topic: $("#p-topic").value, notes: $("#p-notes").value, context: "papers" },
-    $("#papers-job"), { compact: true, onDone: refreshList });
+  $("#p-go").onclick = () => {
+    const body = { action: $("#p-type").value, module: $("#p-mod").value, topic: $("#p-topic").value, notes: $("#p-notes").value, context: "papers" };
+    window.outlineReview.review({ host: $("#papers-job"), kind: body.action, module: body.module, topic: body.topic, title: "Your paper: the plan", buildLabel: "Write this paper",
+      build: (outline) => startAction({ ...body, ...(outline ? { outline } : {}) }, $("#papers-job"), { compact: true, onDone: refreshList }) });
+  };
 }
 
 // Exam wrapper: three short questions after a paper is marked (metacognition); the tutor sees your plan
@@ -1743,7 +1776,8 @@ async function pageCode() {
     restoreJob("code", $("#code-job"), { compact: true });
     const refreshList = () => setTimeout(() => { if (location.hash.startsWith("#/code")) route(); }, 600);
     const val = () => ({ module: $("#c-mod").value, topic: $("#c-topic").value, notes: $("#c-notes").value, context: "code" });
-    $("#c-go").onclick = () => startAction({ action: "problem", ...val() }, $("#code-job"), { compact: true, onDone: refreshList });
+    $("#c-go").onclick = () => window.outlineReview.review({ host: $("#code-job"), kind: "problem", module: val().module, topic: val().topic, title: "Coding problem: the plan",
+      build: (outline) => startAction({ action: "problem", ...val(), ...(outline ? { outline } : {}) }, $("#code-job"), { compact: true, onDone: refreshList }) });
     $("#c-teach").onclick = () => { if (!$("#c-topic").value) return toast("Pick a topic first"); startAction({ action: "teach", ...val() }, $("#code-job"), { compact: true }); };
   }
   if (cur === "leetcode" && $("#cp-go")) {
@@ -1919,7 +1953,7 @@ async function pageTutor() {
   let topic = sessionStorage.getItem("tutor-topic") || "";   // started from a topic's page: its explanations are saved there
   sessionStorage.removeItem("tutor-topic");
   const MODES = [["auto", "Any (just ask)"], ["teach", "Teach me"], ["deep", "Deep understanding"], ["socratic", "Tutor me by questions (levels 0-5)"],
-    ["worked", "Worked example"], ["exam", "Exam practice (marked)"], ["code", "Programming help"], ["misconception", "Find my misconception"], ["revise", "Revise my weak spots"], ["project", "Project mentor"], ["teachback", "I'll teach it to you (feedback)"]];
+    ["worked", "Worked example"], ["exam", "Exam practice (marked)"], ["code", "Programming help"], ["misconception", "Find my misconception"], ["revise", "Revise my weak spots"], ["zpd", "Practise just past what I can do"], ["poe", "Predict, observe, explain"], ["feynman", "Feynman: explain it simply"], ["project", "Project mentor"], ["teachback", "I'll teach it to you (feedback)"]];
   const mode = store.get("tutor-mode", "auto");
   view.innerHTML = `<div class="head"><h1>Tutor</h1><div class="row"><select id="t-mode" aria-label="Tutor mode">${MODES.map(([k, l]) => `<option value="${k}" ${k === mode ? "selected" : ""}>${l}</option>`).join("")}</select><select id="t-module">${moduleOptions(mod)}</select><a class="btn ghost" href="#/teachback" title="Teach a topic out loud and get feedback">${icon("mic", 14)} Teach it back</a><button id="newchat">New chat</button></div></div>
     <p class="small muted" style="margin-top:-6px">Checks your Obsidian notes and past mistakes first, checks exact course content against your lecture files (with page numbers), then teaches and quizzes you. Every chat is saved in <em>Chats/</em> in Obsidian.</p>
@@ -2254,7 +2288,15 @@ async function chatPanel(el, opts) {
   attachMic($(".mic-slot", el), ta, { ...micOpts, after: sendNow });
   if (opts.micBig) attachMic($(".cp-bigmic", el), ta, { ...micOpts, big: true, bigLabel: "Start teaching", after: sendNow });
   const addMe = (t) => { const d = document.createElement("div"); d.className = "msg me"; d.textContent = t; msgs.appendChild(d); return d; };
-  const addBot = (id, onCancel) => { const d = document.createElement("div"); d.className = "msg bot"; msgs.appendChild(d); jobCard(d, id, { onCancel }).then(() => (msgs.scrollTop = msgs.scrollHeight)); return d; };
+  // only the newest reply keeps its chips: older ones are answered already
+  const chip = (d) => (t) => { if (d === [...msgs.querySelectorAll(".msg.bot")].pop()) send(t); };
+  const addBot = (id, onCancel, last = true) => { const d = document.createElement("div"); d.className = "msg bot"; msgs.appendChild(d);
+    jobCard(d, id, { onCancel, onChip: last ? chip(d) : null }).then(() => { if (!restoreScroll()) msgs.scrollTop = msgs.scrollHeight; }); return d; };
+  // a half-typed message and the scroll position survive closing the panel, leaving the page or a reload
+  const draftKey = "draft:" + opts.key, scrollKey = "cp-scroll:" + opts.key;
+  let scrollWanted = sessionStorage.getItem(scrollKey);
+  const restoreScroll = () => { if (scrollWanted === null) return false; msgs.scrollTop = +scrollWanted; return true; };
+  msgs.addEventListener("scroll", () => { scrollWanted = null; sessionStorage.setItem(scrollKey, String(msgs.scrollTop)); }, { passive: true });
   if (chatId) {
     const js = (await api(`/api/jobs?context=${encodeURIComponent("chat:" + chatId)}`)).reverse().filter((j) => j.status !== "cancelled");
     // fold: earlier questions go in a collapsed list (open one to see its answer); only the latest stays open
@@ -2265,7 +2307,8 @@ async function chatPanel(el, opts) {
       msgs.appendChild(box);
       $$("details.cp-old", box).forEach((d) => d.addEventListener("toggle", () => { const b = $(".msg", d); if (d.open && !b.dataset.done) { b.dataset.done = 1; jobCard(b, d.dataset.id); } }));
     }
-    js.slice(old.length).forEach((j) => { addMe(j.user_message || j.title); addBot(j.id); });
+    const shown = js.slice(old.length);
+    shown.forEach((j, i) => { addMe(j.user_message || j.title); addBot(j.id, null, i === shown.length - 1); });
   }
   if (opts.fold) {   // start a fresh thread here; the old one stays in Obsidian (Chats/ and the topic's explanations)
     const nb = document.createElement("button"); nb.className = "ghost small cp-new"; nb.textContent = "Fresh start";
@@ -2276,12 +2319,12 @@ async function chatPanel(el, opts) {
   if (!msgs.children.length) msgs.innerHTML = `<div class="empty small">${esc(opts.empty || "Ask a question to start.")}</div>`;
   const send = async (m) => {
     m = (m ?? ta.value).trim(); if (!m) return;
-    ta.value = ""; $(".empty", msgs)?.remove();
+    ta.value = ""; store.set(draftKey, ""); scrollWanted = null; $(".empty", msgs)?.remove();
     const me = addMe(m);
     const about = opts.about ? await opts.about() : "";
     const r = await api("/api/chat", { message: m, chat_id: chatId, module: opts.module || "", mode: opts.mode || "project", about, note_task: opts.noteTask || "", note: opts.note || "", note_teachback: opts.noteTeachback || "", note_interview: opts.noteInterview || "", topic: opts.topic || "", deep: deepOn(null, el) });
     if (!chatId) { chatId = r.chat_id; const t = store.get("threads", {}); t[opts.key] = chatId; store.set("threads", t); }
-    const bot = addBot(r.job, () => { me.remove(); bot.remove(); ta.value = m; ta.focus(); toast("Cancelled: edit it and send again"); });
+    const bot = addBot(r.job, () => { me.remove(); bot.remove(); ta.value = m; store.set(draftKey, m); ta.focus(); toast("Stopped: edit it and send again"); });
     msgs.scrollTop = msgs.scrollHeight;
     if (opts.onReply) (async () => {   // tell the page once the reply has finished (it was saved to Obsidian by then)
       for (let k = 0; k < 120; k++) { await new Promise((ok) => setTimeout(ok, 3000));
@@ -2290,7 +2333,10 @@ async function chatPanel(el, opts) {
   };
   $(".cp-send", el).onclick = () => send();
   ta.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } };
-  ta.oninput = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 180) + "px"; };
+  ta.oninput = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 180) + "px"; store.set(draftKey, ta.value); };
+  if (store.get(draftKey, "")) { ta.value = store.get(draftKey, ""); ta.oninput(); }
+  // Esc in the box stops a reply that's still being written (same as its Cancel: the text comes back to edit)
+  ta.addEventListener("keydown", (e) => { if (e.key !== "Escape") return; const stop = [...msgs.querySelectorAll(".job-stop")].pop(); if (stop && !stop.disabled) { e.preventDefault(); e.stopPropagation(); stop.click(); } });
   $$("[data-s]", el).forEach((b) => (b.onclick = () => b.dataset.s.endsWith(":") ? (ta.value = b.dataset.s + " ", ta.focus()) : send(b.dataset.s)));
   return { send };
 }

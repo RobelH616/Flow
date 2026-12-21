@@ -56,7 +56,12 @@ export function createExam() {
           <div class="fl-actions">${s.ready ? `<button class="fl-btn primary" data-start="${esc(x.module)}">Start the mock</button>` : ""}
           <button class="fl-btn" data-gen="${esc(x.module)}" ${x.unlocked && !s.building ? "" : "disabled"}>${s.building ? "Writing…" : "Generate"}</button></div></section>`;
       }).join("");
-    d.body.querySelectorAll("[data-gen]").forEach((b) => (b.onclick = async () => { await window.api("/api/mockgen", { module: b.dataset.gen }).catch((e) => window.toast?.(e.message, 6000)); d.load(); }));
+    d.body.querySelectorAll("[data-gen]").forEach((b) => (b.onclick = () => {   // the plan first (drop / reorder / add, or Just build it)
+      let host = b.closest("section").querySelector(".ol-host");
+      if (!host) { host = document.createElement("div"); host.className = "ol-host"; b.closest("section").appendChild(host); }
+      window.outlineReview.review({ host, kind: "mock", module: b.dataset.gen, title: "The mock's plan", buildLabel: "Write this mock",
+        build: async (outline) => { await window.api("/api/mockgen", { module: b.dataset.gen, ...(outline ? { outline } : {}) }).catch((e) => window.toast?.(e.message, 6000)); d.load(); } });
+    }));
     d.body.querySelectorAll("[data-start]").forEach((b) => (b.onclick = async () => {
       const r = await window.api("/api/mock/start", { module: b.dataset.start }).catch((e) => ({ error: e.message }));
       if (r.path) location.hash = `#/legacy/paper?path=${encodeURIComponent(r.path)}`;   // the paper page stays as it is for now

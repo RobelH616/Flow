@@ -185,25 +185,22 @@ def _guard(vault: Path, module: str):
         raise Refused("Today's AI budget is nearly used (80%+): lessons wait until tomorrow so marking keeps priority.")
 
 
-def build(vault: Path, module: str, topic: str, calls=None, search=None, text_of=None, verify=None, force=False) -> dict:
-    """Make (or return the current) AI lesson for a topic. calls/search/text_of/verify are for tests."""
-    from flow import ideas as ideas_mod, spend
-    _guard(vault, module)
+def _context(vault: Path, module: str, topic: str, search=None, text_of=None):
+    from flow import ideas as ideas_mod
     entry = ideas_mod.topic_entry(vault, module, topic)
     if not entry:
         raise Refused("No such topic in this module.")
-    if not force and (have := L.load(vault, module, topic, entry["hash"])):
-        return have
-    call_ = calls or (lambda system, prompt, schema: call(system, prompt, schema, vault))
     note_text = (vault / entry["note"]).read_text(encoding="utf-8", errors="replace")
-    bl = L.blocks(note_text)
     idea_list = [i for i in entry["ideas"] if L.plain(i.get("label", ""))]
-    ps = pages(vault, module, topic, idea_list, search, text_of)
+    return entry, note_text, idea_list, pages(vault, module, topic, idea_list, search, text_of)
+
+
+def _outline(call_, module, topic, entry, idea_list, ps) -> list[dict]:
     ideas_txt = "\n".join(f"- {i['id']}: {L.plain(i['label'])}" for i in idea_list)
     sysm, user = prompts.build("outline", {"module": module, "topic": topic, "lecture": entry.get("lecture", ""),
                                            "ideas": ideas_txt, "excerpts": _excerpts(ps), "max_scenes": MAX_SCENES})
     outline = call_(sysm, user, OUTLINE_SCHEMA)
-    known = {i["id"]: i for i in idea_list}
+    known = {i["id"] for i in idea_list}
     plan = []
     for s in (outline.get("scenes") or [])[:MAX_SCENES]:
         ids = [x for x in s.get("ideas", []) if x in known]
@@ -213,6 +210,61 @@ def build(vault: Path, module: str, topic: str, calls=None, search=None, text_of
     missing = [i["id"] for i in idea_list if i["id"] not in covered]
     if missing:   # every idea is taught: leftovers become one more scene
         plan.append({"title": "The rest of the topic", "kind": "explain", "target": "note_block", "ideas": missing, "key_points": []})
+    return plan
+
+
+def clean_plan(plan, idea_ids: set[str], page_ids: set[str]) -> list[dict]:
+    """A scene plan the student edited (dropped, reordered, retitled, added scenes): only known ideas and pages, the
+    fields the scene step reads, at most MAX_SCENES. Dropped ideas stay dropped (their choice)."""
+    out = []
+    for s in plan if isinstance(plan, list) else []:
+        if not isinstance(s, dict):
+            continue
+        ids = [x for x in s.get("ideas", []) if x in idea_ids][:6]
+        if not ids:
+            continue
+        kind = s.get("kind") if s.get("kind") in ("explain", "worked") else "explain"
+        target = s.get("target") if s.get("target") in ("note_block", "pdf_page", "board") else "note_block"
+        row = {"title": re.sub(r"\s+", " ", str(s.get("title") or "Scene")).strip()[:120], "kind": kind, "target": target, "ideas": ids,
+               "excerpts": [x for x in s.get("excerpts", []) if x in page_ids][:6],
+               "key_points": [str(k)[:160] for k in (s.get("key_points") or [])][:5]}
+        if s.get("page") in page_ids:
+            row["page"] = s["page"]
+        out.append(row)
+        if len(out) >= MAX_SCENES:
+            break
+    return out
+
+
+def plan(vault: Path, module: str, topic: str, calls=None, search=None, text_of=None) -> dict:
+    """The proposed scenes (one Sonnet call), for the student to review before the expensive part."""
+    _guard(vault, module)
+    entry, _, idea_list, ps = _context(vault, module, topic, search, text_of)
+    call_ = calls or (lambda system, prompt, schema: call(system, prompt, schema, vault))
+    scenes = _outline(call_, module, topic, entry, idea_list, ps)
+    out = {"module": module, "topic": topic, "scenes": scenes, "ideas": [{"id": i["id"], "label": L.plain(i["label"])[:160]} for i in idea_list],
+           "pages": [{"id": p["id"], "file": p["file"], "page": p["page"]} for p in ps]}
+    f = L.store_dir(vault) / f"{L.key(module, topic)}.plan.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    return out
+
+
+def build(vault: Path, module: str, topic: str, calls=None, search=None, text_of=None, verify=None, force=False,
+          scenes_plan: list | None = None) -> dict:
+    """Make (or return the current) AI lesson for a topic. scenes_plan: the outline the student reviewed (skips the
+    outline call). calls/search/text_of/verify are for tests."""
+    from flow import spend
+    _guard(vault, module)
+    entry, note_text, idea_list, ps = _context(vault, module, topic, search, text_of)
+    if not force and not scenes_plan and (have := L.load(vault, module, topic, entry["hash"])):
+        return have
+    call_ = calls or (lambda system, prompt, schema: call(system, prompt, schema, vault))
+    bl = L.blocks(note_text)
+    known = {i["id"]: i for i in idea_list}
+    plan = clean_plan(scenes_plan, set(known), {p["id"] for p in ps}) if scenes_plan else _outline(call_, module, topic, entry, idea_list, ps)
+    if not plan:
+        raise Refused("The outline has no scenes left.")
     summary = [f"{n + 1}. {s['title']}" for n, s in enumerate(plan)]
     scenes = []
     for n, s in enumerate(plan):
@@ -341,7 +393,7 @@ def next_topic(vault: Path, module: str, topic: str) -> str:
     return ts[ts.index(topic) + 1] if topic in ts and ts.index(topic) + 1 < len(ts) else ""
 
 
-def build_async(vault: Path, module: str, topic: str, also_next: bool = True) -> dict:
+def build_async(vault: Path, module: str, topic: str, also_next: bool = True, scenes_plan: list | None = None) -> dict:
     """Start building in a thread (one per topic); the next topic in teaching order follows if the budget allows."""
     k = L.key(module, topic)
     if k in _running and _running[k].is_alive():
@@ -354,7 +406,7 @@ def build_async(vault: Path, module: str, topic: str, also_next: bool = True) ->
     def run():
         try:
             _set_job(vault, k, {"status": "making", "module": module, "topic": topic})
-            build(vault, module, topic)
+            build(vault, module, topic, scenes_plan=scenes_plan, force=bool(scenes_plan))
             _set_job(vault, k, {"status": "ready", "module": module, "topic": topic})
             nxt = next_topic(vault, module, topic) if also_next else ""
             if nxt:

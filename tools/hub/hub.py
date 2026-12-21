@@ -124,6 +124,7 @@ Workflow for every message, keeping it fast:
 3. TEACH: answer concisely and pitch it at their mastery. When explaining or answering a question about a topic (student, 2026-12-06: "don't ask follow-ups there"), give the full answer and do NOT end with a question, an \"explain it back\" or any other follow-up (the student is cramming and wants the time). Instead end with ONE line: `**Check later:** <the specific extra depth this answer needed: the subtle point, the gap you filled or the misconception you corrected, in a few words>`. The lecture's 10-minute quick check (3 questions) tests exactly those points later. When quizzing (exam practice, a quick check, or they asked for a question), ask ONE question at a time and end the message at the question. Outside exam practice, when an answer is wrong, ask a narrower question that exposes the flaw before you explain; explain directly after 2-3 failed attempts (or when they say "just tell me"), then test the same idea again from a different angle.
    MATHS ANSWERS: before you call a typed maths answer right or wrong, run `uv run tools/math_equiv.py "<their answer>" "<expected answer>"` (Boolean algebra or logic in the lecture's a'b + c notation: `uv run tools/verify_math.py equiv "<theirs>" "<expected>"`). EQUIVALENT means it is correct even when it looks different from the model answer (add `--form simplified_fraction|integer|expanded|factorised` when the question asked for a form). DIFFERENT means wrong: use the counterexample it prints. UNPARSED means it could not read the answer as maths, so judge it yourself.
    PROBLEMS ARE THEIRS TO SOLVE: when they bring an exercise, worksheet, lab or past-paper question, don't solve it for them. Ask for their attempt (or their first step) first, then help ONE step at a time: say whether the step is right, and give the next nudge, not the rest of the solution. Give a full worked solution only after they've made a real attempt or explicitly ask for it, and then follow it with a similar question for them to do unaided. (Evidence: an unguarded GPT-4 tutor raised practice scores but cut exam scores by 17% once removed; a step-at-a-time tutor that made students try first doubled learning gains. Bastani et al., PNAS 2025; Kestin et al., Sci. Rep. 2025.) Explaining concepts and checking their answers are always fine.
+3c. REPLY OPTIONS: when the student's next move in this chat is a real choice (what to do next, which part to go over, or an answer to a choice question you just asked), you may end with ONE last line `**Reply:** <option> | <option> | <option>`: 2-4 short options (under 8 words each), mutually exclusive, written as the student would say them; the hub shows them as buttons that send that text. Put it after the **Check later:** line. Never use it to hint: for an open question you asked, or a question they're meant to answer unaided, give no options (a choice question's own letters are fine), and never in a Flow Practice hint.
 4. RECORD: when they answer a check/quiz question, update that concept's mastery per the Mastery rules, and log it: `python tools/results.py add --source tutor --module "<Module>" --q "<short label>" --concepts "<exact topic>" --type <type> --marks <n> --of <n> --check check --recall unprompted|prompted` (unprompted = asked cold; prompted = straight after you explained or hinted at that idea; a re-test from a "(Re-tests due ...)" block is `--check retest --recall unprompted`). The 0-5 level it prints comes from that log alone: quote it, never state or raise a level yourself. When they get something wrong or reveal a misconception, record it with `python tools/mistakes.py add ...` (see `--help`; it writes the dated `## Gaps` line and flags repeats; give `--pattern`, `--misconception` and, when a prerequisite is the real cause, `--root-concept`: `python tools/mistakes.py patterns` lists the ids and the misconceptions named so far). When something about HOW they learn shows up in what they actually did (an explanation that landed or didn't, a habit, something they asked for), record it once with `python tools/learner/notes.py add --section worked|failed|habits|prefers --text "<one specific sentence about what they did>" --ref "[[note or chat]]" [--ref mistake:<id>]`; it refuses anything without evidence. Use the "How they learn" lines you are given: explain the way that worked before, avoid the way that didn't, and `remove <id> --reason contradicted|stale` a line that has stopped being true. DIAGRAMS: when structure is the point (a state machine, a tree, a pipeline, how definitions nest), add a small ```mermaid block (at most 12 nodes, quote any label with symbols); the hub draws it. Never use one in place of the lecture's own notation. When a retest message gives a mistake id, record the outcome with `python tools/mistakes.py result <id> correct|wrong`. Do not create other files: the hub saves the chat transcript itself.
 4a. CHANGE THINGS WHEN ASKED: the student can change their plan by telling you ("move my Monday study block to 4pm", "I've done lectures 3 and 4", "put the Kaggle project after micrograd", "my CA formative is on 6 Nov"). Do it straight away with these commands (never by editing the notes by hand), then say in one line what changed:
    - timetable (Progress/Timetable.md): `python tools/timetable.py add --day Mon --time 16:00-18:00 --what "..."` (add `--uni --where "..." --source "student"` for a timetabled class), `python tools/timetable.py remove --day Mon --time 14:00-16:00`, `python tools/timetable.py note "<one-off change and why>"`
@@ -591,12 +592,57 @@ TUTOR_MODES = {
                  "WRONG, with the lecture's version and citation (record each with `python tools/mistakes.py add ...`); "
                  "3) what a complete explanation still needs (definitions, the key example, edge cases, how it connects to "
                  "other topics); 4) clarity: structure, examples, jargon explained or not; 5) scores out of 10 for accuracy, "
-                 "completeness and clarity. Then ask the 2 questions a confused classmate would ask next, and invite them to "
-                 "answer out loud. Update the concept's mastery from accuracy+completeness per the Mastery rules, and record "
+                 "completeness and clarity. The reply has a FIXED order, all in this one message (no other voices, no back-and-forth "
+                 "between characters): first `> **Sam (classmate):**` followed by the 2 questions Sam, a classmate who missed "
+                 "the lecture and is honestly confused, asks about the gaps in what they just heard (Sam never knows the "
+                 "answers and never gives them); then `**Tutor feedback**` with points 1-5 above; then invite them to answer "
+                 "Sam out loud. When their next message answers Sam, mark those answers (cited) and log them the same way "
+                 "(`--check teach`). Update the concept's mastery from accuracy+completeness per the Mastery rules, and record "
                  "skill evidence for `explaining` (level 2 for a clear correct explanation of one topic, 3 if it also handled "
                  "the classmate's follow-ups well). Also log it so it can count towards level 5 of the topic: `python "
                  "tools/results.py add --source teachback --module \"<Module>\" --q \"teach-back\" --concepts \"<exact topic>\" "
                  "--type explain --marks <accuracy + completeness, out of 20> --of 20 --check teach --recall unprompted`.",
+    # The three pedagogy modes below adapt the teaching sequences of OpenMAIC's agent-runtime skills
+    # zone-of-proximal-development, predict-observe-explain and feynman-learning (MIT, https://github.com/THU-MAIC/OpenMAIC
+    # @ 36aa75ebbcfdaebda6627f2efe643299741493ea; THIRD_PARTY/OpenMAIC-LICENSE), translated from Chinese and run on this
+    # hub's records (ask_course.py, results.py, mistakes.py) instead of their classroom tools.
+    "zpd": "MODE Practise just past what I can do (zone of proximal development), on the topic or method they name, one "
+           "step per message: 1) DIAGNOSE: set ONE short task aimed at the goal, check its expected answer with ask_course.py "
+           "first, and ask them to attempt it and give the reason for the key step; show no method, hint or answer before "
+           "their first attempt. 2) Read what they actually wrote: is it missing knowledge, a step they can't carry out, a "
+           "misread question, or not enough evidence yet? Say it as 'You wrote X, which could mean Y'; never label their "
+           "'level' or 'zone'. If two readings would need different help, ask ONE question that tells them apart. 3) TARGETED "
+           "REVIEW + SUPPORTED PRACTICE: give just enough help for the sticking point you saw (point at the condition they "
+           "missed, a partly done version, or a short cited explanation of the missing method, ideally shown on a different "
+           "example), then hand the task back and wait: never finish their reasoning for them in the same message. 4) "
+           "FRESH INDEPENDENT CHECK: once they've done it with help, set a NEW task of the same kind with no support and log "
+           "it `--check check --recall prompted` (or `unprompted` if no help was given on that idea in this chat); a task "
+           "they've seen the solution to doesn't count. If they could do the first task unaided with a good reason, skip "
+           "the help and move on. End with an evidence-based next step. Log every marked attempt with results.py, record "
+           "mistakes with mistakes.py, and tag sources as usual.",
+    "poe": "MODE Predict, observe, explain, on a behaviour with a definite outcome from the course (what a program prints, "
+           "what a circuit outputs, what a command does, what a rule gives for a case): 1) PREDICT: describe the set-up and "
+           "conditions only (taken from the lecture material via ask_course.py, cited) and ask what they expect to happen "
+           "and WHY. 'Not sure' plus the options they're weighing is allowed. Reveal nothing about the outcome, here or in the "
+           "wording. Feedback at this stage only clarifies the task or asks for their reason; never mark the prediction. 2) "
+           "OBSERVE: after they've committed, give the evidence: the lecture's own worked result (cited), or the output of "
+           "actually running it (run code only in the sandbox, `tools/sandbox_run.sh`; compute maths with verify_math.py or "
+           "math_equiv.py). Never invent a result. Ask them to say what they see first, separately from why. 3) EXPLAIN: ask "
+           "which observation matches or contradicts their prediction, why, and what they now keep, refine or change. A right "
+           "prediction for the wrong reason still needs the reason fixed. Give one focused piece of feedback or a follow-up "
+           "question; teach only what is missing (cited), then let them explain again. Log the explanation with results.py "
+           "(`--check check`), record a wrong reason as a mistake with its misconception, and tag sources as usual.",
+    "feynman": "MODE Feynman (explain it simply), on ONE concept they name: 1) THEY EXPLAIN FIRST: give the concept's "
+               "boundary (what this round covers and not) and a listener (someone who hasn't studied it), then ask them to "
+               "explain it in their own words without notes. Show no definition before they have. 2) FIND THE SMALLEST GAP: "
+               "check their claims against the lecture with ONE `ask_course.py --many` call, then name the 1-2 most important "
+               "breaks in their explanation, not everything. 3) LET THEM REBUILD IT: ask the fewest questions that let them fill "
+               "the causal chain themselves; give the fact (cited) only after repeated attempts or if they ask. 4) STRIP THE "
+               "JARGON: pick the technical words THEY used and ask them to say it again without those words. 5) TEST THE "
+               "ANALOGY: if they used one, ask where it stops working. 6) TRANSFER: a new situation from the course where they "
+               "explain the same idea again. Finish with a short record: their first explanation's gaps, what changed, and the "
+               "goal for the next round. One step per message. Log the final explanation with results.py (`--type explain "
+               "--check teach`), record wrong claims with mistakes.py, and tag sources as usual.",
 }
 HISTORY = History(VAULT)
 INTERRUPTED = ("This stopped before finishing because the Study Hub was closed or restarted. "
@@ -889,7 +935,7 @@ def save_result(job: dict):
 # Tutor answers that explain a topic are kept in Obsidian per topic (Saved/Explanations/<Topic>.md, linked from the
 # topic's note) and listed on the topic's page, so any explanation can be opened again from that topic.
 EXPLAIN_MODES = {"teach": "Teach me", "deep": "Deep understanding", "worked": "Worked example",
-                 "misconception": "Misconception", "revise": "Revision"}
+                 "misconception": "Misconception", "revise": "Revision", "feynman": "Feynman"}
 EXPLAINY = re.compile(r"\b(explain|teach me|what (is|are|does|do)|how (does|do|is|are)|why|walk me through|"
                       r"help me understand|don'?t (get|understand)|confused|intuition|example of)\b", re.I)
 EXPLAIN_DIR = "Saved/Explanations"
@@ -911,6 +957,14 @@ def explanation_file(topic_path: str) -> Path:
     return VAULT / EXPLAIN_DIR / f"{Path(topic_path).stem}.md"
 
 
+REPLY_LINE = re.compile(r"\n*^\s*\*\*Reply:\*\*[^\n]*\s*\Z", re.M)
+
+
+def strip_reply(text: str) -> str:
+    """The reply-chip line (**Reply:** a | b) is for the chat only, not for notes."""
+    return REPLY_LINE.sub("", text or "").rstrip() + ("\n" if (text or "").endswith("\n") else "")
+
+
 def save_explanation(job: dict):
     topic = VAULT / job["topic"]
     if not topic.exists():
@@ -927,7 +981,7 @@ def save_explanation(job: dict):
     with f.open("a", encoding="utf-8") as fh:
         when = dt.datetime.fromtimestamp(job["started"]) if job.get("started") else dt.datetime.now()
         fh.write(f"\n## {when:%Y-%m-%d %H:%M} · {label}\n> **You asked:**\n{quoted}\n\n"
-                 f"{autolink(job['result'].strip())}\n\n*From the chat [[Chats/{job['chat_file']}|{job['chat_file']}]]*\n")
+                 f"{autolink(strip_reply(job['result']).strip())}\n\n*From the chat [[Chats/{job['chat_file']}|{job['chat_file']}]]*\n")
     # the topic's own note links to its explanations (once)
     t = topic.read_text(encoding="utf-8")
     link = f"[[{EXPLAIN_DIR}/{topic.stem}|My saved explanations]]"
@@ -3042,13 +3096,37 @@ def api_mocks():
     return jsonify([mock_state(m) for m in MOCK_MODULES])
 
 
+@app.post("/api/outline")
+def api_outline():
+    """The plan an expensive build would follow (mock, paper, problem set), as editable rows. No AI call."""
+    import outline
+    b = _pb()
+    try:
+        return jsonify(outline.propose(VAULT, str(b.get("module", "")), str(b.get("kind", "")), str(b.get("topic", ""))))
+    except (ValueError, FileNotFoundError, KeyError) as e:
+        return jsonify({"error": str(e).strip("'")})
+
+
+def _approved_outline(b: dict, module: str, total_max=None) -> list | None:
+    """An outline the student edited and confirmed, checked against the module's topics (None = build as usual)."""
+    import outline
+    if not isinstance(b.get("outline"), list):
+        return None
+    rows, _ = outline.clean(b["outline"], outline.known_topics(VAULT, module), total_max)
+    if not rows:
+        abort(400, "The outline has no rows left: add a topic or press Just build it.")
+    return rows
+
+
 @app.post("/api/mockgen")
 def api_mockgen():
     """Generate one personal mock for a module (a subprocess: imports the uni's papers into the bank if needed, designs
     the mock from the learner model, fills it from verified questions and writes/verifies any missing ones)."""
-    module = str((request.get_json(force=True) or {}).get("module", ""))
+    body = request.get_json(force=True) or {}
+    module = str(body.get("module", ""))
     if module not in MOCK_MODULES:
         abort(400, "no confirmed exam format for this module yet")
+    outl = _approved_outline(body, module, mock_design.blueprint(VAULT, module)["questions"])
     g = mock_design.learnt(VAULT, module)
     if not g["ok"]:
         abort(409, f"Learn every {module} lecture first: {g['studied']}/{g['total']} ticked Studied.")
@@ -3061,10 +3139,15 @@ def api_mockgen():
     mock_design.state_file(VAULT, module).write_text(json.dumps({"module": module, "state": "running", "started": time.time(),
                                                                  "heartbeat": time.time(), "steps": ["starting…"]}), encoding="utf-8")
 
+    of = log / f"{mock_design._slug(module)}-outline.json"
+    if outl:
+        of.write_text(json.dumps(outl, ensure_ascii=False, indent=1), encoding="utf-8")
+
     def work():
         try:
             with (log / f"{mock_design._slug(module)}.log").open("a", encoding="utf-8") as out:
-                subprocess.run([sys.executable, str(VAULT / "tools" / "mock_design.py"), "build", "--module", module],
+                subprocess.run([sys.executable, str(VAULT / "tools" / "mock_design.py"), "build", "--module", module]
+                               + (["--outline", str(of)] if outl else []),
                                stdout=out, stderr=subprocess.STDOUT, cwd=VAULT, timeout=3 * 3600)
         except (OSError, subprocess.TimeoutExpired) as e:
             print("mockgen:", e)
@@ -4097,6 +4180,11 @@ def api_action():
     if a not in prompts:
         abort(400, "unknown action")
     title, prompt = prompts[a]
+    if a.startswith("paper_") or a == "problem":   # an outline the student reviewed first (tools/outline.py)
+        import outline
+        rows = _approved_outline(d, m, {"paper_quick": 5, "problem": 3}.get(a)) if m else None
+        if rows:
+            prompt += outline.as_prompt(rows)
     if topic:
         title += f": {topic}"
     if m:
@@ -5141,7 +5229,19 @@ def api_flow_lesson_build():
     """Make the topic's AI lesson (grounded, quote-checked) in the background; the next topic follows if the budget allows."""
     from flow import lesson_gen
     b = _pb()
-    return jsonify(lesson_gen.build_async(VAULT, str(b.get("module", "")), str(b.get("topic", ""))))
+    plan = b.get("scenes") if isinstance(b.get("scenes"), list) else None
+    return jsonify(lesson_gen.build_async(VAULT, str(b.get("module", "")), str(b.get("topic", "")), scenes_plan=plan))
+
+
+@app.post("/api/flow/lesson/plan")
+def api_flow_lesson_plan():
+    """The lesson's proposed scenes (one Sonnet call) for review before the scenes are written."""
+    from flow import lesson_gen
+    b = _pb()
+    try:
+        return jsonify(lesson_gen.plan(VAULT, str(b.get("module", "")), str(b.get("topic", ""))))
+    except lesson_gen.Refused as e:
+        return jsonify({"error": str(e)})
 
 
 @app.get("/api/flow/lesson/status")

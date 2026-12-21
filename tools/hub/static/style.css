@@ -966,3 +966,31 @@ details.inline-expl .ie-body { margin-top: 8px; }
 .list.cram .cram-check:not(:empty) { margin-top: 8px; }
 .cram-bar{height:4px;border-radius:2px;background:var(--line,#8883);margin-top:5px;max-width:220px;overflow:hidden}
 .cram-bar span{display:block;height:100%;background:var(--accent,#5b8)}
+
+/* docked tutor: tucked away it is a bubble; reply chips (OpenMAIC's cue_user pattern) */
+.topic-side .side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.tutor-bubble { display: none; position: fixed; right: 22px; bottom: 22px; z-index: 40; width: 52px; height: 52px; border-radius: 50%;
+  border: 1px solid var(--line, #ddd); background: var(--accent, #4f6bed); color: #fff; box-shadow: 0 6px 20px rgba(0,0,0,.25); cursor: pointer;
+  align-items: center; justify-content: center; }
+.topic-layout:not(.side-on) .tutor-bubble { display: flex; }
+.tutor-bubble .tb-dot { position: absolute; top: 4px; right: 4px; width: 11px; height: 11px; border-radius: 50%; background: #e5484d; border: 2px solid var(--bg, #fff); }
+.tutor-bubble .tb-dot[hidden] { display: none; }
+.cue-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 2px; }
+.cue-chip { border-radius: 999px; }
+.cue-chip.on { border-color: var(--accent, #4f6bed); color: var(--accent, #4f6bed); }
+
+/* outline review before an expensive build (static/outline_editor.js) */
+.ol-ed { border: 1px solid var(--line, #ddd); border-radius: 10px; padding: 12px; margin: 10px 0; background: var(--panel, #fff); }
+.ol-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.ol-tot.bad { color: var(--bad, #c62828); }
+.ol-note { margin: 4px 0 8px; }
+.ol-list { list-style: none; margin: 6px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.ol-row { display: grid; grid-template-columns: auto 1fr auto auto auto; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 8px; }
+.ol-row:hover { background: color-mix(in srgb, var(--accent, #2557d6) 6%, transparent); }
+.ol-move { display: inline-flex; gap: 2px; }
+.ol-label { min-width: 0; display: flex; flex-direction: column; }
+.ol-label input { width: 100%; }
+.ol-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ol-n { width: 4.2em; }
+.ol-add, .ol-go { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+.ol-add select { max-width: 70%; }

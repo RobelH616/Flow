@@ -342,6 +342,16 @@ def plain(md: str) -> str:
     return s.strip()
 
 
+def short(text: str, n: int) -> str:
+    """Cut at a word boundary and never inside $maths$ (an unclosed $ breaks the KaTeX rendering of the title)."""
+    if len(text) <= n:
+        return text
+    cut = text[:n].rsplit(" ", 1)[0] if " " in text[:n] else text[:n]
+    if cut.count("$") % 2:
+        cut = cut[:cut.rindex("$")].rstrip()
+    return cut.rstrip(" ,;:") + "…"
+
+
 def walkthrough(vault: Path, module: str, topic: str) -> dict | None:
     """The topic's note played idea by idea: each idea's block is spotlit while its sentence is read, and the slide
     page it cites is offered. Nothing is added to the note's words, so nothing needs checking; scenes end with a
@@ -369,7 +379,7 @@ def walkthrough(vault: Path, module: str, topic: str) -> dict | None:
                      **({"source": {"quote": say[:300], "file": entry["note"], "page": 0, "verified": True}})})
         acts.append({"type": "check", "idea": idea["id"]})
         sc = {"id": f"i{n + 1}", "kind": "explain", "target": "note_block", "idea": idea["id"],
-              "title": say[:70] + ("…" if len(say) > 70 else ""), "actions": acts}
+              "title": short(say, 70), "actions": acts}
         if cite:
             sc["page"] = {"file": cite.group(1).strip(), "page": int(cite.group(2))}
         scenes.append(sc)
