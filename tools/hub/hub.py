@@ -5199,7 +5199,7 @@ def api_mockseries_real():
     try:
         return jsonify(mockseries.build_real(VAULT, str(_pb().get("module", ""))))
     except RuntimeError as e:
-        return jsonify({"error": str(e)}), 400
+        return jsonify({"error": str(e)})
 
 
 @app.get("/api/mockseries/status")
@@ -5211,6 +5211,101 @@ def api_mockseries_status():
     return jsonify({"coverage": mockseries.coverage(VAULT, m, None, d), "due": mockseries.due(VAULT, m, loop.today(), d),
                     "series": [{k: s.get(k) for k in ("n", "paper", "date", "questions", "pct", "wrong_topics")} for s in d["series"]],
                     "held_back": {"file": Path(d["held_back"]["pdf"]).name, "sat": d["held_back"].get("sat", "")} if d.get("held_back") else None})
+
+
+# ---------------------------------------------------------------- Beyond-uni tracks (flow/tracks.py)
+def _tracks_call(fn):
+    try:
+        return jsonify(fn())
+    except (ValueError, RuntimeError, KeyError) as e:   # shown as a message on the page (200: the page reads it)
+        return jsonify({"error": str(e).strip("'")})
+
+
+@app.get("/api/tracks")
+def api_tracks():
+    from flow import tracks
+    return jsonify(tracks.overview(VAULT))
+
+
+@app.post("/api/tracks/add")
+def api_tracks_add():
+    from flow import tracks
+    b = _pb()
+    return _tracks_call(lambda: tracks.add(VAULT, str(b.get("kind", "")), str(b.get("source", "")), str(b.get("title", "")),
+                                           int(b.get("weekly_min") or 0) or None))
+
+
+@app.post("/api/tracks/remove")
+def api_tracks_remove():
+    from flow import tracks
+    return _tracks_call(lambda: tracks.remove(VAULT, str(_pb().get("track", ""))) or {"ok": True})
+
+
+@app.post("/api/tracks/tick")
+def api_tracks_tick():
+    from flow import tracks
+    b = _pb()
+    return _tracks_call(lambda: tracks.tick(VAULT, str(b.get("track", "")), str(b.get("unit", "")), b.get("on", True) is not False))
+
+
+@app.post("/api/tracks/session")
+def api_tracks_session():
+    """Start / stop timing a track session (minutes count toward the weekly target)."""
+    from flow import tracks
+    b = _pb()
+    if b.get("action") == "stop":
+        return _tracks_call(lambda: tracks.stop_session(VAULT))
+    return _tracks_call(lambda: tracks.start_session(VAULT, str(b.get("track", "")), str(b.get("unit", ""))))
+
+
+@app.post("/api/tracks/weekly")
+def api_tracks_weekly():
+    from flow import tracks
+    d = tracks.load(VAULT)
+    d["weekly_min"] = max(0, min(1200, int(_pb().get("minutes") or tracks.WEEKLY_MIN)))
+    tracks.save(VAULT, d)
+    return jsonify({"weekly_min": d["weekly_min"]})
+
+
+@app.post("/api/tracks/exercism/get")
+def api_tracks_exercism_get():
+    """The official Exercism CLI downloads the exercise; it opens in the workspace (editor + sandbox + coach)."""
+    from flow import tracks
+    b = _pb()
+    return _tracks_call(lambda: tracks.exercism_get(VAULT, str(b.get("track", "")), str(b.get("unit", ""))))
+
+
+@app.post("/api/tracks/exercism/submit")
+def api_tracks_exercism_submit():
+    from flow import tracks
+    b = _pb()
+    return _tracks_call(lambda: tracks.exercism_submit(VAULT, str(b.get("track", "")), str(b.get("unit", ""))))
+
+
+@app.post("/api/tracks/codeforces/suggest")
+def api_tracks_cf_suggest():
+    """An unsolved Codeforces problem at the unit's rating (the public problem list: names and ratings only), opened
+    in a workspace. Submitting stays on codeforces.com (Copy & submit)."""
+    import random
+    from flow import tracks
+    b = _pb()
+
+    def go():
+        t = tracks.get(tracks.load(VAULT), str(b.get("track", "")))
+        u = next((x for x in (t or {}).get("units", []) if x["id"] == b.get("unit")), None)
+        if not u or t["kind"] != "codeforces":
+            raise ValueError("No such unit.")
+        ps = coding._cached(VAULT, "cf_problems.json", "https://codeforces.com/api/problemset.problems")["result"]["problems"]
+        done = tracks._solved(VAULT).get("codeforces", set())
+        pool = [p for p in ps if p.get("rating") == u["rating"] and f"{p['contestId']}{p['index']}" not in done]
+        if not pool:
+            raise ValueError("Nothing left at that rating.")
+        p = random.choice(pool[:300])
+        pid = f"{p['contestId']}{p['index']}"
+        d = coding.workspace(VAULT, "codeforces", pid, f"{p['name']} ({p['rating']})", coding.problem_url("codeforces", pid),
+                             "python", tags=p.get("tags", [])[:12])
+        return {"dir": rel(d)}
+    return _tracks_call(go)
 
 
 @app.get("/api/flow/ladder")

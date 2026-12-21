@@ -410,3 +410,11 @@ body.fl-fullon { overflow: hidden; }
 .fl-tmin { font-variant-numeric: tabular-nums; opacity: .75; white-space: nowrap; }
 .fl-tprog { height: 4px; margin-top: 6px; border-radius: 2px; background: var(--f-line); overflow: hidden; }
 .fl-tprog i { display: block; height: 100%; background: var(--f-good); }
+
+/* Beyond uni: tracks */
+.fl-tracksroot .fl-card { margin-bottom: 12px; width: 100%; max-width: none; }
+.fl-track .fl-ttitle { font-size: 1.1em; margin: 4px 0 8px; }
+.fl-tprob { display: inline-flex; gap: 6px; align-items: center; margin-right: 10px; }
+.fl-twk { width: 70px; }
+.fl-tses { margin-right: 10px; }
+.fl-tmore { margin-top: 8px; opacity: .8; }

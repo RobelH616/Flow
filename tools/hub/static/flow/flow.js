@@ -9,12 +9,13 @@ import { createSource } from "./source.js";
 import { createFind } from "./find.js";
 import { createMaterials, createExam } from "./drawers.js";
 import { createPractice } from "./practice.js";
+import { createTracks } from "./tracks.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const get = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const set = (k, v) => localStorage.setItem(k, JSON.stringify(v));
 
-const MODES = [["today", "Today"], ["study", "Study"], ["review", "Review"], ["practice", "Practice"]];
+const MODES = [["today", "Today"], ["study", "Study"], ["review", "Review"], ["practice", "Practice"], ["tracks", "Tracks"]];
 const MODE_PAGES = {};
 const OLD_PAGES = [["home", "Today"], ["topics", "Topics"], ["topic", null], ["drill", "Drill"], ["cards", "Flashcards"],
   ["session", "Daily session"], ["mistakes", "Mistakes"], ["papers", "Papers"], ["cram", "Cram plan"], ["progress", "Progress"],
@@ -53,6 +54,7 @@ export async function mountFlow(view) {
       <div class="fl-cardroot" style="width:min(720px,100%);display:flex;justify-content:center"></div>
       <div class="fl-practiceroot" style="width:min(720px,100%);display:none;justify-content:center"></div>
       <div class="fl-todayroot" style="width:min(720px,100%);display:none"></div>
+      <div class="fl-tracksroot" style="width:min(720px,100%);display:none"></div>
       <details class="fl-ask"><summary>Ask about this card <kbd>/</kbd></summary><div class="fl-askbox"></div></details>
     </section>
   </div>`;
@@ -112,6 +114,9 @@ export async function mountFlow(view) {
     },
   });
   const active = () => (S.mode === "practice" ? practice : player);
+  const tracks = createTracks($(".fl-tracksroot"), {
+    practice: (o) => { setMode("practice"); practice.startWith(o); },
+  });
 
   function drawCoverage(card) {
     const cov = card.coverage || [];
@@ -280,13 +285,16 @@ export async function mountFlow(view) {
     $(".fl-mod").value = m === "study" && S.pick === "auto" ? "auto" : S.module;
     $(".w-topic").textContent = "";
     $(".s-bar").style.width = "0"; $(".s-cov").textContent = "–";
-    const prac = m === "practice", tod = m === "today";
-    $(".fl-cardroot").style.display = prac || tod ? "none" : "flex";
+    const prac = m === "practice", tod = m === "today", trk = m === "tracks";
+    $(".fl-cardroot").style.display = prac || tod || trk ? "none" : "flex";
     $(".fl-practiceroot").style.display = prac ? "flex" : "none";
     $(".fl-todayroot").style.display = tod ? "block" : "none";
-    $(".fl-mod").disabled = m === "review" || prac || tod;
-    $('[data-act="break"]').hidden = prac || tod;
-    $(".fl-ask").hidden = tod;
+    $(".fl-tracksroot").style.display = trk ? "block" : "none";
+    $(".fl-mod").disabled = m === "review" || prac || tod || trk;
+    $('[data-act="break"]').hidden = prac || tod || trk;
+    $(".fl-ask").hidden = tod || trk;
+    if (!trk) tracks.stop();
+    if (trk) { player.stop(); practice.stop(); $(".w-topic").textContent = "Beyond uni"; tracks.start(S.trackFocus || ""); S.trackFocus = ""; return; }
     if (tod) { player.stop(); practice.stop(); drawToday(); return; }
     if (prac) { player.stop(); practice.start(); return; }
     practice.stop();
@@ -366,6 +374,7 @@ export async function mountFlow(view) {
       alive = false;
       player.stop();
       practice.destroy();
+      tracks.stop();
       document.removeEventListener("keydown", onKey);
       drawer.remove(); shade.remove(); help.remove(); topics.el.remove();
       drawers().forEach((d) => d.el.remove()); find.close(); window.flowFind = null;
@@ -425,6 +434,7 @@ export async function mountFlow(view) {
   async function applyLink(q) {
     const m = q.get("module"), t = q.get("topic"), v = q.get("view") || (m && t ? "study" : "today");
     if (v === "today") { setMode("today"); return; }
+    if (v === "tracks") { S.trackFocus = q.get("track") || ""; if (S.mode === "tracks") tracks.start(S.trackFocus); else setMode("tracks"); return; }
     if (v === "review") { setMode("review"); return; }
     if (v === "practice") {   // #/flow?view=practice[&loop=closeout|relearn|prime|quiz&module=&lecture=]
       setMode("practice");
